@@ -5,7 +5,7 @@ import mimetypes
 from pathlib import Path
 from urllib.parse import quote
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Union
 
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request
@@ -14,29 +14,72 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import User, RawPost, RawPostMedia, GeneratedVideo, PublishTarget, WorkflowAuditLog
+from app.models import User, RawPost, RawPostMedia, GeneratedVideo, PublishTarget, WorkflowAuditLog, ActionLog
 from app.web.auth import get_current_user, require_editor
-from app.services.ai_copilot import run_ai_action
+from app.services.ai_copilot import run_ai_action, generate_integrated_script, analyze_script_scenes
+from app.services.video_languages import default_voice_for
 from app.services.video_producer import produce_full_video_pipeline
 from app.services.video_remixer import execute_smart_video_remix
 from app.services.multi_platform_publisher import dispatch_video_to_targets, PUBLISHABLE_STATUSES
 from app.services.article_fetcher import fetch_article_for_post
 from app.services.voice_studio import synthesize_to_file
+from app.services.ai_image import generate_image
+from app.services.web_image_search import search_images_multi_engine, download_image
 
 router = APIRouter(prefix="", tags=["api"])
 
 
 class AiAssistRequest(BaseModel):
     post_id: int
-    action: str
+    action: Optional[str] = "integrated_script"
+    language: Optional[str] = "vi"
+    script_length: Optional[str] = "shorts_60s"
+    custom_minutes: Optional[float] = 1.0
+    headline_style: Optional[str] = "sensational"
+    aspect_ratio: Optional[str] = "9:16"
     prompt: Optional[str] = ""
     target_lang: Optional[str] = "vi"
+
+
+class ScriptScenesRequest(BaseModel):
+    post_id: int
+    script_text: Optional[str] = ""
+    aspect_ratio: Optional[str] = "9:16"
+
+
+class GenerateSceneImageRequest(BaseModel):
+    post_id: int
+    scene_id: int
+    prompt: str
+    aspect_ratio: Optional[str] = "9:16"
+
+
+class GenerateAllScenesRequest(BaseModel):
+    post_id: int
+    scenes: List[Dict[str, Any]]
+    aspect_ratio: Optional[str] = "9:16"
+
+
+class AiActionRequest(BaseModel):
+    action: Optional[str] = "summarize"
+    text: Optional[str] = ""
 
 
 class AiMediaRequest(BaseModel):
     post_id: int
     prompt: Optional[str] = ""
     model: Optional[str] = "gemini"
+
+
+class ImageSearchRequest(BaseModel):
+    query: str
+    engines: Optional[List[str]] = None
+    max_results: Optional[int] = 20
+
+
+class ImageDownloadRequest(BaseModel):
+    image_url: str
+    output_path: str
 
 
 class PostIdRequest(BaseModel):
@@ -50,6 +93,9 @@ class VideoRequest(BaseModel):
     speed: Optional[float] = 1.0
     language: Optional[str] = "vi"
     aspect_ratio: Optional[str] = "9:16"
+    script_length: Optional[str] = "shorts_60s"
+    custom_minutes: Optional[float] = 1.0
+    headline_style: Optional[str] = "sensational"
 
 
 class EditorVoiceoverRequest(BaseModel):
@@ -83,27 +129,176 @@ class PublishVideoRequest(BaseModel):
     script_data: Optional[Dict[str, Any]] = None
 
 
+class AiActionRequest(BaseModel):
+    action: Optional[str] = "summarize"
+    text: Optional[str] = ""
+
+
 # 1. AI Actions
 @router.post("/api/ai/action")
-async def ai_action_endpoint(action: str, text: str, user: User = Depends(get_current_user)):
-    res = await run_ai_action(action, text, user_id=user.id)
-    return {"ok": True, "result": res}
+async def ai_action_endpoint(
+    req: Optional[AiActionRequest] = None,
+    action: Optional[str] = None,
+    text: Optional[str] = None,
+    user: User = Depends(get_current_user)
+):
+    act = (req.action if req and req.action else action) or "summarize"
+    txt = (req.text if req and req.text else text) or ""
+    res = await run_ai_action(act, txt, user_id=user.id)
+    return {"ok": True, "success": True, "result": res}
 
 
 @router.post("/api/ai-assist")
 async def ai_assist_endpoint(req: AiAssistRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     post = db.query(RawPost).filter_by(id=req.post_id).first()
     if not post:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+        return {"ok": False, "success": False, "error": "Không tìm thấy bài viết"}
     source_text = post.resolved_text or post.title or ""
-    res = await run_ai_action(req.action, source_text, user_id=user.id)
-    return {"ok": True, "result": res}
+    
+    if req.action == "integrated_script":
+        res = await generate_integrated_script(
+            text=source_text,
+            language=req.language or "vi",
+            script_length=req.script_length or "shorts_60s",
+            custom_minutes=req.custom_minutes or 1.0,
+            headline_style=req.headline_style or "sensational",
+            aspect_ratio=req.aspect_ratio or "9:16",
+            user_id=user.id
+        )
+    else:
+        res = await run_ai_action(req.action or "summarize", source_text, user_id=user.id)
+
+    # Persist the generated script to ActionLog for reload persistence & audit history
+    if res and not res.startswith("Chưa cấu hình API"):
+        try:
+            action_label_map = {
+                "integrated_script": "Kịch bản tích hợp",
+                "script": "Kịch bản Shorts 60s",
+                "script_long": "Kịch bản YouTube 3-5m",
+                "summarize": "Tóm tắt 5W1H",
+                "rewrite": "Tháp ngược",
+                "headlines": "5 Tiêu đề",
+                "translate": "Dịch bài",
+                "deep_dive_15min": "Kịch bản chuyên sâu"
+            }
+            action_label = action_label_map.get(req.action, f"AI ({req.action})")
+            log_entry = ActionLog(
+                user_id=user.id,
+                action="ai_assist",
+                entity_type="raw_post",
+                entity_id=post.id,
+                message=action_label,
+                details=res
+            )
+            db.add(log_entry)
+            db.commit()
+        except Exception:
+            db.rollback()
+
+    return {
+        "ok": True,
+        "success": True,
+        "result": res,
+        "usage": {"used": 1, "limit": 9999}
+    }
+
+
+@router.post("/api/ai/script-scenes")
+async def get_script_scenes_endpoint(req: ScriptScenesRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    post = db.query(RawPost).filter_by(id=req.post_id).first()
+    if not post:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+    script = req.script_text or post.edited_text or post.resolved_text or ""
+    scenes = await analyze_script_scenes(script, aspect_ratio=req.aspect_ratio or "9:16", user_id=user.id)
+    return {"ok": True, "success": True, "scenes": scenes}
+
+
+@router.post("/api/ai/generate-scene-image")
+async def generate_scene_image_endpoint(req: GenerateSceneImageRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    post = db.query(RawPost).filter_by(id=req.post_id).first()
+    if not post:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+    from app.services.ai_image import generate_image
+    out_dir = Path("data/outputs")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / f"scene_{req.post_id}_{req.scene_id}_{int(datetime.now().timestamp())}.png"
+    ok = await generate_image(req.prompt, out_file, aspect=req.aspect_ratio or "9:16")
+    if ok and out_file.exists():
+        media = RawPostMedia(
+            raw_post_id=req.post_id,
+            media_type="photo",
+            local_path=str(out_file),
+            file_size_bytes=out_file.stat().st_size,
+            origin="manual"
+        )
+        db.add(media)
+        db.commit()
+        db.refresh(media)
+        return {
+            "ok": True,
+            "success": True,
+            "media_id": media.id,
+            "image_url": f"/media/download?path={quote(str(out_file))}",
+            "file_path": str(out_file)
+        }
+    return {"ok": False, "success": False, "error": "Không thể tạo ảnh minh họa bằng AI"}
+
+
+@router.post("/api/ai/generate-all-scenes")
+async def generate_all_scenes_endpoint(req: GenerateAllScenesRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    post = db.query(RawPost).filter_by(id=req.post_id).first()
+    if not post:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+    from app.services.ai_image import generate_image
+    out_dir = Path("data/outputs")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    
+    generated = []
+    for sc in req.scenes:
+        sid = sc.get("scene_id", 1)
+        prompt = sc.get("ai_prompt") or sc.get("scene_description") or ""
+        if not prompt:
+            continue
+        out_file = out_dir / f"scene_{req.post_id}_{sid}_{int(datetime.now().timestamp())}.png"
+        ok = await generate_image(prompt, out_file, aspect=req.aspect_ratio or "9:16")
+        if ok and out_file.exists():
+            media = RawPostMedia(
+                raw_post_id=req.post_id,
+                media_type="photo",
+                local_path=str(out_file),
+                file_size_bytes=out_file.stat().st_size,
+                origin="manual"
+            )
+            db.add(media)
+            db.commit()
+            db.refresh(media)
+            generated.append({
+                "scene_id": sid,
+                "media_id": media.id,
+                "image_url": f"/media/download?path={quote(str(out_file))}"
+            })
+    return {"ok": True, "success": True, "generated": generated, "count": len(generated)}
 
 
 @router.get("/api/posts/{post_id}/ai-history")
 def ai_history_endpoint(post_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    logs = db.query(WorkflowAuditLog).filter_by(raw_post_id=post_id).order_by(WorkflowAuditLog.created_at.desc()).all()
-    return {"ok": True, "history": [{"action": l.action, "timestamp": l.created_at.isoformat() if l.created_at else None} for l in logs]}
+    logs = db.query(ActionLog).filter(
+        ActionLog.entity_type == "raw_post",
+        ActionLog.entity_id == post_id,
+        ActionLog.action == "ai_assist"
+    ).order_by(ActionLog.id.desc()).limit(30).all()
+    
+    items = []
+    for l in logs:
+        user_name = l.user.full_name if (l.user and l.user.full_name) else (l.user.username if l.user else "AI")
+        items.append({
+            "id": l.id,
+            "label": l.message or "Kịch bản AI",
+            "user": user_name,
+            "created_at": l.created_at.strftime("%H:%M %d/%m") if l.created_at else "",
+            "text": l.details or ""
+        })
+    return {"ok": True, "items": items, "history": items}
 
 
 # 2. Article Scraping
@@ -188,17 +383,73 @@ async def remix_video_endpoint(req: VideoRequest, user: User = Depends(require_e
 
 @router.post("/api/full-auto-pipeline")
 async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
-    # 1. Fetch article
-    await fetch_article_for_post(req.post_id)
-    # 2. Remix/Produce video
+    post = db.query(RawPost).filter_by(id=req.post_id).first()
+    if not post:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+
+    lang = req.language or "vi"
+    ratio = req.aspect_ratio or "9:16"
+    theme = req.theme or "red"
+
+    # Bước 1: AI viết kịch bản (kết hợp 5W1H + Tháp ngược theo cấu hình Mục 1)
+    source_text = post.resolved_text or post.title or ""
+    script_text = post.edited_text or ""
+    if not script_text.strip():
+        script_text = await generate_integrated_script(
+            text=source_text,
+            language=lang,
+            script_length=req.script_length or "shorts_60s",
+            custom_minutes=req.custom_minutes or 1.0,
+            headline_style=req.headline_style or "sensational",
+            aspect_ratio=ratio,
+            user_id=user.id
+        )
+        post.edited_text = script_text
+        db.commit()
+
+    # Bước 2: TTS lồng tiếng - lấy theo giọng mặc định của hệ thống
+    default_voice = default_voice_for(lang)
+
+    # Bước 3: Phân tích kịch bản / SRT để chia prompt cảnh và tạo ảnh AI nếu cần
+    scenes = await analyze_script_scenes(script_text, aspect_ratio=ratio, user_id=user.id)
+    has_photo = any(m.media_type == "photo" and m.local_path and not str(m.local_path).startswith("http") for m in post.media_items)
+    if not has_photo and scenes:
+        from app.services.ai_image import generate_image
+        out_dir = Path("data/outputs")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        sc1 = scenes[0]
+        prompt = sc1.get("ai_prompt") or sc1.get("scene_description") or post.title or "News broadcast"
+        out_file = out_dir / f"scene_{post.id}_1_{int(datetime.now().timestamp())}.png"
+        ok = await generate_image(prompt, out_file, aspect=ratio)
+        if ok and out_file.exists():
+            media = RawPostMedia(
+                raw_post_id=post.id,
+                media_type="photo",
+                local_path=str(out_file),
+                file_size_bytes=out_file.stat().st_size,
+                origin="manual"
+            )
+            db.add(media)
+            db.commit()
+
+    # Bước 4: FFmpeg render video theo đúng tỉ lệ khung hình (9:16 / 16:9 / 1:1)
     res = await produce_full_video_pipeline(
         post_id=req.post_id,
-        theme=req.theme or "red",
-        voice=req.voice or "edge:vi-VN-HoaiMyNeural",
+        script_text=script_text,
+        theme=theme,
+        voice=default_voice,
         speed=req.speed or 1.0,
-        language=req.language or "vi"
+        language=lang,
+        aspect_ratio=ratio
     )
-    return {"ok": True, "pipeline_result": res}
+    if res.get("success"):
+        res["pipeline_steps"] = [
+            "AI viết kịch bản chuẩn 5W1H & Tháp ngược",
+            f"TTS lồng tiếng ({default_voice})",
+            f"Phân tích SRT chia {len(scenes)} phân cảnh",
+            f"FFmpeg render video ({ratio})"
+        ]
+    return res
 
 
 # 6. Video Editor Endpoints
@@ -207,11 +458,9 @@ async def video_editor_script_endpoint(req: PostIdRequest, user: User = Depends(
     post = db.query(RawPost).filter_by(id=req.post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
-    from app.services.llm_providers import complete
-    from app.services.voice_studio import clean_voiceover_script
-    system_prompt = "Bạn là biên kịch video ngắn TikTok/YouTube Shorts chuyên nghiệp. Hãy viết kịch bản 60 giây gồm: Hook, Thân bài, Kêu gọi hành động."
     content = post.resolved_text or post.title or ""
-    res = await complete(prompt=f"{system_prompt}\n\nNội dung tin:\n{content}")
+    res = await run_ai_action("video_script", content, user_id=user.id)
+    from app.services.voice_studio import clean_voiceover_script
     clean_voice = clean_voiceover_script(res)
     hook_title = post.title or ""
     return {
@@ -260,7 +509,69 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
     return {"success": True, "file_path": str(out_file), "download_url": f"/media/download?path={quote(str(out_file))}"}
 
 
-# 7. Publishing & System
+# 7. AI Media - Enhanced with Free Image Generation & Web Image Search
+# POST /api/ai-media-free - Generate images using Pollinations.ai (free tier)
+@router.post("/api/ai-media-free")
+async def ai_media_free_endpoint(req: AiMediaRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    prompt = req.prompt or "Hình ảnh minh họa tin tức chuyên nghiệp, phong cách phóng sự chân thực"
+    out_dir = Path("data/outputs")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / f"ai_media_{req.post_id}_{int(datetime.now().timestamp())}.png"
+    
+    try:
+        ok = await generate_image(prompt, out_file)
+        if not ok or not out_file.exists():
+            raise HTTPException(status_code=500, detail="Không thể tạo ảnh miễn phí")
+        
+        return {
+            "success": True,
+            "asset": str(out_file),
+            "message": "Ảnh đã được tạo thành công bằng Pollinations.ai"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi khi tạo ảnh miễn phí: {str(e)}")
+
+
+# POST /api/image-search - Search for real images from web
+@router.post("/api/image-search")
+async def image_search_endpoint(req: ImageSearchRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    query = req.query
+    engines = req.engines or ["bing", "duckduckgo"]
+    max_results = req.max_results or 20
+    
+    if not query:
+        raise HTTPException(status_code=400, detail="Cần có truy vấn tìm kiếm")
+    
+    try:
+        results = await search_images_multi_engine(query, engines, max_results)
+        return {
+            "success": True,
+            "results": results,
+            "query": query,
+            "engines": engines,
+            "count": len(results)
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi khi tìm kiếm ảnh: {str(e)}")
+
+
+# POST /api/image-search/download - Download an image
+@router.post("/api/image-search/download")
+async def download_image_endpoint(req: ImageDownloadRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    if not req.image_url:
+        raise HTTPException(status_code=400, detail="Cần có URL ảnh")
+    
+    try:
+        success = await download_image(req.image_url, req.output_path)
+        if success:
+            return {"success": True, "message": "Ảnh đã được tải về"}
+        else:
+            raise HTTPException(status_code=500, detail="Không thể tải ảnh")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi tải ảnh: {str(e)}")
+
+
+# 8. Publishing & System
 @router.get("/api/publish-targets")
 def get_publish_targets(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     targets = db.query(PublishTarget).filter_by(is_active=True).all()
@@ -272,9 +583,16 @@ async def publish_video_endpoint(req: PublishVideoRequest, user: User = Depends(
     post = db.query(RawPost).filter_by(id=req.post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+    data_root = settings.DATA_ROOT_PATH or settings.data_dir
     video_abs = Path(req.video_rel_path)
     if not video_abs.is_absolute():
-        video_abs = Path("data") / req.video_rel_path
+        candidate = data_root / req.video_rel_path
+        if candidate.exists():
+            video_abs = candidate
+        elif (Path("data") / req.video_rel_path).exists():
+            video_abs = Path("data") / req.video_rel_path
+        else:
+            video_abs = candidate
     if not video_abs.exists():
         raise HTTPException(status_code=404, detail="Tệp video không tồn tại")
 

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import User, RawPost, RawPostMedia, GeneratedVideo, PublishTarget, WorkflowAuditLog
+from app.models import User, RawPost, RawPostMedia, GeneratedVideo, PublishTarget, WorkflowAuditLog, ActionLog
 from app.web.auth import get_current_user, require_editor
 from app.services.ai_copilot import run_ai_action, generate_integrated_script, analyze_script_scenes
 from app.services.video_languages import default_voice_for
@@ -168,6 +168,33 @@ async def ai_assist_endpoint(req: AiAssistRequest, user: User = Depends(get_curr
     else:
         res = await run_ai_action(req.action or "summarize", source_text, user_id=user.id)
 
+    # Persist the generated script to ActionLog for reload persistence & audit history
+    if res and not res.startswith("Chưa cấu hình API"):
+        try:
+            action_label_map = {
+                "integrated_script": "Kịch bản tích hợp",
+                "script": "Kịch bản Shorts 60s",
+                "script_long": "Kịch bản YouTube 3-5m",
+                "summarize": "Tóm tắt 5W1H",
+                "rewrite": "Tháp ngược",
+                "headlines": "5 Tiêu đề",
+                "translate": "Dịch bài",
+                "deep_dive_15min": "Kịch bản chuyên sâu"
+            }
+            action_label = action_label_map.get(req.action, f"AI ({req.action})")
+            log_entry = ActionLog(
+                user_id=user.id,
+                action="ai_assist",
+                entity_type="raw_post",
+                entity_id=post.id,
+                message=action_label,
+                details=res
+            )
+            db.add(log_entry)
+            db.commit()
+        except Exception:
+            db.rollback()
+
     return {
         "ok": True,
         "success": True,
@@ -255,8 +282,23 @@ async def generate_all_scenes_endpoint(req: GenerateAllScenesRequest, user: User
 
 @router.get("/api/posts/{post_id}/ai-history")
 def ai_history_endpoint(post_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    logs = db.query(WorkflowAuditLog).filter_by(raw_post_id=post_id).order_by(WorkflowAuditLog.created_at.desc()).all()
-    return {"ok": True, "history": [{"action": l.action, "timestamp": l.created_at.isoformat() if l.created_at else None} for l in logs]}
+    logs = db.query(ActionLog).filter(
+        ActionLog.entity_type == "raw_post",
+        ActionLog.entity_id == post_id,
+        ActionLog.action == "ai_assist"
+    ).order_by(ActionLog.id.desc()).limit(30).all()
+    
+    items = []
+    for l in logs:
+        user_name = l.user.full_name if (l.user and l.user.full_name) else (l.user.username if l.user else "AI")
+        items.append({
+            "id": l.id,
+            "label": l.message or "Kịch bản AI",
+            "user": user_name,
+            "created_at": l.created_at.strftime("%H:%M %d/%m") if l.created_at else "",
+            "text": l.details or ""
+        })
+    return {"ok": True, "items": items, "history": items}
 
 
 # 2. Article Scraping

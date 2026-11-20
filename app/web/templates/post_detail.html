@@ -408,7 +408,7 @@
                 <div id="ai-loading" class="hidden text-center py-4 text-xs text-indigo-700 animate-pulse font-medium">
                     ⏳ Đang xử lý bóc tách 5W1H, cấu trúc Tháp ngược và sinh kịch bản (khoảng 10-25 giây)...
                 </div>
-                <div id="ai-result-box" class="hidden space-y-2">
+                <div id="ai-result-box" class="{% if not latest_ai_script %}hidden {% endif %}space-y-2">
                     <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
                         <span class="font-bold text-indigo-700">Kịch bản & Tiêu đề đề xuất:</span>
                         <div class="flex items-center space-x-2">
@@ -422,7 +422,7 @@
                         </div>
                     </div>
                     <textarea id="ai-result-text" rows="10" readonly
-                        class="w-full p-3 rounded-xl bg-white border border-indigo-200 text-xs text-[#1C1C1E] leading-relaxed custom-scroll font-sans"></textarea>
+                        class="w-full p-3 rounded-xl bg-white border border-indigo-200 text-xs text-[#1C1C1E] leading-relaxed custom-scroll font-sans">{{ latest_ai_script or '' }}</textarea>
                 </div>
 
                 {% if can_edit %}
@@ -809,6 +809,7 @@ async function callAiApi(action) {
         if (data.success) {
             resultText.value = data.result;
             resultBox.classList.remove('hidden');
+            try { localStorage.setItem('inew_ai_script_{{ post.id }}', data.result); } catch (_) {}
             if (document.getElementById('ai-history-box')?.open) loadAiHistory();
 
             // Auto-populate 'editor-text' ("Bản dịch / Nội dung hoàn chỉnh") with clean voiceover script
@@ -865,6 +866,7 @@ async function loadAiHistory() {
             btn.addEventListener('click', () => {
                 document.getElementById('ai-result-text').value = item.text;
                 document.getElementById('ai-result-box').classList.remove('hidden');
+                try { localStorage.setItem('inew_ai_script_{{ post.id }}', item.text); } catch (_) {}
             });
         });
     } catch (e) {
@@ -1232,6 +1234,7 @@ async function generateIntegratedAiScript() {
                 resultText.value = headerInfo + fallbackData.result;
                 resultBox.classList.remove('hidden');
                 resultBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                try { localStorage.setItem('inew_ai_script_{{ post.id }}', resultText.value); } catch (_) {}
                 if (document.getElementById('ai-history-box')?.open) loadAiHistory();
 
                 const editor = document.getElementById('editor-text');
@@ -1255,6 +1258,7 @@ async function generateIntegratedAiScript() {
             resultText.value = data.result;
             resultBox.classList.remove('hidden');
             resultBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            try { localStorage.setItem('inew_ai_script_{{ post.id }}', data.result); } catch (_) {}
             if (document.getElementById('ai-history-box')?.open) loadAiHistory();
 
             const editor = document.getElementById('editor-text');
@@ -1786,5 +1790,20 @@ async function runFullAutoPipeline() {
         btn.classList.remove('opacity-50', 'cursor-not-allowed');
     }
 }
+
+// Auto-restore cached AI script on page load / refresh if not already rendered by server
+document.addEventListener('DOMContentLoaded', function() {
+    const resultBox = document.getElementById('ai-result-box');
+    const resultText = document.getElementById('ai-result-text');
+    if (resultText && !resultText.value.trim()) {
+        try {
+            const cached = localStorage.getItem('inew_ai_script_{{ post.id }}');
+            if (cached && cached.trim()) {
+                resultText.value = cached;
+                if (resultBox) resultBox.classList.remove('hidden');
+            }
+        } catch (_) {}
+    }
+});
 </script>
 {% endblock %}

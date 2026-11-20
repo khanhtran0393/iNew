@@ -500,6 +500,8 @@ class ActionLog(Base):
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
+    user: Mapped[Optional["User"]] = relationship("User")
+
     def __init__(self, *args, **kwargs):
         if "message" in kwargs and "details" not in kwargs:
             kwargs["details"] = kwargs.get("message")

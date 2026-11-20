@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.database import get_db
-from app.models import RawPost, SourceChannel, Topic, User, WorkflowStatus, RawPostStatus, GeneratedVideo, PublishTarget, WorkflowAuditLog, VoiceJob, RawPostEditHistory
+from app.models import RawPost, SourceChannel, Topic, User, WorkflowStatus, RawPostStatus, GeneratedVideo, PublishTarget, WorkflowAuditLog, VoiceJob, RawPostEditHistory, ActionLog
 from app.web.templating import templates
 from app.web.auth import get_current_user
 from app.services.editorial_workflow import claim_post_atomic, update_post_status
@@ -130,6 +130,14 @@ def post_detail_view(
         voice_file = latest_video.file_path
         voice_audio_rel = Path(latest_video.file_path).name
 
+    # Fetch latest AI assist result for reload persistence
+    latest_ai_log = db.query(ActionLog).filter(
+        ActionLog.entity_type == "raw_post",
+        ActionLog.entity_id == post_id,
+        ActionLog.action == "ai_assist"
+    ).order_by(ActionLog.id.desc()).first()
+    latest_ai_script = latest_ai_log.details if latest_ai_log else None
+
     user_role_slug = getattr(user.role, "slug", str(user.role)) if user.role else "editor"
     is_admin = (user_role_slug == "admin")
     is_lead = (user_role_slug in ("admin", "lead"))
@@ -190,6 +198,7 @@ def post_detail_view(
         "voice_jobs": voice_jobs,
         "voice_audio_rel": voice_audio_rel,
         "voice_file": voice_file,
+        "latest_ai_script": latest_ai_script,
     })
 
 
