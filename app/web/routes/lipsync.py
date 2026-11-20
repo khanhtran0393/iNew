@@ -73,6 +73,10 @@ def lipsync_view(
         latest_video = db.query(GeneratedVideo).filter(GeneratedVideo.raw_post_id == post.id).order_by(GeneratedVideo.id.desc()).first()
         source_media = db.query(MediaItem).filter(MediaItem.raw_post_id == post.id).first()
 
+    from app.services.voice_studio import clean_voiceover_script
+    raw_text = post.resolved_text or ""
+    clean_voice = clean_voiceover_script(raw_text)
+
     return templates.TemplateResponse(
         "video_editor.html",
         {
@@ -84,7 +88,7 @@ def lipsync_view(
             "video_language": default_lang,
             "voices": voices_flat,
             "default_voice": "vi-VN-HoaiMyNeural",
-            "voiceover_text": post.resolved_text or "",
+            "voiceover_text": clean_voice,
             "studio": {},
             "latest_video": latest_video,
             "source_video_item": source_media,

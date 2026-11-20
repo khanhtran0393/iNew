@@ -22,6 +22,117 @@ _job_progress: Dict[int, int] = {}
 VOICES_DIR = Path(getattr(settings, "DATA_DIR", getattr(settings, "data_dir", "data"))) / "voices"
 VOICES_DIR.mkdir(parents=True, exist_ok=True)
 
+import re
+
+def clean_voiceover_script(raw_text: str) -> str:
+    """Extract and sanitize voiceover speech text from a structured video/scene script.
+    Strips scene markers, timecodes, visual instructions (HÌNH ẢNH GỢI Ý), camera prompts, and hashtags,
+    retaining only the pure spoken narration sentences for TTS voice synthesis.
+    """
+    if not raw_text or not raw_text.strip():
+        return ""
+    raw = raw_text.strip()
+
+    # Pattern 1: Section with explicit LỜI BÌNH KỊCH BẢN VOICE-OVER
+    if re.search(r'LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER', raw, re.IGNORECASE):
+        m = re.search(
+            r'#?\s*🎙️?\s*LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER[^\n]*\n([\s\S]*?)(?:\n\s*[-=]{3,}|\n\s*#|\Z)',
+            raw,
+            re.IGNORECASE
+        )
+        if m:
+            section = m.group(1).strip()
+            lines = []
+            for l in section.split('\n'):
+                line = l.strip()
+                if not line:
+                    continue
+                if line.startswith('(') and line.endswith(')'):
+                    continue
+                if line.startswith('[') and line.endswith(']'):
+                    continue
+                if re.match(r'^(?:#|===|---|\*\*\*)', line):
+                    continue
+                lines.append(line)
+            res = '\n\n'.join(lines).strip()
+            if len(res) > 20:
+                return res
+
+    # Pattern 2: Multi-scene script with timestamps, CẢNH, LỜI BÌNH, HÌNH ẢNH GỢI Ý, CTA, HOOK
+    lines = raw.split('\n')
+    clean_lines = []
+    in_ignore_block = False
+
+    ignore_prefixes = re.compile(
+        r'^\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ)\s*:',
+        re.IGNORECASE
+    )
+    scene_headers = re.compile(
+        r'^\s*(?:\[?\d+[\-–:]\d+\w*\]?\s*)?(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*:?\s*$',
+        re.IGNORECASE
+    )
+    standalone_timecode = re.compile(
+        r'^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?)\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*:?\s*$',
+        re.IGNORECASE
+    )
+    spoken_prefix = re.compile(
+        r'^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI|THUYẾT\s*MINH|HOOK|KẾT|CTA|LỜI\s*DẪN)\s*:\s*',
+        re.IGNORECASE
+    )
+    bracket_timecode = re.compile(
+        r'^\s*\[(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*\d+[\-–:]\d+\s*s?\]\s*:?\s*',
+        re.IGNORECASE
+    )
+    timecode_start = re.compile(
+        r'^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?|\(\d+\s*s\))\s*:?\s*',
+        re.IGNORECASE
+    )
+
+    has_scene_markers = bool(re.search(r'CẢNH|LỜI\s*BÌNH|HÌNH\s*ẢNH|HOOK|CTA|\d+[\-–:]\d+\s*s', raw, re.IGNORECASE))
+    if not has_scene_markers:
+        return raw
+
+    for line in lines:
+        l_strip = line.strip()
+        if not l_strip:
+            in_ignore_block = False
+            continue
+        if l_strip.startswith('#'):
+            in_ignore_block = False
+            continue
+        if re.match(r'^(?:===|---|[-*•]{3,})', l_strip):
+            in_ignore_block = False
+            continue
+        if l_strip.startswith('🎬') or l_strip.startswith('•') or l_strip.startswith('🔖'):
+            in_ignore_block = False
+            continue
+
+        if ignore_prefixes.match(l_strip):
+            in_ignore_block = True
+            continue
+
+        if scene_headers.match(l_strip) or standalone_timecode.match(l_strip):
+            in_ignore_block = False
+            continue
+
+        if in_ignore_block:
+            if spoken_prefix.match(l_strip) or bracket_timecode.match(l_strip):
+                in_ignore_block = False
+            else:
+                continue
+
+        cleaned = spoken_prefix.sub('', l_strip).strip()
+        cleaned = bracket_timecode.sub('', cleaned).strip()
+        cleaned = timecode_start.sub('', cleaned).strip()
+        cleaned = re.sub(r'\s+#\w+.*$', '', cleaned).strip()
+
+        if cleaned and not cleaned.startswith('#'):
+            clean_lines.append(cleaned)
+
+    if clean_lines:
+        return '\n\n'.join(clean_lines)
+    return raw
+
 
 def vieneu_installed() -> bool:
     try:

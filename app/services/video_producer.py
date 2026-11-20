@@ -232,6 +232,9 @@ async def produce_full_video_pipeline(
         else:
             script_text = "Bản tin thời sự tự động từ iNew."
 
+    from app.services.voice_studio import clean_voiceover_script
+    clean_speech = clean_voiceover_script(script_text)
+
     chosen_voice = voice_key or voice or "edge:vi-VN-HoaiMyNeural"
     title_text = hook_title or (post.title if post and post.title else script_text[:80])
     src_title = source_title or (post.source.title if post and post.source else "iNew News")
@@ -241,7 +244,7 @@ async def produce_full_video_pipeline(
 
     # 1. Voiceover synthesis
     audio_path = out_dir / f"voice_{post_id}.mp3"
-    await synthesize_to_file(script_text[:1000], chosen_voice, audio_path, speed=speed)
+    await synthesize_to_file(clean_speech[:1500], chosen_voice, audio_path, speed=speed)
     dur = get_media_duration_seconds(str(audio_path))
     if dur <= 0:
         dur = 10.0
@@ -252,7 +255,7 @@ async def produce_full_video_pipeline(
 
     # 3. Subtitles SRT
     sub_srt_path = out_dir / f"subtitles_{post_id}.srt"
-    generate_srt_subtitles(script_text[:1000], dur, sub_srt_path)
+    generate_srt_subtitles(clean_speech[:1500], dur, sub_srt_path)
 
     # 4. CapCut Export Pack Instructions
     doc_file = create_capcut_instructions(

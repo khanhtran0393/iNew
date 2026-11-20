@@ -15,16 +15,36 @@ router = APIRouter(prefix="", tags=["voice"])
 
 
 @router.get("/voice")
-def voice_studio_view(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def voice_studio_view(
+    request: Request,
+    post_id: Optional[int] = None,
+    tab: str = "studio",
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    from app.models import RawPost
+    from app.services.voice_studio import clean_voiceover_script
+
     voices = voice_studio.list_voices(user)
     profiles = voice_studio.visible_profiles(db, user)
     engine_stat = voice_studio.engine_status()
+
+    post = None
+    prefill = ""
+    if post_id:
+        post = db.query(RawPost).filter(RawPost.id == post_id).first()
+        if post:
+            raw = post.edited_text or post.article_text or post.original_text or post.title or ""
+            prefill = clean_voiceover_script(raw)
 
     return templates.TemplateResponse(
         "voice.html",
         {
             "request": request,
             "current_user": user,
+            "tab": tab,
+            "post": post,
+            "prefill": prefill,
             "voices": voices,
             "default_voice": default_voice_for("vi"),
             "video_languages": video_languages,
@@ -59,7 +79,9 @@ async def voice_job_start(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    job = voice_studio.start_job(db, user.id, text, voice_key, post_id)
+    from app.services.voice_studio import clean_voiceover_script
+    cleaned_text = clean_voiceover_script(text)
+    job = voice_studio.start_job(db, user.id, cleaned_text, voice_key, post_id)
     return {"ok": True, "job": voice_studio.job_dict(job), "job_id": job.id}
 
 
@@ -109,7 +131,9 @@ def voice_job_delete(job_id: int, user: User = Depends(get_current_user), db: Se
 
 @router.post("/api/voice/preview")
 async def voice_preview(voice_key: str = Body(..., embed=True), text: str = Body(..., embed=True)):
-    path = await voice_studio.render_preview(voice_key, text)
+    from app.services.voice_studio import clean_voiceover_script
+    cleaned_text = clean_voiceover_script(text)
+    path = await voice_studio.render_preview(voice_key, cleaned_text)
     if not path or not path.exists():
         raise HTTPException(status_code=500, detail="Không thể tạo preview giọng đọc")
     return FileResponse(str(path), media_type="audio/mpeg")

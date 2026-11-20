@@ -232,15 +232,33 @@ def assign_post_action(
     return RedirectResponse(url=f"/posts/{post_id}", status_code=303)
 
 
+from fastapi.responses import RedirectResponse, JSONResponse
+
 @router.post("/posts/{post_id}/edit")
 @router.post("/posts/{post_id}/save")
-def save_edited_text_action(
+@router.post("/api/posts/{post_id}/save-editor")
+async def save_edited_text_action(
     post_id: int,
-    edited_text: Optional[str] = Form(""),
-    editorial_notes: Optional[str] = Form(None),
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    content_type = request.headers.get("content-type", "")
+    edited_text = ""
+    editorial_notes = None
+
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+            edited_text = body.get("edited_text", "")
+            editorial_notes = body.get("editorial_notes")
+        except Exception:
+            pass
+    else:
+        form = await request.form()
+        edited_text = form.get("edited_text", "")
+        editorial_notes = form.get("editorial_notes")
+
     post = db.query(RawPost).filter(RawPost.id == post_id).first()
     if post:
         old_text = post.edited_text
@@ -248,6 +266,10 @@ def save_edited_text_action(
             post.edited_text = edited_text
         if editorial_notes is not None:
             post.editorial_notes = editorial_notes
+
+        if post.workflow_status == "new":
+            post.workflow_status = "editing"
+            post.assigned_to = user.id
 
         if old_text != edited_text:
             hist = RawPostEditHistory(
@@ -258,4 +280,7 @@ def save_edited_text_action(
             )
             db.add(hist)
         db.commit()
+
+    if "application/json" in content_type or request.headers.get("accept") == "application/json":
+        return JSONResponse({"ok": True, "success": True, "post_id": post_id, "edited_text": edited_text})
     return RedirectResponse(url=f"/posts/{post_id}", status_code=303)

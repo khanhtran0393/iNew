@@ -320,7 +320,7 @@
                 </div>
                 <p class="text-xs text-[#8A8A8E] leading-relaxed">
                     Trợ lý tư duy kết hợp chuẩn báo chí <b>5W1H + Tháp Ngược</b>, tự động tối ưu hóa kịch bản theo thời lượng và phong cách tiêu đề đã chọn.
-                    <span id="ai-usage" class="text-indigo-700"></span>
+                    <span id="ai-usage" class="text-indigo-600 font-medium">(Không giới hạn lượt dùng)</span>
                 </p>
 
                 {% if can_edit %}
@@ -411,9 +411,15 @@
                 <div id="ai-result-box" class="hidden space-y-2">
                     <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
                         <span class="font-bold text-indigo-700">Kịch bản & Tiêu đề đề xuất:</span>
-                        <button type="button" onclick="copyAiToEditor()" class="text-indigo-700 hover:underline font-semibold flex items-center space-x-1">
-                            <span>&darr; Chép vào bản biên tập</span>
-                        </button>
+                        <div class="flex items-center space-x-2">
+                            <button type="button" onclick="copyAiVoiceoverOnly(this)" class="text-cyan-700 hover:text-cyan-600 font-semibold flex items-center space-x-1 transition" title="Chỉ trích xuất phần lời bình đọc thoại (bỏ qua mô tả cảnh và hashtag)">
+                                <span>🎙️ Chép riêng lời bình</span>
+                            </button>
+                            <span class="text-[#D9D9DE]">|</span>
+                            <button type="button" id="btn-copy-ai" onclick="copyAiToEditor(this)" class="text-indigo-700 hover:text-indigo-600 font-semibold flex items-center space-x-1 transition" title="Chép toàn bộ nội dung kịch bản xuống ô biên tập và lưu vào bộ nhớ tạm">
+                                <span>&darr; Chép vào bản biên tập</span>
+                            </button>
+                        </div>
                     </div>
                     <textarea id="ai-result-text" rows="10" readonly
                         class="w-full p-3 rounded-xl bg-white border border-indigo-200 text-xs text-[#1C1C1E] leading-relaxed custom-scroll font-sans"></textarea>
@@ -706,7 +712,10 @@
             <!-- Editor Form: Edited Text & Notes -->
             <div class="glass-panel p-5 rounded-2xl">
                 <div class="flex items-center justify-between gap-2 mb-3">
-                    <h2 class="text-base font-semibold text-[#1C1C1E]">Nội Dung Biên Tập Cuối (Con người hoàn thiện)</h2>
+                    <div class="flex items-center space-x-2">
+                        <h2 class="text-base font-semibold text-[#1C1C1E]">Nội Dung Biên Tập Cuối (Con người hoàn thiện)</h2>
+                        <span id="editor-save-status" class="text-[11px] text-emerald-600 font-medium"></span>
+                    </div>
                     {% if can_edit %}
                     <a href="/voice?post_id={{ post.id }}" class="flex-shrink-0 text-xs px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center space-x-1 shadow transition" title="Mở Phòng Giọng Đọc với nội dung tin này">
                         <span>🎙️ Tạo giọng đọc cho tin</span>
@@ -726,12 +735,10 @@
                             class="w-full px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:border-blue-500">
                     </div>
 
-                    {% if (is_owner or can_assign) and post.workflow_status in ['claimed', 'verifying', 'editing', 'reviewing', 'approved'] %}
+                    {% if can_edit %}
                     <button type="submit" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-500/20 transition">
                         Lưu Nội Dung Biên Tập
                     </button>
-                    {% elif can_claim and post.workflow_status == 'new' %}
-                    <p class="text-[11px] text-[#8A8A8E]">Bấm <b>Nhận xử lý</b> để bắt đầu biên tập bài này.</p>
                     {% else %}
                     <p class="text-[11px] text-[#8A8A8E]">Chỉ người phụ trách bài hoặc Trưởng ban được sửa nội dung.</p>
                     {% endif %}
@@ -803,6 +810,21 @@ async function callAiApi(action) {
             resultText.value = data.result;
             resultBox.classList.remove('hidden');
             if (document.getElementById('ai-history-box')?.open) loadAiHistory();
+
+            // Auto-populate 'editor-text' ("Bản dịch / Nội dung hoàn chỉnh") with clean voiceover script
+            if (['script', 'script_long', 'rewrite', 'translate', 'deep_dive_15min'].includes(action)) {
+                const editor = document.getElementById('editor-text');
+                if (editor) {
+                    const cleanVoice = extractVoiceoverOnly(data.result);
+                    if (cleanVoice && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
+                        editor.value = cleanVoice;
+                        editor.dataset.autoFilled = '1';
+                        editor.dispatchEvent(new Event('input', { bubbles: true }));
+                        editor.dispatchEvent(new Event('change', { bubbles: true }));
+                        saveEditorTextSilently(cleanVoice);
+                    }
+                }
+            }
         } else {
             alert('AI: ' + data.error);
         }
@@ -815,7 +837,9 @@ async function callAiApi(action) {
 
 function showAiUsage(u) {
     const el = document.getElementById('ai-usage');
-    if (el) el.textContent = `(Hôm nay bạn đã dùng ${u.used}/${u.limit} lượt)`;
+    if (!el) return;
+    const used = (u && typeof u.used === 'number') ? u.used : 0;
+    el.textContent = `(Hôm nay bạn đã dùng ${used} lượt • Không giới hạn)`;
 }
 
 async function loadAiHistory() {
@@ -922,11 +946,180 @@ async function startMediaAi(itemId, action, btn) {
     }
 }
 
-function copyMediaAiToEditor() {
-    const text = document.getElementById('media-ai-text').value;
+async function saveEditorTextSilently(text) {
+    if (typeof text !== 'string') return;
+    try {
+        await postJson('/api/posts/{{ post.id }}/save-editor', {
+            edited_text: text
+        });
+        const statusEl = document.getElementById('editor-save-status');
+        if (statusEl) {
+            statusEl.textContent = '• Đã lưu tự động ' + (new Date()).toLocaleTimeString();
+            statusEl.classList.remove('opacity-0');
+        }
+    } catch (_) {}
+}
+
+function extractVoiceoverOnly(text) {
+    if (!text || !text.trim()) return '';
+    const raw = text.trim();
+
+    // Pattern 1: Section with explicit LỜI BÌNH KỊCH BẢN VOICE-OVER
+    if (/LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER/i.test(raw)) {
+        const m = raw.match(/#?\s*🎙️?\s*LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER[^\n]*\n([\s\S]*?)(?:\n\s*[-=]{3,}|\n\s*#|\Z)/i);
+        if (m && m[1]) {
+            const section = m[1].trim();
+            const lines = [];
+            for (let l of section.split('\n')) {
+                let line = l.trim();
+                if (!line) continue;
+                if (line.startsWith('(') && line.endsWith(')')) continue;
+                if (line.startsWith('[') && line.endsWith(']')) continue;
+                if (/^(?:#|===|---|\*\*\*)/.test(line)) continue;
+                lines.push(line);
+            }
+            const res = lines.join('\n\n').trim();
+            if (res.length > 20) return res;
+        }
+    }
+
+    // Pattern 2: Multi-scene script with timestamps, CẢNH, LỜI BÌNH, HÌNH ẢNH GỢI Ý, CTA, HOOK
+    const lines = raw.split('\n');
+    const cleanLines = [];
+    let inIgnoreBlock = false;
+
+    const ignorePrefixes = /^\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ)\s*:/i;
+    const sceneHeaders = /^\s*(?:\[?\d+[\-–:]\d+\w*\]?\s*)?(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*:?\s*$/i;
+    const standaloneTimecode = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?)\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*:?\s*$/i;
+    const spokenPrefix = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI|THUYẾT\s*MINH|HOOK|KẾT|CTA|LỜI\s*DẪN)\s*:\s*/i;
+    const bracketTimecode = /^\s*\[(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*\d+[\-–:]\d+\s*s?\]\s*:?\s*/i;
+    const timecodeStart = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?|\(\d+\s*s\))\s*:?\s*/i;
+
+    const hasSceneMarkers = /CẢNH|LỜI\s*BÌNH|HÌNH\s*ẢNH|HOOK|CTA|\d+[\-–:]\d+\s*s/i.test(raw);
+    if (!hasSceneMarkers) {
+        return raw;
+    }
+
+    for (let line of lines) {
+        let lStrip = line.trim();
+        if (!lStrip) {
+            inIgnoreBlock = false;
+            continue;
+        }
+        if (lStrip.startsWith('#')) {
+            inIgnoreBlock = false;
+            continue;
+        }
+        if (/^(?:===|---|[-*•]{3,})/.test(lStrip)) {
+            inIgnoreBlock = false;
+            continue;
+        }
+        if (lStrip.startsWith('🎬') || lStrip.startsWith('•') || lStrip.startsWith('🔖')) {
+            inIgnoreBlock = false;
+            continue;
+        }
+
+        if (ignorePrefixes.test(lStrip)) {
+            inIgnoreBlock = true;
+            continue;
+        }
+
+        if (sceneHeaders.test(lStrip) || standaloneTimecode.test(lStrip)) {
+            inIgnoreBlock = false;
+            continue;
+        }
+
+        if (inIgnoreBlock) {
+            if (spokenPrefix.test(lStrip) || bracketTimecode.test(lStrip)) {
+                inIgnoreBlock = false;
+            } else {
+                continue;
+            }
+        }
+
+        let cleaned = lStrip.replace(spokenPrefix, '').trim();
+        cleaned = cleaned.replace(bracketTimecode, '').trim();
+        cleaned = cleaned.replace(timecodeStart, '').trim();
+        cleaned = cleaned.replace(/\s+#\w+.*$/, '').trim();
+
+        if (cleaned && !cleaned.startsWith('#')) {
+            cleanLines.push(cleaned);
+        }
+    }
+
+    if (cleanLines.length > 0) {
+        return cleanLines.join('\n\n');
+    }
+    return raw;
+}
+
+async function copyTextToEditorTarget(textToCopy, btn, successMessage) {
+    if (!textToCopy || !textToCopy.trim()) {
+        alert('Chưa có nội dung để chép!');
+        return;
+    }
+    const editor = document.getElementById('editor-text');
+    if (!editor) {
+        alert('Không tìm thấy ô biên tập!');
+        return;
+    }
+
+    if (editor.value.trim() !== '' && editor.value.trim() !== textToCopy.trim()) {
+        if (!confirm('Ô biên tập đã có nội dung. Bạn có muốn ghi đè bằng kịch bản giọng đọc này không?')) return;
+    }
+
+    editor.value = textToCopy;
+    editor.dataset.autoFilled = '1';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    editor.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // Automatically persist to backend
+    saveEditorTextSilently(textToCopy);
+
+    // Copy to OS clipboard
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(textToCopy);
+        }
+    } catch (_) {}
+
+    // Button visual feedback
+    if (btn) {
+        const oldHtml = btn.innerHTML;
+        btn.innerHTML = `<span class="text-emerald-600 font-bold">✓ ${successMessage || 'Đã nạp kịch bản!'}</span>`;
+        setTimeout(() => { btn.innerHTML = oldHtml; }, 3000);
+    }
+
+    // Smooth scroll down to editor-text and highlight it
+    editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    editor.focus();
+    editor.classList.add('ring-2', 'ring-indigo-500', 'bg-indigo-50/40');
+    setTimeout(() => {
+        editor.classList.remove('ring-2', 'ring-indigo-500', 'bg-indigo-50/40');
+    }, 2500);
+}
+
+function copyAiToEditor(btn) {
+    const aiText = document.getElementById('ai-result-text')?.value || '';
+    if (!aiText.trim()) {
+        alert('Chưa có nội dung kịch bản để chép!');
+        return;
+    }
+    const cleanVoice = extractVoiceoverOnly(aiText);
+    copyTextToEditorTarget(cleanVoice, btn, 'Đã nạp kịch bản giọng đọc');
+}
+
+function copyAiVoiceoverOnly(btn) {
+    copyAiToEditor(btn);
+}
+
+function copyMediaAiToEditor(btn) {
+    const text = document.getElementById('media-ai-text')?.value || '';
+    if (!text.trim()) return;
     const editor = document.getElementById('editor-text');
     if (!editor) return;
-    editor.value = editor.value.trim() ? editor.value + '\n\n' + text : text;
+    const combined = editor.value.trim() ? editor.value + '\n\n' + text : text;
+    copyTextToEditorTarget(combined, btn, 'Đã chép vào bản biên tập');
 }
 
 async function loadMediaAiHistory() {
@@ -942,15 +1135,6 @@ async function loadMediaAiHistory() {
             <div class="mt-1 text-[#3C3C43] whitespace-pre-wrap max-h-32 overflow-y-auto custom-scroll">${esc(j.result || j.error || '')}</div>
             ${j.result_file ? `<a class="text-cyan-700 hover:underline" href="${mediaUrl(j.result_file, true)}">⬇️ ${esc(j.result_file.split('/').pop())}</a>` : ''}
         </div>`).join('');
-}
-
-function copyAiToEditor() {
-    const aiText = document.getElementById('ai-result-text').value;
-    const editor = document.getElementById('editor-text');
-    if (editor.value.trim() !== '') {
-        if (!confirm('Ghi đè nội dung đang có trong ô biên tập?')) return;
-    }
-    editor.value = aiText;
 }
 
 function updateScriptMinutesEstimate() {
@@ -1049,6 +1233,18 @@ async function generateIntegratedAiScript() {
                 resultBox.classList.remove('hidden');
                 resultBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 if (document.getElementById('ai-history-box')?.open) loadAiHistory();
+
+                const editor = document.getElementById('editor-text');
+                if (editor) {
+                    const cleanVoice = extractVoiceoverOnly(fallbackData.result);
+                    if (cleanVoice && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
+                        editor.value = cleanVoice;
+                        editor.dataset.autoFilled = '1';
+                        editor.dispatchEvent(new Event('input', { bubbles: true }));
+                        editor.dispatchEvent(new Event('change', { bubbles: true }));
+                        saveEditorTextSilently(cleanVoice);
+                    }
+                }
                 return;
             } else {
                 data = fallbackData;
@@ -1060,6 +1256,18 @@ async function generateIntegratedAiScript() {
             resultBox.classList.remove('hidden');
             resultBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             if (document.getElementById('ai-history-box')?.open) loadAiHistory();
+
+            const editor = document.getElementById('editor-text');
+            if (editor) {
+                const cleanVoice = extractVoiceoverOnly(data.result);
+                if (cleanVoice && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
+                    editor.value = cleanVoice;
+                    editor.dataset.autoFilled = '1';
+                    editor.dispatchEvent(new Event('input', { bubbles: true }));
+                    editor.dispatchEvent(new Event('change', { bubbles: true }));
+                    saveEditorTextSilently(cleanVoice);
+                }
+            }
         } else {
             alert('AI: ' + (data.error || 'Có lỗi xảy ra khi xử lý kịch bản.'));
         }
@@ -1384,6 +1592,19 @@ function showVideoResult(data) {
         </div>
     `;
     tagsBox.innerText = s.hashtags || '#tintuc #thoisu #iNew';
+
+    // Auto-populate 'editor-text' ("Bản dịch / Nội dung hoàn chỉnh") with clean voiceover if empty
+    const editor = document.getElementById('editor-text');
+    if (editor && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
+        const vText = s.voiceover || '';
+        if (vText) {
+            editor.value = vText;
+            editor.dataset.autoFilled = '1';
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+            editor.dispatchEvent(new Event('change', { bubbles: true }));
+            saveEditorTextSilently(vText);
+        }
+    }
 
     container.classList.remove('hidden');
     player.load();

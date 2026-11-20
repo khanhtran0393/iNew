@@ -66,8 +66,8 @@ class Settings(BaseSettings):
     AI_API_KEY: str = ""
     AI_MODEL: str = "gemini-3.8-flash"
     AI_FALLBACK_MODEL: str = "gemini-3.5-flash-lite"
-    AI_DAILY_LIMIT_PER_USER: int = 100
-    AI_DAILY_LIMIT_TOTAL: int = 1000
+    AI_DAILY_LIMIT_PER_USER: int = 999999
+    AI_DAILY_LIMIT_TOTAL: int = 9999999
     AI_MAX_INPUT_CHARS: int = 20000
     ARTICLE_FULLTEXT_ENABLED: bool = True
     AI_VISION_MODEL: str = "gemini-3.8-flash"

@@ -208,10 +208,21 @@ async def video_editor_script_endpoint(req: PostIdRequest, user: User = Depends(
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     from app.services.llm_providers import complete
+    from app.services.voice_studio import clean_voiceover_script
     system_prompt = "Bạn là biên kịch video ngắn TikTok/YouTube Shorts chuyên nghiệp. Hãy viết kịch bản 60 giây gồm: Hook, Thân bài, Kêu gọi hành động."
     content = post.resolved_text or post.title or ""
     res = await complete(prompt=f"{system_prompt}\n\nNội dung tin:\n{content}")
-    return {"ok": True, "script": res}
+    clean_voice = clean_voiceover_script(res)
+    hook_title = post.title or ""
+    return {
+        "ok": True,
+        "success": True,
+        "script": {
+            "voiceover": clean_voice,
+            "hook_title": hook_title,
+            "raw": res
+        }
+    }
 
 
 @router.post("/api/video-editor/voiceover")

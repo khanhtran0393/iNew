@@ -61,7 +61,13 @@
             <div>
                 <div class="flex items-center justify-between mb-1.5">
                     <label for="tts-text" class="text-sm font-semibold text-[#1C1C1E]">Văn bản cần đọc</label>
-                    <button type="button" onclick="setText('')" class="text-xs text-[#8A8A8E] hover:text-[#1C1C1E]">Xoá trắng</button>
+                    <div class="flex items-center space-x-3">
+                        <button type="button" onclick="cleanStoryboardInTts(this)" class="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center space-x-1 transition" title="Tự động lọc bỏ số giây (0-5s), tên phân cảnh (CẢNH 1), mô tả hình ảnh gợi ý, SFX/BGM và hashtag để lấy đúng lời bình đọc thoại">
+                            <span>🧹 Lọc sạch kịch bản phân cảnh</span>
+                        </button>
+                        <span class="text-[#D9D9DE]">|</span>
+                        <button type="button" onclick="setText('')" class="text-xs text-[#8A8A8E] hover:text-[#1C1C1E]">Xoá trắng</button>
+                    </div>
                 </div>
                 <textarea id="tts-text" rows="11" maxlength="{{ max_chars }}" class="w-full px-3 py-2.5 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E] text-sm leading-relaxed focus:border-blue-500 focus:outline-none custom-scroll" placeholder="Dán hoặc gõ nội dung bản tin. Dấu chấm và dấu phẩy giúp giọng ngắt nghỉ tự nhiên hơn.">{{ prefill }}</textarea>
                 <div class="flex justify-between text-[11px] text-[#AEAEB2] mt-1">
@@ -383,6 +389,122 @@ function refreshVoiceLists(voices) {
 }
 
 // ---------------------------------------------------------------- studio
+function extractCleanVoiceover(text) {
+    if (!text || !text.trim()) return '';
+    const raw = text.trim();
+
+    // Pattern 1: Section with explicit LỜI BÌNH KỊCH BẢN VOICE-OVER
+    if (/LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER/i.test(raw)) {
+        const m = raw.match(/#?\s*🎙️?\s*LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER[^\n]*\n([\s\S]*?)(?:\n\s*[-=]{3,}|\n\s*#|\Z)/i);
+        if (m && m[1]) {
+            const section = m[1].trim();
+            const lines = [];
+            for (let l of section.split('\n')) {
+                let line = l.trim();
+                if (!line) continue;
+                if (line.startsWith('(') && line.endsWith(')')) continue;
+                if (line.startsWith('[') && line.endsWith(']')) continue;
+                if (/^(?:#|===|---|\*\*\*)/.test(line)) continue;
+                lines.push(line);
+            }
+            const res = lines.join('\n\n').trim();
+            if (res.length > 20) return res;
+        }
+    }
+
+    // Pattern 2: Multi-scene script with timestamps, CẢNH, LỜI BÌNH, HÌNH ẢNH GỢI Ý, CTA, HOOK
+    const lines = raw.split('\n');
+    const cleanLines = [];
+    let inIgnoreBlock = false;
+
+    const ignorePrefixes = /^\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ)\s*:/i;
+    const sceneHeaders = /^\s*(?:\[?\d+[\-–:]\d+\w*\]?\s*)?(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*:?\s*$/i;
+    const standaloneTimecode = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?)\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*:?\s*$/i;
+    const spokenPrefix = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI|THUYẾT\s*MINH|HOOK|KẾT|CTA|LỜI\s*DẪN)\s*:\s*/i;
+    const bracketTimecode = /^\s*\[(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*\d+[\-–:]\d+\s*s?\]\s*:?\s*/i;
+    const timecodeStart = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?|\(\d+\s*s\))\s*:?\s*/i;
+
+    const hasSceneMarkers = /CẢNH|LỜI\s*BÌNH|HÌNH\s*ẢNH|HOOK|CTA|\d+[\-–:]\d+\s*s/i.test(raw);
+    if (!hasSceneMarkers) {
+        return raw;
+    }
+
+    for (let line of lines) {
+        let lStrip = line.trim();
+        if (!lStrip) {
+            inIgnoreBlock = false;
+            continue;
+        }
+        if (lStrip.startsWith('#')) {
+            inIgnoreBlock = false;
+            continue;
+        }
+        if (/^(?:===|---|[-*•]{3,})/.test(lStrip)) {
+            inIgnoreBlock = false;
+            continue;
+        }
+        if (lStrip.startsWith('🎬') || lStrip.startsWith('•') || lStrip.startsWith('🔖')) {
+            inIgnoreBlock = false;
+            continue;
+        }
+
+        if (ignorePrefixes.test(lStrip)) {
+            inIgnoreBlock = true;
+            continue;
+        }
+
+        if (sceneHeaders.test(lStrip) || standaloneTimecode.test(lStrip)) {
+            inIgnoreBlock = false;
+            continue;
+        }
+
+        if (inIgnoreBlock) {
+            if (spokenPrefix.test(lStrip) || bracketTimecode.test(lStrip)) {
+                inIgnoreBlock = false;
+            } else {
+                continue;
+            }
+        }
+
+        let cleaned = lStrip.replace(spokenPrefix, '').trim();
+        cleaned = cleaned.replace(bracketTimecode, '').trim();
+        cleaned = cleaned.replace(timecodeStart, '').trim();
+        cleaned = cleaned.replace(/\s+#\w+.*$/, '').trim();
+
+        if (cleaned && !cleaned.startsWith('#')) {
+            cleanLines.push(cleaned);
+        }
+    }
+
+    if (cleanLines.length > 0) {
+        return cleanLines.join('\n\n');
+    }
+    return raw;
+}
+
+function cleanStoryboardInTts(btn) {
+    const area = document.getElementById('tts-text');
+    if (!area || !area.value.trim()) return;
+    const cleaned = extractCleanVoiceover(area.value);
+    area.value = cleaned;
+    updateCount();
+    if (btn) {
+        const oldHtml = btn.innerHTML;
+        btn.innerHTML = '<span class="text-emerald-600 font-bold">✓ Đã lọc xong!</span>';
+        setTimeout(() => { btn.innerHTML = oldHtml; }, 2500);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const area = document.getElementById('tts-text');
+    if (area && area.value.trim()) {
+        const val = area.value;
+        if (val.includes('CẢNH') || val.includes('HÌNH ẢNH GỢI Ý') || val.includes('LỜI BÌNH:') || val.includes('#')) {
+            cleanStoryboardInTts();
+        }
+    }
+});
+
 function setText(t) {
     const area = document.getElementById('tts-text');
     if (!area) return;

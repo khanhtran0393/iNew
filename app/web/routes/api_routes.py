@@ -418,7 +418,18 @@ async def video_editor_script_endpoint(req: PostIdRequest, user: User = Depends(
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     content = post.resolved_text or post.title or ""
     res = await run_ai_action("video_script", content, user_id=user.id)
-    return {"ok": True, "success": True, "script": res}
+    from app.services.voice_studio import clean_voiceover_script
+    clean_voice = clean_voiceover_script(res)
+    hook_title = post.title or ""
+    return {
+        "ok": True,
+        "success": True,
+        "script": {
+            "voiceover": clean_voice,
+            "hook_title": hook_title,
+            "raw": res
+        }
+    }
 
 
 @router.post("/api/video-editor/voiceover")
