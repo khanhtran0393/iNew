@@ -412,6 +412,38 @@ class AiApiKey(Base):
     failure_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
+    @property
+    def name(self) -> str:
+        return self.label
+
+    @property
+    def usage_count(self) -> int:
+        return 0
+
+    @property
+    def priority(self) -> int:
+        return 1
+
+    @property
+    def last_used_at(self):
+        return None
+
+    @property
+    def last_test_status(self):
+        return None
+
+    @property
+    def last_test_message(self):
+        return None
+
+    @property
+    def topic(self):
+        return None
+
+    @property
+    def custom_system_instruction(self):
+        return None
+
 
 class AiTaskRoute(Base):
     __tablename__ = "ai_task_routes"
