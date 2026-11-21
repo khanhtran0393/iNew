@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.resources import get_asset_path
 from app.init_db import init_db
@@ -150,6 +151,14 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # Static assets mount
 static_dir = get_asset_path("app/web/static")
 if static_dir.is_dir():
@@ -166,7 +175,7 @@ async def license_gate(request: Request, call_next):
     # Exempt endpoints
     exempt_prefixes = (
         "/license", "/static", "/outputs", "/auth/login", "/auth/logout",
-        "/setup", "/health", "/docs", "/openapi.json"
+        "/setup", "/health", "/docs", "/openapi.json", "/api/flow"
     )
     if any(path.startswith(p) for p in exempt_prefixes):
         return await call_next(request)

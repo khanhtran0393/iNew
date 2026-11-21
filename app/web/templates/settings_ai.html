@@ -3,6 +3,8 @@
 {% block title %}Đấu Nối AI - iNew{% endblock %}
 
 {% block content %}
+{% set flow_cfg = flow_config if (flow_config is defined and flow_config) else {} %}
+{% set flow_accs = flow_accounts if (flow_accounts is defined and flow_accounts) else [] %}
 <div class="space-y-6">
     <!-- Header Section -->
     <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -138,7 +140,7 @@
                 <label class="flex items-center space-x-2 cursor-pointer font-semibold text-[#1C1C1E]">
                     <span>🧽 Xoá watermark Nano-Banana</span>
                     <input type="checkbox" id="flow-wm-toggle" onchange="toggleFlowWatermark(this.checked)"
-                        {{ 'checked' if flow_config.get('wmRemove', True) else '' }}
+                        {{ 'checked' if flow_cfg.get('wmRemove', True) else '' }}
                         class="rounded border-gray-300 text-amber-600 focus:ring-amber-500">
                     <span class="text-[11px] text-[#8A8A8E] font-normal">Tự xoá dấu ✦ khi tạo ảnh</span>
                 </label>
@@ -148,14 +150,14 @@
                 <!-- Bật tất cả -->
                 <label class="flex items-center space-x-1.5 cursor-pointer font-semibold text-[#1C1C1E]">
                     <input type="checkbox" id="flow-toggle-all" onchange="toggleAllFlow(this.checked)"
-                        {{ 'checked' if flow_accounts and flow_accounts|selectattr('enabled')|list|length == flow_accounts|length else '' }}
+                        {{ 'checked' if (flow_accs and flow_accs|selectattr('enabled')|list|length == flow_accs|length) else '' }}
                         class="rounded border-gray-300 text-amber-600 focus:ring-amber-500">
                     <span>Bật tất cả</span>
                 </label>
 
                 <!-- Thống kê tài khoản hoạt động -->
                 <span class="text-[#8A8A8E]">
-                    Tài khoản hoạt động: <b id="flow-active-badge" class="text-emerald-700 font-bold">{{ flow_accounts|selectattr('enabled')|list|length }}/{{ flow_accounts|length }}</b>
+                    Tài khoản hoạt động: <b id="flow-active-badge" class="text-emerald-700 font-bold">{{ (flow_accs|selectattr('enabled')|list|length) if flow_accs else 0 }}/{{ flow_accs|length if flow_accs else 0 }}</b>
                 </span>
             </div>
 
@@ -163,8 +165,8 @@
                 <!-- Captcha mode -->
                 <select id="flow-captcha-mode" onchange="setFlowCaptchaMode(this.value)"
                     class="px-2.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-amber-500">
-                    <option value="guest" {{ 'selected' if flow_config.get('captchaMode') != 'account' else '' }}>🕵️ Captcha: Guest (khuyến nghị)</option>
-                    <option value="account" {{ 'selected' if flow_config.get('captchaMode') == 'account' else '' }}>👤 Captcha: Tài khoản</option>
+                    <option value="guest" {{ 'selected' if flow_cfg.get('captchaMode') != 'account' else '' }}>🕵️ Captcha: Guest (khuyến nghị)</option>
+                    <option value="account" {{ 'selected' if flow_cfg.get('captchaMode') == 'account' else '' }}>👤 Captcha: Tài khoản</option>
                 </select>
 
                 <!-- Làm mới tất cả -->
@@ -195,8 +197,8 @@
                     </tr>
                 </thead>
                 <tbody id="flow-accounts-table-body" class="divide-y divide-[#ECECEE]">
-                    {% if flow_accounts %}
-                    {% for a in flow_accounts %}
+                    {% if flow_accs %}
+                    {% for a in flow_accs %}
                     <tr class="hover:bg-[#F9F9FB] transition" id="flow-row-{{ a.id }}">
                         <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">{{ loop.index }}</td>
                         <td class="py-2.5 px-2">
@@ -291,12 +293,12 @@
                     Nguồn Tạo Ảnh
                 </label>
                 <select id="cfg-image-engine" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
-                    <option value="flow" {{ 'selected' if flow_config.get('engine') == 'flow' else '' }}>Google Flow (Labs / FX)</option>
-                    <option value="gemini" {{ 'selected' if flow_config.get('engine') == 'gemini' else '' }}>Google Gemini Imagen</option>
-                    <option value="openai" {{ 'selected' if flow_config.get('engine') == 'openai' else '' }}>OpenAI (DALL-E 3)</option>
-                    <option value="pollinations" {{ 'selected' if flow_config.get('engine') == 'pollinations' else '' }}>Pollinations AI (Miễn phí)</option>
-                    <option value="xkiro" {{ 'selected' if flow_config.get('engine') == 'xkiro' else '' }}>xKiro API (cloud)</option>
-                    <option value="kira" {{ 'selected' if flow_config.get('engine') == 'kira' else '' }}>Kira AI — kiraai.vn (cloud)</option>
+                    <option value="flow" {{ 'selected' if flow_cfg.get('engine') == 'flow' else '' }}>Google Flow (Labs / FX)</option>
+                    <option value="gemini" {{ 'selected' if flow_cfg.get('engine') == 'gemini' else '' }}>Google Gemini Imagen</option>
+                    <option value="openai" {{ 'selected' if flow_cfg.get('engine') == 'openai' else '' }}>OpenAI (DALL-E 3)</option>
+                    <option value="pollinations" {{ 'selected' if flow_cfg.get('engine') == 'pollinations' else '' }}>Pollinations AI (Miễn phí)</option>
+                    <option value="xkiro" {{ 'selected' if flow_cfg.get('engine') == 'xkiro' else '' }}>xKiro API (cloud)</option>
+                    <option value="kira" {{ 'selected' if flow_cfg.get('engine') == 'kira' else '' }}>Kira AI — kiraai.vn (cloud)</option>
                 </select>
             </div>
 
@@ -305,9 +307,9 @@
                     Chế Độ Ref
                 </label>
                 <select id="cfg-ref-mode" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
-                    <option value="all" {{ 'selected' if flow_config.get('refMode') == 'all' else '' }}>Mọi dòng dính tất cả ref</option>
-                    <option value="seq" {{ 'selected' if flow_config.get('refMode') == 'seq' else '' }}>Từng dòng 1 ref (theo thứ tự)</option>
-                    <option value="none" {{ 'selected' if flow_config.get('refMode') == 'none' else '' }}>Không dùng ref</option>
+                    <option value="all" {{ 'selected' if flow_cfg.get('refMode') == 'all' else '' }}>Mọi dòng dính tất cả ref</option>
+                    <option value="seq" {{ 'selected' if flow_cfg.get('refMode') == 'seq' else '' }}>Từng dòng 1 ref (theo thứ tự)</option>
+                    <option value="none" {{ 'selected' if flow_cfg.get('refMode') == 'none' else '' }}>Không dùng ref</option>
                 </select>
             </div>
 
@@ -323,8 +325,8 @@
                     Model Flow
                 </label>
                 <select id="cfg-flow-model" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                    <option value="GEM_PIX_2" {{ 'selected' if flow_config.get('model') == 'GEM_PIX_2' else '' }}>Nano Banana Pro</option>
-                    <option value="NARWHAL" {{ 'selected' if flow_config.get('model') == 'NARWHAL' else '' }}>Nano Banana 2</option>
+                    <option value="GEM_PIX_2" {{ 'selected' if flow_cfg.get('model') == 'GEM_PIX_2' else '' }}>Nano Banana Pro</option>
+                    <option value="NARWHAL" {{ 'selected' if flow_cfg.get('model') == 'NARWHAL' else '' }}>Nano Banana 2</option>
                 </select>
             </div>
 
@@ -333,10 +335,10 @@
                     Tỷ Lệ
                 </label>
                 <select id="cfg-aspect-ratio" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                    <option value="16:9" {{ 'selected' if flow_config.get('aspect') == '16:9' else '' }}>16:9 (ngang)</option>
-                    <option value="9:16" {{ 'selected' if flow_config.get('aspect') == '9:16' else '' }}>9:16 (dọc)</option>
-                    <option value="1:1" {{ 'selected' if flow_config.get('aspect') == '1:1' else '' }}>1:1 (vuông)</option>
-                    <option value="4:3" {{ 'selected' if flow_config.get('aspect') == '4:3' else '' }}>4:3</option>
+                    <option value="16:9" {{ 'selected' if flow_cfg.get('aspect') == '16:9' else '' }}>16:9 (ngang)</option>
+                    <option value="9:16" {{ 'selected' if flow_cfg.get('aspect') == '9:16' else '' }}>9:16 (dọc)</option>
+                    <option value="1:1" {{ 'selected' if flow_cfg.get('aspect') == '1:1' else '' }}>1:1 (vuông)</option>
+                    <option value="4:3" {{ 'selected' if flow_cfg.get('aspect') == '4:3' else '' }}>4:3</option>
                 </select>
             </div>
 
@@ -345,9 +347,9 @@
                     Chất Lượng
                 </label>
                 <select id="cfg-quality" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                    <option value="orig" {{ 'selected' if flow_config.get('quality') == 'orig' else '' }}>Gốc</option>
-                    <option value="2048" {{ 'selected' if flow_config.get('quality') == '2048' else '' }}>2K</option>
-                    <option value="3840" {{ 'selected' if flow_config.get('quality') == '3840' else '' }}>4K</option>
+                    <option value="orig" {{ 'selected' if flow_cfg.get('quality') == 'orig' else '' }}>Gốc</option>
+                    <option value="2048" {{ 'selected' if flow_cfg.get('quality') == '2048' else '' }}>2K</option>
+                    <option value="3840" {{ 'selected' if flow_cfg.get('quality') == '3840' else '' }}>4K</option>
                 </select>
             </div>
 
@@ -356,10 +358,10 @@
                     Luồng Song Song
                 </label>
                 <select id="cfg-concurrency" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                    <option value="1" {{ 'selected' if flow_config.get('concurrency') == 1 else '' }}>1</option>
-                    <option value="2" {{ 'selected' if flow_config.get('concurrency') == 2 else '' }}>2</option>
-                    <option value="3" {{ 'selected' if flow_config.get('concurrency') == 3 else '' }}>3</option>
-                    <option value="4" {{ 'selected' if flow_config.get('concurrency') == 4 else '' }}>4</option>
+                    <option value="1" {{ 'selected' if flow_cfg.get('concurrency') == 1 else '' }}>1</option>
+                    <option value="2" {{ 'selected' if flow_cfg.get('concurrency') == 2 else '' }}>2</option>
+                    <option value="3" {{ 'selected' if flow_cfg.get('concurrency') == 3 else '' }}>3</option>
+                    <option value="4" {{ 'selected' if flow_cfg.get('concurrency') == 4 else '' }}>4</option>
                 </select>
             </div>
 
@@ -368,12 +370,12 @@
                     Độ Trễ
                 </label>
                 <select id="cfg-delay" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                    <option value="rand510" {{ 'selected' if flow_config.get('delay') == 'rand510' else '' }}>🎲 5–10s ngẫu nhiên ★ (né chặn)</option>
-                    <option value="0" {{ 'selected' if flow_config.get('delay') == '0' else '' }}>Không (0s)</option>
-                    <option value="1200" {{ 'selected' if flow_config.get('delay') == '1200' else '' }}>1.2s</option>
-                    <option value="2500" {{ 'selected' if flow_config.get('delay') == '2500' else '' }}>2.5s</option>
-                    <option value="5000" {{ 'selected' if flow_config.get('delay') == '5000' else '' }}>5s</option>
-                    <option value="10000" {{ 'selected' if flow_config.get('delay') == '10000' else '' }}>10s ✋ (né chặn)</option>
+                    <option value="rand510" {{ 'selected' if flow_cfg.get('delay') == 'rand510' else '' }}>🎲 5–10s ngẫu nhiên ★ (né chặn)</option>
+                    <option value="0" {{ 'selected' if flow_cfg.get('delay') == '0' else '' }}>Không (0s)</option>
+                    <option value="1200" {{ 'selected' if flow_cfg.get('delay') == '1200' else '' }}>1.2s</option>
+                    <option value="2500" {{ 'selected' if flow_cfg.get('delay') == '2500' else '' }}>2.5s</option>
+                    <option value="5000" {{ 'selected' if flow_cfg.get('delay') == '5000' else '' }}>5s</option>
+                    <option value="10000" {{ 'selected' if flow_cfg.get('delay') == '10000' else '' }}>10s ✋ (né chặn)</option>
                 </select>
             </div>
         </div>
@@ -1143,6 +1145,65 @@ function updateTargetHelp() {
     }
 }
 
+// Smart API helper with cross-port fallback
+async function postJson(url, body) {
+    let target = url;
+    try {
+        let res = await fetch(target, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {})
+        });
+        if (res.status === 404 && window.location.port !== '8000') {
+            target = `http://${window.location.hostname}:8000${url}`;
+            res = await fetch(target, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body || {})
+            });
+        }
+        return await res.json();
+    } catch (e) {
+        if (window.location.port !== '8000') {
+            try {
+                const fallback = `http://${window.location.hostname}:8000${url}`;
+                const res = await fetch(fallback, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body || {})
+                });
+                return await res.json();
+            } catch (err2) {
+                throw e;
+            }
+        }
+        throw e;
+    }
+}
+
+async function fetchJson(url) {
+    let target = url;
+    try {
+        let res = await fetch(target);
+        if (res.status === 404 && window.location.port !== '8000') {
+            target = `http://${window.location.hostname}:8000${url}`;
+            res = await fetch(target);
+        }
+        return await res.json();
+    } catch (e) {
+        if (window.location.port !== '8000') {
+            try {
+                const fallback = `http://${window.location.hostname}:8000${url}`;
+                const res = await fetch(fallback);
+                return await res.json();
+            } catch (err2) {
+                throw e;
+            }
+        }
+        throw e;
+    }
+}
+
 // --- GOOGLE FLOW JAVASCRIPT HANDLERS ---
 async function openFlowBrowserLogin() {
     const btn = document.getElementById('btn-flow-cft-login');
@@ -1329,9 +1390,104 @@ function refreshFlowAccountsBadge() {
     if (badge) badge.textContent = `${active}/${total}`;
 }
 
+function renderFlowAccounts(accounts) {
+    const tbody = document.getElementById('flow-accounts-table-body');
+    if (!tbody) return;
+    if (!accounts || accounts.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="12" class="py-6 text-center text-[#8A8A8E]">Chưa có tài khoản Flow. Bấm <b>＋ Thêm tài khoản</b> hoặc nhập Cookie ở trên để kết nối.</td></tr>`;
+        const badge = document.getElementById('flow-active-badge');
+        if (badge) badge.textContent = '0/0';
+        return;
+    }
+    let html = '';
+    let active = 0;
+    accounts.forEach((a, idx) => {
+        if (a.enabled) active++;
+        html += `
+        <tr class="hover:bg-[#F9F9FB] transition" id="flow-row-${a.id}">
+            <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">${idx + 1}</td>
+            <td class="py-2.5 px-2">
+                <input type="checkbox" onchange="toggleFlowField(${a.id}, 'enabled', this.checked)" ${a.enabled ? 'checked' : ''} class="rounded text-amber-600">
+            </td>
+            <td class="py-2.5 px-2">
+                <input type="checkbox" onchange="toggleFlowField(${a.id}, 'useImage', this.checked)" ${a.useImage ? 'checked' : ''} class="rounded text-amber-600">
+            </td>
+            <td class="py-2.5 px-2">
+                <input type="checkbox" onchange="toggleFlowField(${a.id}, 'useVideo', this.checked)" ${a.useVideo ? 'checked' : ''} class="rounded text-amber-600">
+            </td>
+            <td class="py-2.5 px-3 font-medium text-[#1C1C1E] whitespace-nowrap">${escHtml(a.email || '')}</td>
+            <td class="py-2.5 px-3">
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">${escHtml(a.tierDisplay || 'Pro')}</span>
+            </td>
+            <td class="py-2.5 px-3 font-mono font-bold text-amber-700">${a.credits !== undefined ? a.credits : '—'}</td>
+            <td class="py-2.5 px-3">
+                <input type="text" value="${escHtml(a.proxy || '')}" placeholder="proxy (tự nhận dạng)" onchange="setFlowProxy(${a.id}, this.value)" class="w-28 px-2 py-1 rounded bg-[#F2F2F7] border border-[#D9D9DE] text-[11px] font-mono">
+            </td>
+            <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">${escHtml(a.cookieExpiry || '—')}</td>
+            <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">${escHtml(a.tokenExpiry || '—')}</td>
+            <td class="py-2.5 px-3 whitespace-nowrap">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">${escHtml(a.status || 'HOẠT ĐỘNG')}</span>
+            </td>
+            <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1">
+                <button type="button" onclick="testDrawWithFlow(${a.id})" title="Vẽ thử 1 ảnh mẫu" class="px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-semibold transition">🎨</button>
+                <button type="button" onclick="refreshFlowAccounts()" title="Làm mới" class="px-2 py-1 rounded bg-gray-50 hover:bg-gray-100 text-gray-700 border border-gray-200 text-[11px] transition">↻</button>
+                <button type="button" onclick="deleteFlowAccount(${a.id})" title="Xoá tài khoản" class="px-2 py-1 rounded bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] transition">🗑</button>
+            </td>
+        </tr>`;
+    });
+    tbody.innerHTML = html;
+    const badge = document.getElementById('flow-active-badge');
+    if (badge) badge.textContent = `${active}/${accounts.length}`;
+    const toggleAll = document.getElementById('flow-toggle-all');
+    if (toggleAll) toggleAll.checked = (accounts.length > 0 && active === accounts.length);
+}
+
+function applyFlowConfig(cfg) {
+    if (!cfg) return;
+    const wmToggle = document.getElementById('flow-wm-toggle');
+    if (wmToggle && cfg.wmRemove !== undefined) wmToggle.checked = Boolean(cfg.wmRemove);
+
+    const captcha = document.getElementById('flow-captcha-mode');
+    if (captcha && cfg.captchaMode) captcha.value = cfg.captchaMode;
+
+    const eng = document.getElementById('cfg-image-engine');
+    if (eng && cfg.engine) eng.value = cfg.engine;
+
+    const ref = document.getElementById('cfg-ref-mode');
+    if (ref && cfg.refMode) ref.value = cfg.refMode;
+
+    const mod = document.getElementById('cfg-flow-model');
+    if (mod && cfg.model) mod.value = cfg.model;
+
+    const asp = document.getElementById('cfg-aspect-ratio');
+    if (asp && cfg.aspect) asp.value = cfg.aspect;
+
+    const qua = document.getElementById('cfg-quality');
+    if (qua && cfg.quality) qua.value = cfg.quality;
+
+    const con = document.getElementById('cfg-concurrency');
+    if (con && cfg.concurrency) con.value = String(cfg.concurrency);
+
+    const del = document.getElementById('cfg-delay');
+    if (del && cfg.delay) del.value = cfg.delay;
+}
+
+async function loadFlowData() {
+    try {
+        const data = await fetchJson('/api/flow/accounts');
+        if (data && data.ok) {
+            if (data.accounts) renderFlowAccounts(data.accounts);
+            if (data.config) applyFlowConfig(data.config);
+        }
+    } catch (e) {
+        console.warn('Flow accounts auto-load:', e);
+    }
+}
+
 // Initial setup
 document.addEventListener('DOMContentLoaded', () => {
     fillSuggestedInstruction();
+    loadFlowData();
 });
 </script>
 {% endblock %}

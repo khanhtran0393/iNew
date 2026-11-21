@@ -48,5 +48,15 @@ templates.env.globals["app_version"] = settings.VERSION
 templates.env.globals["KEY_BOT_USERNAME"] = getattr(settings, "KEY_BOT_USERNAME", "")
 templates.env.globals["key_bot"] = getattr(settings, "KEY_BOT_USERNAME", "")
 templates.env.globals["update_info"] = _update_info
+
+# Flow defaults for safe template rendering
+try:
+    from app.services.flow_service import get_flow_config, get_flow_accounts
+    templates.env.globals["flow_config"] = get_flow_config()
+    templates.env.globals["flow_accounts"] = get_flow_accounts()
+except Exception:
+    templates.env.globals["flow_config"] = {}
+    templates.env.globals["flow_accounts"] = []
+
 templates.env.globals["video_languages"] = _video_languages
 templates.env.globals["default_video_language"] = _default_video_language
