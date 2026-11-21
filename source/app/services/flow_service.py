@@ -380,14 +380,24 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
 
     # Fallback: Check if AI Video Studio's bridge is listening to generate via agent bridge
     studio_port_file = AI_STUDIO_DIR / "studio-api-port.json"
+    control_token_file = AI_STUDIO_DIR / "control-token.txt"
     if studio_port_file.exists():
         try:
             info = json.loads(studio_port_file.read_text(encoding="utf-8"))
-            bridge_url = f"http://{info['host']}:{info['port']}/agent/command"
+            host = info.get("host", "127.0.0.1")
+            port = info.get("port", 47280)
+            token = control_token_file.read_text(encoding="utf-8").strip() if control_token_file.exists() else ""
+            bridge_url = f"http://{host}:{port}/agent/command"
+            headers_bridge = {
+                "Content-Type": "application/json",
+                "Host": f"{host}:{port}",
+                "x-nova-token": token
+            }
             async with httpx.AsyncClient(timeout=45.0) as client:
-                br_resp = await client.post(bridge_url, json={
+                br_resp = await client.post(bridge_url, headers=headers_bridge, json={
                     "action": "browser.eval",
-                    "params": {"prompt": prompt, "model": model_name}
+                    "params": {"prompt": prompt, "model": model_name},
+                    "confirm": True
                 })
                 if br_resp.status_code == 200:
                     r_data = br_resp.json()
@@ -399,6 +409,6 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
             logger.warning(f"Studio bridge call failed: {e}")
 
     # If both Flow direct and Studio bridge are unavailable, fallback to Gemini Imagen / Pollinations
-    from app.services.ai_image import generate as fallback_generate
+    from app.services.ai_image import generate_standard as fallback_generate
     logger.info("Flow temporary offline, using high-resolution fallback generator...")
     return await fallback_generate(prompt, aspect=aspect)

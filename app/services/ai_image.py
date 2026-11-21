@@ -107,64 +107,61 @@ async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
 
 
 async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, prompt: str, aspect: str, base_url: str = "") -> bytes:
-    url = f"{base_url or 'https://api.pollinations.ai/v1'}/images/generations"
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}"
+    dims = {
+        "16:9": (1280, 720),
+        "9:16": (720, 1280),
+        "1:1": (1024, 1024),
+        "4:5": (819, 1024),
+        "3:4": (768, 1024),
+        "4:3": (1024, 768)
     }
-    # Map aspect ratios to Pollinations format
-    aspect_map = {
-        "9:16": "9:16",
-        "16:9": "16:9",
-        "1:1": "1:1",
-        "4:5": "4:5",
-        "3:4": "3:4",
-        "4:3": "4:3"
-    }
-    payload = {
-        "prompt": prompt + PROMPT_SUFFIX,
-        "model": model,
-        "aspect_ratio": aspect_map.get(aspect, "9:16"),
-        "width": 1024,
-        "height": 1024,
-        "n": 1,
-        "response_format": "b64_json"
-    }
-    resp = await client.post(url, headers=headers, json=payload, timeout=TIMEOUT_S)
-    if resp.status_code != 200:
-        if _refusal(resp.text):
-            raise ImageAIError("AI từ chối vẽ ảnh này (bộ lọc an toàn của Pollinations). Hãy đổi mô tả.")
-        raise LLMError(f"Pollinations error {resp.status_code}: {resp.text}")
-    
-    data = resp.json()
-    items = data.get("data", [])
-    if items and items[0].get("b64_json"):
-        return base64.b64decode(items[0]["b64_json"])
-    raise LLMError("Pollinations không trả về ảnh.")
+    w, h = dims.get(aspect, (1280, 720))
+
+    if api_key and api_key != "free":
+        url = f"{base_url or 'https://api.pollinations.ai/v1'}/images/generations"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}"
+        }
+        aspect_map = {
+            "9:16": "9:16",
+            "16:9": "16:9",
+            "1:1": "1:1",
+            "4:5": "4:5",
+            "3:4": "3:4",
+            "4:3": "4:3"
+        }
+        payload = {
+            "prompt": prompt + PROMPT_SUFFIX,
+            "model": model,
+            "aspect_ratio": aspect_map.get(aspect, "9:16"),
+            "width": w,
+            "height": h,
+            "n": 1,
+            "response_format": "b64_json"
+        }
+        try:
+            resp = await client.post(url, headers=headers, json=payload, timeout=TIMEOUT_S)
+            if resp.status_code == 200:
+                data = resp.json()
+                items = data.get("data", [])
+                if items and items[0].get("b64_json"):
+                    return base64.b64decode(items[0]["b64_json"])
+        except Exception as e:
+            logger.debug(f"Pollinations REST API failed: {e}, trying direct free endpoint...")
+
+    # Free direct image endpoint without key
+    import urllib.parse
+    encoded = urllib.parse.quote(prompt.strip()[:350])
+    direct_url = f"https://image.pollinations.ai/prompt/{encoded}?width={w}&height={h}&nologo=true"
+    resp = await client.get(direct_url, timeout=TIMEOUT_S)
+    if resp.status_code == 200 and len(resp.content) > 1000:
+        return resp.content
+    raise LLMError(f"Pollinations error {resp.status_code}: Không tải được ảnh.")
 
 
-async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = None) -> bytes:
-    prompt = prompt.strip()
-    if not prompt:
-        raise ImageAIError("Hãy mô tả ảnh cần tạo.")
-    if aspect not in ASPECTS:
-        aspect = "9:16"
-
-    # Ưu tiên tạo ảnh bằng Google Flow nếu đã bật trong cấu hình
-    try:
-        from app.services.flow_service import get_flow_config, get_flow_accounts, generate_flow_image
-        fcfg = get_flow_config()
-        if fcfg.get("engine") == "flow":
-            faccs = [a for a in get_flow_accounts() if a.get("enabled", True) and a.get("useImage", True)]
-            if faccs:
-                try:
-                    logger.info("Generating image via Google Flow pipeline...")
-                    return await generate_flow_image(prompt, aspect=aspect, model=fcfg.get("model"))
-                except Exception as fe:
-                    logger.warning(f"Google Flow image generation error: {fe}, falling back to standard providers...")
-    except Exception as e:
-        logger.debug(f"Flow engine check: {e}")
-
+async def generate_standard(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = None) -> bytes:
+    """Standard image generation across configured providers (Gemini, OpenAI, Pollinations)."""
     candidates = resolve_candidates(TASK, topic_id=topic_id)
     if not candidates:
         # Fallback to general AI keys
@@ -184,14 +181,14 @@ async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = 
                 "models": DEFAULT_MODELS["openai"],
                 "base_url": ""
             })
-        elif settings.POLLINATIONS_API_KEY:
-            candidates.append({
-                "key_id": 0,
-                "provider": "pollinations",
-                "api_key": settings.POLLINATIONS_API_KEY,
-                "models": DEFAULT_MODELS["pollinations"],
-                "base_url": "https://api.pollinations.ai/v1"
-            })
+        # Always include Pollinations as free resilient fallback
+        candidates.append({
+            "key_id": 0,
+            "provider": "pollinations",
+            "api_key": settings.POLLINATIONS_API_KEY or "free",
+            "models": DEFAULT_MODELS["pollinations"],
+            "base_url": "https://api.pollinations.ai/v1"
+        })
 
     if not candidates:
         raise ImageAIError("Chưa có tài khoản Google Gemini, OpenAI hoặc Pollinations.ai để tạo ảnh. Admin vào mục Đấu nối AI để thêm.")
@@ -222,6 +219,31 @@ async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = 
                     continue
 
     raise ImageAIError(f"Không tạo được ảnh: {' | '.join(errors[-3:])}")
+
+
+async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = None) -> bytes:
+    prompt = prompt.strip()
+    if not prompt:
+        raise ImageAIError("Hãy mô tả ảnh cần tạo.")
+    if aspect not in ASPECTS:
+        aspect = "9:16"
+
+    # Ưu tiên tạo ảnh bằng Google Flow nếu đã bật trong cấu hình
+    try:
+        from app.services.flow_service import get_flow_config, get_flow_accounts, generate_flow_image
+        fcfg = get_flow_config()
+        if fcfg.get("engine") == "flow":
+            faccs = [a for a in get_flow_accounts() if a.get("enabled", True) and a.get("useImage", True)]
+            if faccs:
+                try:
+                    logger.info("Generating image via Google Flow pipeline...")
+                    return await generate_flow_image(prompt, aspect=aspect, model=fcfg.get("model"))
+                except Exception as fe:
+                    logger.warning(f"Google Flow image generation error: {fe}, falling back to standard providers...")
+    except Exception as e:
+        logger.debug(f"Flow engine check: {e}")
+
+    return await generate_standard(prompt, aspect=aspect, topic_id=topic_id)
 
 
 async def generate_image(prompt: str, output_path: Any, aspect: str = "9:16") -> bool:
