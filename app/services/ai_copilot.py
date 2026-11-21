@@ -265,11 +265,17 @@ async def analyze_script_scenes(
     """
     Phân tích kịch bản thành các phân cảnh trực quan (Scene Breakdown).
     Mỗi cảnh có prompt tiếng Anh để vẽ ảnh AI theo đúng tỷ lệ khung hình.
+    ƯU TIÊN sử dụng trực tiếp các mục 'HÌNH ẢNH GỢI Ý' có sẵn trong kịch bản đề xuất.
     """
     system_prompt = f"""Bạn là Đạo diễn hình ảnh và Giám đốc nghệ thuật (Art Director) chuyên nghiệp.
-Hãy đọc kỹ kịch bản sau và phân tách thành danh sách 4 đến 8 phân cảnh hình ảnh minh họa trải dài theo mạch nội dung.
+Hãy đọc kỹ kịch bản sau và phân tách thành danh sách các phân cảnh hình ảnh minh họa trải dài theo mạch nội dung.
 
 Tỉ lệ khung hình mục tiêu: {aspect_ratio}.
+
+QUY TẮC CỐT LÕI VỀ HÌNH ẢNH GỢI Ý:
+1. Nếu trong kịch bản đầu vào ĐÃ CÓ SẴN các mục "HÌNH ẢNH GỢI Ý" (hoặc Visual suggestions, mô tả hình ảnh), bạn BẮT BUỘC PHẢI ƯU TIÊN SỬ DỤNG TRỰC TIẾP các gợi ý hình ảnh đó làm "scene_description".
+2. Từ "scene_description", bạn chuyển dịch và tối ưu hóa thành "ai_prompt" bằng tiếng Anh chi tiết, phong cách nhiếp ảnh phóng sự tài liệu chuẩn điện ảnh (cinematic editorial photojournalism) để tạo ảnh AI chất lượng cao.
+3. Ghép nối chính xác 1-1 giữa "spoken_text" (lời đọc thoại của phân cảnh đó) và "scene_description" (hình ảnh gợi ý tương ứng).
 
 YÊU CẦU BẮT BUỘC:
 Trả về ĐÚNG VÀ DUY NHẤT một mảng JSON nằm trong khối ```json ... ``` theo cấu trúc:
@@ -278,7 +284,7 @@ Trả về ĐÚNG VÀ DUY NHẤT một mảng JSON nằm trong khối ```json ..
     "scene_id": 1,
     "timestamp_estimate": "00:00 - 00:08",
     "spoken_text": "Câu văn hoặc lời bình thoại trong phân cảnh này",
-    "scene_description": "Mô tả ngắn gọn bằng tiếng Việt cảnh quay trực quan",
+    "scene_description": "Mô tả ngắn gọn bằng tiếng Việt cảnh quay trực quan (lấy trực tiếp từ HÌNH ẢNH GỢI Ý của kịch bản)",
     "ai_prompt": "Detailed cinematic editorial photojournalism prompt in English, ultra-realistic, natural lighting, professional photography, 8k, aspect ratio {aspect_ratio}, no text, no watermark, no logo"
   }}
 ]

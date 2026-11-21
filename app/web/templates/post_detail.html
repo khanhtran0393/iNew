@@ -1290,9 +1290,15 @@ async function analyzeScriptScenes() {
     const badge = document.getElementById('scene-count-badge');
     const genAllBtn = document.getElementById('btn-generate-all-scenes');
 
-    const editorText = document.getElementById('editor-text')?.value || '';
     const aiText = document.getElementById('ai-result-text')?.value || '';
-    const scriptText = editorText.trim() || aiText.trim();
+    const editorText = document.getElementById('editor-text')?.value || '';
+    // Ưu tiên nạp toàn văn kịch bản phân cảnh ở ô AI Result (nơi có chứa HÌNH ẢNH GỢI Ý đầy đủ)
+    let scriptText = '';
+    if (aiText.trim() && (aiText.includes('HÌNH ẢNH') || aiText.includes('CẢNH') || aiText.includes('LỜI BÌNH'))) {
+        scriptText = aiText.trim();
+    } else {
+        scriptText = editorText.trim() || aiText.trim();
+    }
 
     if (!scriptText) {
         alert('Vui lòng tạo kịch bản ở Mục 1 hoặc nhập nội dung biên tập trước khi phân tích cảnh!');
@@ -1319,31 +1325,93 @@ async function analyzeScriptScenes() {
             let currentScene = null;
             let sceneId = 1;
 
+            const sceneHeaderRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:\[\s*\d+[\-–:]\d+\s*s?\s*\]|\(\s*\d+[\-–:]\d+\s*s?\s*\)|\d+[\-–:]\d+\s*s?\s+|CẢNH\s*\d+|PHÂN\s*CẢNH\s*\d+|HOOK|KẾT|CTA|OUTRO|INTRO)/i;
+            const spokenRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🗣️|🎙️)?\s*(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
+            const visualRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🖼️|🎬|📷)?\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|PROMPT)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
+
             for (let rawLine of lines) {
                 let line = rawLine.trim();
-                if (!line) continue;
-                if (/\[.+?\]/i.test(line) || /cảnh\s*\d+/i.test(line) || /hook/i.test(line) || /cta/i.test(line) || /^[-*•]\s*cảnh/i.test(line)) {
-                    if (currentScene) scenes.push(currentScene);
-                    let cleanText = line.replace(/\[.*?\]/g, '').replace(/^[-*•]\s*/, '').trim();
+                if (!line || line.startsWith('#') || line.startsWith('Dưới đây') || line.includes('KỊCH BẢN VIDEO')) continue;
+
+                const mHeader = line.match(sceneHeaderRegex);
+                const mSpoken = line.match(spokenRegex);
+                const mVisual = line.match(visualRegex);
+
+                if (mHeader) {
+                    if (currentScene && (currentScene.spoken_text || currentScene.scene_description)) {
+                        scenes.push(currentScene);
+                    }
+                    let cleanHeader = line.replace(/[\*\[\]\(\)]/g, '').trim();
+                    let timeMatch = line.match(/(\d+[\-–:]\d+\s*s?)/);
+                    let inlineSpoken = '';
+                    if (cleanHeader.includes(':')) {
+                        const parts = cleanHeader.split(':');
+                        const headerPrefix = parts[0].trim();
+                        const rest = parts.slice(1).join(':').trim();
+                        if (rest && !/^(?:CẢNH|HOOK|KẾT|CTA)/i.test(rest)) {
+                            inlineSpoken = rest;
+                            cleanHeader = headerPrefix;
+                        }
+                    }
                     currentScene = {
                         scene_id: sceneId++,
-                        timestamp_estimate: line.match(/\[(.*?)\]/)?.[1] || `00:${((sceneId - 1) * 12).toString().padStart(2, '0')}`,
-                        spoken_text: cleanText || line,
-                        scene_description: 'Hình ảnh phóng sự thời sự: ' + (cleanText || line),
-                        ai_prompt: 'High resolution editorial photo, cinematic documentary lighting, photorealistic: ' + (cleanText || line)
+                        timestamp_estimate: timeMatch ? timeMatch[1] : `00:${((sceneId - 2) * 12).toString().padStart(2, '0')}`,
+                        spoken_text: inlineSpoken,
+                        scene_description: '',
+                        ai_prompt: `High resolution news documentary photo, ultra-realistic, natural lighting, 8k: ${cleanHeader}`
                     };
-                } else if (currentScene) {
-                    if (/lời bình\s*:/i.test(line)) {
-                        currentScene.spoken_text += ' ' + line.replace(/lời bình\s*:/i, '').trim();
-                    } else if (/hình ảnh\s*:/i.test(line)) {
-                        currentScene.scene_description = line.replace(/hình ảnh\s*:/i, '').trim();
-                        currentScene.ai_prompt = 'Cinematic realistic photo, news documentary: ' + line.replace(/hình ảnh\s*:/i, '').trim();
-                    } else {
+                    continue;
+                }
+
+                if (mSpoken) {
+                    if (!currentScene) {
+                        currentScene = {
+                            scene_id: sceneId++,
+                            timestamp_estimate: `00:${((sceneId - 2) * 12).toString().padStart(2, '0')}`,
+                            spoken_text: '',
+                            scene_description: '',
+                            ai_prompt: ''
+                        };
+                    }
+                    let txt = (mSpoken[1] || '').replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
+                    currentScene.spoken_text = (currentScene.spoken_text + ' ' + txt).trim();
+                    continue;
+                }
+
+                if (mVisual) {
+                    if (!currentScene) {
+                        currentScene = {
+                            scene_id: sceneId++,
+                            timestamp_estimate: `00:${((sceneId - 2) * 12).toString().padStart(2, '0')}`,
+                            spoken_text: '',
+                            scene_description: '',
+                            ai_prompt: ''
+                        };
+                    }
+                    let vis = (mVisual[1] || '').replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
+                    currentScene.scene_description = vis;
+                    currentScene.ai_prompt = `High resolution news documentary photo, ultra-realistic, natural lighting, 8k: ${vis}`;
+                    continue;
+                }
+
+                if (currentScene) {
+                    if (currentScene.scene_description && !line.startsWith('*')) {
+                        currentScene.scene_description += ' ' + line;
+                    } else if (currentScene.spoken_text && !line.startsWith('*')) {
                         currentScene.spoken_text += ' ' + line;
                     }
                 }
             }
-            if (currentScene) scenes.push(currentScene);
+            if (currentScene && (currentScene.spoken_text || currentScene.scene_description)) {
+                scenes.push(currentScene);
+            }
+
+            for (let sc of scenes) {
+                if (!sc.scene_description && sc.spoken_text) {
+                    sc.scene_description = 'Minh họa: ' + sc.spoken_text.slice(0, 100);
+                    sc.ai_prompt = `High resolution news documentary photo, ultra-realistic, natural lighting, 8k: ${sc.spoken_text.slice(0, 120)}`;
+                }
+            }
 
             if (scenes.length === 0) {
                 const paras = scriptText.split('\n\n').filter(p => p.trim());
