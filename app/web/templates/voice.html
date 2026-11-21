@@ -412,73 +412,70 @@ function extractCleanVoiceover(text) {
         }
     }
 
-    // Pattern 2: Multi-scene script with timestamps, CẢNH, LỜI BÌNH, HÌNH ẢNH GỢI Ý, CTA, HOOK
-    const lines = raw.split('\n');
-    const cleanLines = [];
-    let inIgnoreBlock = false;
+    // Pattern 2: Storyboard format with explicit LỜI BÌNH / VOICEOVER / LỜI THOẠI markers
+    const spokenMarkerRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🗣️|🎙️)?\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|VOICE[\-_]OVER|LỜI\s*THOẠI|THUYẾT\s*MINH|LỜI\s*DẪN)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
+    const ignoreMarkerRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🖼️|🎬|📷|🎵|🏷️|📌)?\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ|CẢNH\s*\d+|PHÂN\s*CẢNH\s*\d+|SCENE\s*\d+)\s*(?:\*{1,2}|_{1,2})?\s*:/i;
+    const timecodeHeaderRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:\[\s*\d+[\-–:]\d+\s*s?\s*\]|\(\s*\d+[\-–:]\d+\s*s?\s*\))\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA|CẢNH|\d+\s*CẢNH)?[^\n]*(?:\*{1,2}|_{1,2})?$/i;
+    const sceneTitleRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*(?:\*{1,2}|_{1,2})?$/i;
 
-    const ignorePrefixes = /^\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ)\s*:/i;
-    const sceneHeaders = /^\s*(?:\[?\d+[\-–:]\d+\w*\]?\s*)?(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*:?\s*$/i;
-    const standaloneTimecode = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?)\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*:?\s*$/i;
-    const spokenPrefix = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI|THUYẾT\s*MINH|HOOK|KẾT|CTA|LỜI\s*DẪN)\s*:\s*/i;
-    const bracketTimecode = /^\s*\[(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*\d+[\-–:]\d+\s*s?\]\s*:?\s*/i;
-    const timecodeStart = /^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?|\(\d+\s*s\))\s*:?\s*/i;
+    const hasExplicitSpoken = spokenMarkerRegex.test(raw) || /LỜI\s*BÌNH\s*:/i.test(raw);
 
-    const hasSceneMarkers = /CẢNH|LỜI\s*BÌNH|HÌNH\s*ẢNH|HOOK|CTA|\d+[\-–:]\d+\s*s/i.test(raw);
-    if (!hasSceneMarkers) {
-        return raw;
-    }
+    if (hasExplicitSpoken) {
+        const spokenBlocks = [];
+        let currentSpoken = [];
+        let inSpokenBlock = false;
 
-    for (let line of lines) {
-        let lStrip = line.trim();
-        if (!lStrip) {
-            inIgnoreBlock = false;
-            continue;
-        }
-        if (lStrip.startsWith('#')) {
-            inIgnoreBlock = false;
-            continue;
-        }
-        if (/^(?:===|---|[-*•]{3,})/.test(lStrip)) {
-            inIgnoreBlock = false;
-            continue;
-        }
-        if (lStrip.startsWith('🎬') || lStrip.startsWith('•') || lStrip.startsWith('🔖')) {
-            inIgnoreBlock = false;
-            continue;
-        }
+        const lines = raw.split('\n');
+        for (let line of lines) {
+            let lineStr = line.trim();
+            if (!lineStr) continue;
 
-        if (ignorePrefixes.test(lStrip)) {
-            inIgnoreBlock = true;
-            continue;
-        }
-
-        if (sceneHeaders.test(lStrip) || standaloneTimecode.test(lStrip)) {
-            inIgnoreBlock = false;
-            continue;
-        }
-
-        if (inIgnoreBlock) {
-            if (spokenPrefix.test(lStrip) || bracketTimecode.test(lStrip)) {
-                inIgnoreBlock = false;
-            } else {
+            const mSpoken = lineStr.match(spokenMarkerRegex);
+            if (mSpoken) {
+                if (currentSpoken.length > 0) {
+                    spokenBlocks.push(currentSpoken.join(' ').trim());
+                    currentSpoken = [];
+                }
+                inSpokenBlock = true;
+                let content = (mSpoken[1] || '').trim();
+                content = content.replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
+                if (content) currentSpoken.push(content);
                 continue;
+            }
+
+            if (ignoreMarkerRegex.test(lineStr) || timecodeHeaderRegex.test(lineStr) || sceneTitleRegex.test(lineStr)) {
+                if (currentSpoken.length > 0) {
+                    spokenBlocks.push(currentSpoken.join(' ').trim());
+                    currentSpoken = [];
+                }
+                inSpokenBlock = false;
+                continue;
+            }
+
+            if (/^(?:===|---|[-*•]{3,}|#+)/.test(lineStr)) {
+                if (currentSpoken.length > 0) {
+                    spokenBlocks.push(currentSpoken.join(' ').trim());
+                    currentSpoken = [];
+                }
+                inSpokenBlock = false;
+                continue;
+            }
+
+            if (inSpokenBlock) {
+                let cleanCont = lineStr.replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
+                currentSpoken.push(cleanCont);
             }
         }
 
-        let cleaned = lStrip.replace(spokenPrefix, '').trim();
-        cleaned = cleaned.replace(bracketTimecode, '').trim();
-        cleaned = cleaned.replace(timecodeStart, '').trim();
-        cleaned = cleaned.replace(/\s+#\w+.*$/, '').trim();
+        if (currentSpoken.length > 0) {
+            spokenBlocks.push(currentSpoken.join(' ').trim());
+        }
 
-        if (cleaned && !cleaned.startsWith('#')) {
-            cleanLines.push(cleaned);
+        if (spokenBlocks.length > 0) {
+            return spokenBlocks.join('\n\n');
         }
     }
 
-    if (cleanLines.length > 0) {
-        return cleanLines.join('\n\n');
-    }
     return raw;
 }
 

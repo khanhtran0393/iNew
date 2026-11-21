@@ -58,79 +58,78 @@ def clean_voiceover_script(raw_text: str) -> str:
             if len(res) > 20:
                 return res
 
-    # Pattern 2: Multi-scene script with timestamps, CẢNH, LỜI BÌNH, HÌNH ẢNH GỢI Ý, CTA, HOOK
-    lines = raw.split('\n')
-    clean_lines = []
-    in_ignore_block = False
-
-    ignore_prefixes = re.compile(
-        r'^\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ)\s*:',
-        re.IGNORECASE
-    )
-    scene_headers = re.compile(
-        r'^\s*(?:\[?\d+[\-–:]\d+\w*\]?\s*)?(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*:?\s*$',
-        re.IGNORECASE
-    )
-    standalone_timecode = re.compile(
-        r'^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?)\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*:?\s*$',
-        re.IGNORECASE
-    )
-    spoken_prefix = re.compile(
-        r'^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI|THUYẾT\s*MINH|HOOK|KẾT|CTA|LỜI\s*DẪN)\s*:\s*',
-        re.IGNORECASE
-    )
-    bracket_timecode = re.compile(
-        r'^\s*\[(?:HOOK|THÂN\s*BÀI|KẾT|CTA)?\s*\d+[\-–:]\d+\s*s?\]\s*:?\s*',
-        re.IGNORECASE
-    )
-    timecode_start = re.compile(
-        r'^\s*(?:\[?\d+[\-–:]\d+\s*s?\]?|\(\d+\s*s\))\s*:?\s*',
+    # Pattern 2: Storyboard format with explicit LỜI BÌNH / VOICEOVER / LỜI THOẠI markers
+    spoken_marker_pattern = re.compile(
+        r'^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🗣️|🎙️)?\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|VOICE[\-_]OVER|LỜI\s*THOẠI|THUYẾT\s*MINH|LỜI\s*DẪN)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$',
         re.IGNORECASE
     )
 
-    has_scene_markers = bool(re.search(r'CẢNH|LỜI\s*BÌNH|HÌNH\s*ẢNH|HOOK|CTA|\d+[\-–:]\d+\s*s', raw, re.IGNORECASE))
-    if not has_scene_markers:
-        return raw
+    ignore_marker_pattern = re.compile(
+        r'^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🖼️|🎬|📷|🎵|🏷️|📌)?\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ|CẢNH\s*\d+|PHÂN\s*CẢNH\s*\d+|SCENE\s*\d+)\s*(?:\*{1,2}|_{1,2})?\s*:',
+        re.IGNORECASE
+    )
 
-    for line in lines:
-        l_strip = line.strip()
-        if not l_strip:
-            in_ignore_block = False
-            continue
-        if l_strip.startswith('#'):
-            in_ignore_block = False
-            continue
-        if re.match(r'^(?:===|---|[-*•]{3,})', l_strip):
-            in_ignore_block = False
-            continue
-        if l_strip.startswith('🎬') or l_strip.startswith('•') or l_strip.startswith('🔖'):
-            in_ignore_block = False
-            continue
+    header_or_timecode_pattern = re.compile(
+        r'^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:\[\s*\d+[\-–:]\d+\s*s?\s*\]|\(\s*\d+[\-–:]\d+\s*s?\s*\))\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA|CẢNH|\d+\s*CẢNH)?[^\n]*(?:\*{1,2}|_{1,2})?$',
+        re.IGNORECASE
+    )
 
-        if ignore_prefixes.match(l_strip):
-            in_ignore_block = True
-            continue
+    scene_title_pattern = re.compile(
+        r'^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*(?:\*{1,2}|_{1,2})?$',
+        re.IGNORECASE
+    )
 
-        if scene_headers.match(l_strip) or standalone_timecode.match(l_strip):
-            in_ignore_block = False
-            continue
+    # Check if text contains explicit spoken markers
+    has_explicit_spoken = bool(spoken_marker_pattern.search(raw)) or bool(re.search(r'LỜI\s*BÌNH\s*:', raw, re.IGNORECASE))
 
-        if in_ignore_block:
-            if spoken_prefix.match(l_strip) or bracket_timecode.match(l_strip):
-                in_ignore_block = False
-            else:
+    if has_explicit_spoken:
+        spoken_blocks = []
+        current_spoken = []
+        in_spoken_block = False
+
+        for line in raw.split('\n'):
+            line_str = line.strip()
+            if not line_str:
                 continue
 
-        cleaned = spoken_prefix.sub('', l_strip).strip()
-        cleaned = bracket_timecode.sub('', cleaned).strip()
-        cleaned = timecode_start.sub('', cleaned).strip()
-        cleaned = re.sub(r'\s+#\w+.*$', '', cleaned).strip()
+            m_spoken = spoken_marker_pattern.match(line_str)
+            if m_spoken:
+                if current_spoken:
+                    spoken_blocks.append(' '.join(current_spoken).strip())
+                    current_spoken = []
+                in_spoken_block = True
+                content = m_spoken.group(1).strip()
+                content = re.sub(r'^\*{1,2}|_{1,2}', '', content)
+                content = re.sub(r'\*{1,2}$|_{1,2}$', '', content).strip()
+                if content:
+                    current_spoken.append(content)
+                continue
 
-        if cleaned and not cleaned.startswith('#'):
-            clean_lines.append(cleaned)
+            if ignore_marker_pattern.match(line_str) or header_or_timecode_pattern.match(line_str) or scene_title_pattern.match(line_str):
+                if in_spoken_block and current_spoken:
+                    spoken_blocks.append(' '.join(current_spoken).strip())
+                    current_spoken = []
+                in_spoken_block = False
+                continue
 
-    if clean_lines:
-        return '\n\n'.join(clean_lines)
+            if re.match(r'^(?:===|---|[-*•]{3,}|#+)', line_str):
+                if in_spoken_block and current_spoken:
+                    spoken_blocks.append(' '.join(current_spoken).strip())
+                    current_spoken = []
+                in_spoken_block = False
+                continue
+
+            if in_spoken_block:
+                clean_cont = re.sub(r'^\*{1,2}|_{1,2}', '', line_str)
+                clean_cont = re.sub(r'\*{1,2}$|_{1,2}$', '', clean_cont).strip()
+                current_spoken.append(clean_cont)
+
+        if current_spoken:
+            spoken_blocks.append(' '.join(current_spoken).strip())
+
+        if spoken_blocks:
+            return '\n\n'.join(spoken_blocks)
+
     return raw
 
 
