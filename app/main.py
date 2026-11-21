@@ -155,13 +155,17 @@ static_dir = get_asset_path("app/web/static")
 if static_dir.is_dir():
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
+outputs_dir = Path("data/outputs")
+outputs_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/outputs", StaticFiles(directory=str(outputs_dir)), name="outputs")
+
 
 @app.middleware("http")
 async def license_gate(request: Request, call_next):
     path = request.url.path
     # Exempt endpoints
     exempt_prefixes = (
-        "/license", "/static", "/auth/login", "/auth/logout",
+        "/license", "/static", "/outputs", "/auth/login", "/auth/logout",
         "/setup", "/health", "/docs", "/openapi.json"
     )
     if any(path.startswith(p) for p in exempt_prefixes):
@@ -219,6 +223,7 @@ def _include_routes():
     from app.web.routes.benchmark import router as benchmark_router
     from app.web.routes.setup_routes import router as setup_router
     from app.web.routes.system_routes import router as system_router
+    from app.web.routes.image_studio import router as image_studio_router
 
     app.include_router(auth_router)
     app.include_router(dashboard_router)
@@ -231,6 +236,7 @@ def _include_routes():
     app.include_router(videos_router)
     app.include_router(lipsync_router)
     app.include_router(studio_router)
+    app.include_router(image_studio_router)
     app.include_router(users_router)
     app.include_router(topics_router)
     app.include_router(audit_router)

@@ -1,0 +1,670 @@
+{% extends "layout.html" %}
+
+{% block title %}Tạo Ảnh Đa Nền Tảng (Flow Studio) - iNew{% endblock %}
+
+{% block content %}
+<div class="space-y-6 max-w-7xl mx-auto">
+    <!-- Top Header Bar -->
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white/80 p-5 rounded-2xl border border-cyan-100 shadow-sm backdrop-blur-sm">
+        <div class="flex items-center space-x-3">
+            <div class="h-12 w-12 rounded-2xl bg-gradient-to-tr from-cyan-600 to-teal-500 flex items-center justify-center text-2xl text-white shadow-md shadow-cyan-500/20">
+                🖼️
+            </div>
+            <div>
+                <div class="flex items-center space-x-2">
+                    <h1 class="text-xl md:text-2xl font-bold text-[#1C1C1E] tracking-tight">
+                        Tạo Ảnh Đa Nền Tảng (Flow &amp; AI Studio)
+                    </h1>
+                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 text-cyan-800 border border-cyan-200 uppercase tracking-wider">
+                        Phần Mở Rộng Độc Lập
+                    </span>
+                </div>
+                <p class="text-xs text-[#8A8A8E] mt-0.5">
+                    Tạo ảnh đơn hoặc hàng loạt qua <b>Google Flow (Nano Banana Pro / 2)</b>, <b>Kira AI</b>, <b>xKiro API</b>, <b>Gemini</b> hoặc <b>FLUX</b>.
+                </p>
+            </div>
+        </div>
+
+        <div class="flex items-center space-x-2">
+            <button type="button" onclick="toggleFlowDrawer()" class="px-3.5 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 font-semibold text-xs transition flex items-center space-x-1.5 shadow-xs">
+                <span>🔌 Tài khoản Flow &amp; API</span>
+            </button>
+            <a href="/settings/ai-config" class="px-3 py-2 rounded-xl bg-[#F2F2F7] hover:bg-[#E5E5EA] text-[#3C3C43] border border-[#D9D9DE] font-semibold text-xs transition">
+                ⚙️ Đấu nối AI
+            </a>
+        </div>
+    </div>
+
+    <!-- Main Studio Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Left Panel: Prompt List & Configuration (7 cols) -->
+        <div class="lg:col-span-7 space-y-5">
+            <!-- Bước 1: Danh sách prompt -->
+            <div class="glass-panel p-5 rounded-2xl border border-[#ECECEE] bg-white/90 space-y-3 shadow-xs">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center space-x-2">
+                        <span class="h-6 w-6 rounded-full bg-cyan-600 text-white flex items-center justify-center text-xs font-bold">1</span>
+                        <h2 class="text-sm font-bold text-[#1C1C1E]">Danh sách prompt tạo ảnh</h2>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span id="prompt-count-badge" class="text-xs font-mono font-semibold px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200">
+                            0 ảnh
+                        </span>
+                        <button type="button" onclick="openPullPostModal()" class="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 text-xs font-medium transition" title="Lấy prompt từ các kịch bản của bài viết iNew">
+                            📥 Lấy từ bài viết
+                        </button>
+                        <label class="px-2.5 py-1 rounded-lg bg-[#F2F2F7] hover:bg-[#E5E5EA] text-[#3C3C43] border border-[#D9D9DE] text-xs font-medium cursor-pointer transition">
+                            📄 Nhập file
+                            <input type="file" accept=".txt,.csv" class="hidden" onchange="importPromptFile(this)">
+                        </label>
+                        <button type="button" onclick="clearPrompts()" class="p-1 rounded-lg text-rose-600 hover:bg-rose-50 text-xs" title="Xóa toàn bộ">
+                            🗑️
+                        </button>
+                    </div>
+                </div>
+
+                <textarea id="bulk-prompts" rows="8" oninput="updatePromptCount()"
+                    placeholder="Mỗi dòng 1 prompt = 1 ảnh minh hoạ.&#10;Định dạng đặt tên file: ten-file | Mô tả ảnh chi tiết...&#10;VD: canh_1 | Toàn cảnh sân bay New York trong đêm mưa, ánh đèn đường băng phản chiếu, 8k cinematic photorealistic&#10;canh_2 | Kỹ thuật viên IT đang thay router trong phòng máy chủ, đèn led nhấp nháy, cận cảnh chi tiết"
+                    class="w-full p-3.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] placeholder-[#AEAEB2] leading-relaxed custom-scroll focus:outline-none focus:ring-2 focus:ring-cyan-500"></textarea>
+
+                <!-- Snippets inserter -->
+                <div class="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[#8A8A8E]">
+                    <span class="font-semibold text-[#3C3C43]">⚡ Chèn nhanh phong cách:</span>
+                    <button type="button" onclick="insertSnippet(', cinematic lighting, 8k documentary photo')" class="px-2 py-0.5 rounded bg-[#F2F2F7] hover:bg-[#E5E5EA] border border-[#D9D9DE] text-[#1C1C1E]">
+                        🎬 Điện ảnh 8K
+                    </button>
+                    <button type="button" onclick="insertSnippet(', drone aerial view, wide landscape, golden hour')" class="px-2 py-0.5 rounded bg-[#F2F2F7] hover:bg-[#E5E5EA] border border-[#D9D9DE] text-[#1C1C1E]">
+                        🚁 Toàn cảnh Flycam
+                    </button>
+                    <button type="button" onclick="insertSnippet(', extreme close-up shot, shallow depth of field, macro details')" class="px-2 py-0.5 rounded bg-[#F2F2F7] hover:bg-[#E5E5EA] border border-[#D9D9DE] text-[#1C1C1E]">
+                        🔍 Cận cảnh chi tiết
+                    </button>
+                    <button type="button" onclick="insertSnippet(', cyberpunk neon glow, moody atmosphere')" class="px-2 py-0.5 rounded bg-[#F2F2F7] hover:bg-[#E5E5EA] border border-[#D9D9DE] text-[#1C1C1E]">
+                        🌃 Neon ban đêm
+                    </button>
+                </div>
+            </div>
+
+            <!-- Bước 2: Cấu hình tạo ảnh -->
+            <div class="glass-panel p-5 rounded-2xl border border-[#ECECEE] bg-white/90 space-y-4 shadow-xs">
+                <div class="flex items-center space-x-2">
+                    <span class="h-6 w-6 rounded-full bg-cyan-600 text-white flex items-center justify-center text-xs font-bold">2</span>
+                    <h2 class="text-sm font-bold text-[#1C1C1E]">Cấu hình nguồn &amp; tỷ lệ ảnh</h2>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <!-- Nguồn tạo ảnh -->
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">Nguồn tạo ảnh</label>
+                        <select id="sel-engine" onchange="onEngineChange()" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] font-semibold focus:ring-2 focus:ring-cyan-500">
+                            <option value="flow" selected>Google Flow (Nano Banana Pro)</option>
+                            <option value="kira">Kira AI (kiraai.vn - Cloud)</option>
+                            <option value="xkiro">xKiro API (api.xkiro.com)</option>
+                            <option value="gemini">Google Gemini / Imagen</option>
+                            <option value="openai">OpenAI (DALL-E 3 / GPT)</option>
+                            <option value="pollinations">Pollinations.ai (FLUX Miễn Phí)</option>
+                        </select>
+                    </div>
+
+                    <!-- Model AI -->
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">Mô hình (Model)</label>
+                        <select id="sel-model" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:ring-2 focus:ring-cyan-500">
+                            <option value="GEM_PIX_2" selected>Nano Banana Pro (GEM_PIX_2)</option>
+                            <option value="NARWHAL">Nano Banana 2 (NARWHAL)</option>
+                        </select>
+                    </div>
+
+                    <!-- Tỷ lệ khung hình -->
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">Tỷ lệ khung hình</label>
+                        <select id="sel-aspect" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] font-medium focus:ring-2 focus:ring-cyan-500">
+                            <option value="9:16" selected>📱 Khung dọc 9:16 (Shorts/TikTok/Reels)</option>
+                            <option value="16:9">🖥️ Khung ngang 16:9 (YouTube/TV)</option>
+                            <option value="1:1">⏹️ Khung vuông 1:1 (Instagram)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-[#ECECEE]">
+                    <!-- Luồng song song -->
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">Số luồng song song</label>
+                        <select id="sel-concurrency" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E]">
+                            <option value="1" selected>1 luồng (tuần tự - an toàn nhất)</option>
+                            <option value="2">2 luồng song song</option>
+                            <option value="3">3 luồng song song</option>
+                        </select>
+                    </div>
+
+                    <!-- Độ trễ -->
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">Độ trễ giữa các ảnh</label>
+                        <select id="sel-delay" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E]">
+                            <option value="0">Không trễ (Nhanh nhất)</option>
+                            <option value="1500">1.5 giây</option>
+                            <option value="3000">3.0 giây</option>
+                            <option value="5000" selected>🎲 5–8s ngẫu nhiên (né chặn bot)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between pt-2">
+                    <label class="flex items-center space-x-2 text-xs text-[#3C3C43] cursor-pointer">
+                        <input type="checkbox" id="chk-remove-watermark" checked class="rounded border-[#D9D9DE] text-cyan-600 focus:ring-cyan-500 h-4 w-4">
+                        <span class="font-medium">🧽 Tự động xóa dấu watermark ✦ Nano-Banana</span>
+                    </label>
+
+                    <label class="flex items-center space-x-2 text-xs text-[#3C3C43] cursor-pointer">
+                        <input type="checkbox" id="chk-auto-save" checked class="rounded border-[#D9D9DE] text-cyan-600 focus:ring-cyan-500 h-4 w-4">
+                        <span class="font-medium">💾 Tự lưu vào Kho Ảnh máy chủ</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Bước 3: Action Buttons & Progress -->
+            <div class="p-5 rounded-2xl bg-gradient-to-r from-cyan-900/10 via-teal-900/5 to-cyan-900/10 border border-cyan-200 space-y-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <button type="button" onclick="startBatchGeneration()" id="btn-start-gen"
+                        class="px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 text-white font-bold text-sm shadow-md shadow-cyan-600/30 transition flex items-center space-x-2">
+                        <span>✨ BẮT ĐẦU TẠO ẢNH HÀNG LOẠT</span>
+                    </button>
+                    <button type="button" onclick="stopBatchGeneration()" id="btn-stop-gen" disabled
+                        class="px-4 py-3 rounded-xl bg-[#F2F2F7] text-rose-600 hover:bg-rose-50 border border-rose-200 font-bold text-xs transition disabled:opacity-40 disabled:cursor-not-allowed">
+                        <span>⏹ Dừng Lại</span>
+                    </button>
+                </div>
+
+                <!-- Progress Bar -->
+                <div id="gen-progress-wrap" class="hidden space-y-1.5 pt-2">
+                    <div class="flex items-center justify-between text-xs text-[#3C3C43] font-medium">
+                        <span id="gen-progress-status">⏳ Đang chuẩn bị tạo ảnh...</span>
+                        <span id="gen-progress-count" class="font-mono text-cyan-700 font-bold">0 / 0</span>
+                    </div>
+                    <div class="w-full bg-[#E5E5EA] rounded-full h-2.5 overflow-hidden">
+                        <div id="gen-progress-bar" class="bg-gradient-to-r from-cyan-500 to-teal-500 h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Panel: Generated Images Gallery (5 cols) -->
+        <div class="lg:col-span-5 space-y-4">
+            <div class="glass-panel p-5 rounded-2xl border border-[#ECECEE] bg-white/90 space-y-3 shadow-xs">
+                <div class="flex items-center justify-between border-b border-[#ECECEE] pb-3">
+                    <div class="flex items-center space-x-2">
+                        <h2 class="text-sm font-bold text-[#1C1C1E]">🖼️ Thư viện ảnh đã tạo</h2>
+                        <span id="gallery-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-cyan-50 text-cyan-700 font-mono font-semibold">
+                            {{ existing_images | length }} ảnh
+                        </span>
+                    </div>
+                    <button type="button" onclick="loadRecentGallery()" class="text-xs text-cyan-700 hover:underline font-semibold flex items-center space-x-1">
+                        <span>↻ Làm mới</span>
+                    </button>
+                </div>
+
+                <!-- Gallery Grid -->
+                <div id="gallery-container" class="space-y-3 max-h-[720px] overflow-y-auto custom-scroll pr-1">
+                    {% if existing_images %}
+                    <div class="grid grid-cols-2 gap-3" id="gallery-grid">
+                        {% for img in existing_images %}
+                        <div class="group relative rounded-xl border border-[#ECECEE] bg-white overflow-hidden shadow-xs hover:shadow-md transition" id="card-img-{{ loop.index }}">
+                            <a href="{{ img.url }}" target="_blank" class="block aspect-[9/16] bg-[#1C1C1E] overflow-hidden">
+                                <img src="{{ img.url }}" alt="{{ img.filename }}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+                            </a>
+                            <div class="p-2 space-y-1 text-[11px]">
+                                <div class="font-bold text-[#1C1C1E] truncate" title="{{ img.filename }}">{{ img.filename }}</div>
+                                <div class="flex items-center justify-between text-[10px] text-[#8A8A8E]">
+                                    <span>{{ img.size_kb }} KB</span>
+                                    <span>{{ img.created_at }}</span>
+                                </div>
+                                <div class="flex items-center justify-between pt-1 border-t border-[#ECECEE]">
+                                    <a href="{{ img.download_url }}" class="text-[10px] text-cyan-700 hover:underline font-semibold">⬇ Tải về</a>
+                                    <button type="button" onclick="deleteStudioImage('{{ img.filename }}', 'card-img-{{ loop.index }}')" class="text-[10px] text-rose-600 hover:underline">Xóa</button>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div id="gallery-empty" class="p-8 text-center border border-dashed border-[#ECECEE] rounded-xl text-xs text-[#8A8A8E]">
+                        <span class="text-3xl block mb-2">🎨</span>
+                        Chưa có ảnh nào được tạo. Hãy nhập prompt ở bên trái và bấm <b>Bắt Đầu Tạo Ảnh</b>!
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal 1: Lấy prompt từ bài viết iNew -->
+<div id="modal-pull-post" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-xl border border-[#D9D9DE]">
+        <div class="flex items-center justify-between border-b border-[#ECECEE] pb-3">
+            <h3 class="text-sm font-bold text-[#1C1C1E]">📥 Chọn bài viết iNew để lấy prompt phân cảnh</h3>
+            <button type="button" onclick="closePullPostModal()" class="text-lg text-[#8A8A8E] hover:text-[#1C1C1E]">✕</button>
+        </div>
+        <p class="text-xs text-[#8A8A8E]">
+            Hệ thống sẽ tự động quét các đoạn <b>HÌNH ẢNH GỢI Ý</b> trong kịch bản đã tạo của bài viết để đổ vào danh sách tạo ảnh.
+        </p>
+        <div class="space-y-2 max-h-72 overflow-y-auto custom-scroll pr-1">
+            {% for p in recent_posts %}
+            <div onclick="selectPostForPrompts({{ p.id }})" class="p-3 rounded-xl border border-[#ECECEE] hover:border-cyan-400 hover:bg-cyan-50/40 cursor-pointer transition text-xs space-y-1">
+                <div class="font-bold text-[#1C1C1E] line-clamp-1">#{{ p.id }} · {{ p.title or 'Chưa có tiêu đề' }}</div>
+                <div class="text-[10px] text-[#8A8A8E] flex items-center space-x-2">
+                    <span>{{ p.created_at.strftime('%H:%M %d/%m') if p.created_at else '' }}</span>
+                    <span>· {{ p.source_channel.name if p.source_channel else '' }}</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
+<!-- Drawer / Modal 2: Cài đặt Flow & Nền tảng Tạo Ảnh -->
+<div id="drawer-flow" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-violet-200 max-h-[90vh] overflow-y-auto custom-scroll">
+        <div class="flex items-center justify-between border-b border-violet-100 pb-3">
+            <div class="flex items-center space-x-2">
+                <span class="text-2xl">🔌</span>
+                <h3 class="text-base font-bold text-violet-900">Quản Lý Tài Khoản Google Flow &amp; API</h3>
+            </div>
+            <button type="button" onclick="toggleFlowDrawer()" class="text-lg text-[#8A8A8E] hover:text-[#1C1C1E]">✕</button>
+        </div>
+
+        <div class="space-y-4 text-xs">
+            <!-- Nút đồng bộ từ AVS -->
+            <div class="p-3 rounded-xl bg-violet-50 border border-violet-200 flex items-center justify-between">
+                <div>
+                    <b class="text-violet-900 block">Đồng bộ từ D:\AI Video Studio</b>
+                    <span class="text-[11px] text-violet-700">Tự động nạp cookie Flow và key Kira/xKiro từ ứng dụng gốc.</span>
+                </div>
+                <button type="button" onclick="syncFromAVSInStudio()" id="btn-sync-in-studio" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold transition">
+                    🔄 Đồng bộ ngay
+                </button>
+            </div>
+
+            <!-- Cookie Flow -->
+            <div class="space-y-1.5">
+                <label class="block font-bold text-[#3C3C43]">🍪 Dán Cookie Google Flow (labs.google/fx)</label>
+                <textarea id="drawer-flow-cookie" rows="2" placeholder="Dán cookie Flow..." class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] font-mono text-xs">{{ flow_config.flow_cookie or '' }}</textarea>
+                <button type="button" onclick="saveFlowCookieFromStudio()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold">
+                    ＋ Thêm Cookie
+                </button>
+            </div>
+
+            <!-- Key Google AI Studio -->
+            <div class="space-y-1.5">
+                <label class="block font-bold text-[#3C3C43]">🔑 API Key Flow (Google AI Studio)</label>
+                <div class="flex gap-2">
+                    <input type="password" id="drawer-flow-key" value="{{ flow_config.flow_api_key or '' }}" placeholder="AIzaSy..." class="flex-1 p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] font-mono">
+                    <button type="button" onclick="testKeyFlowDirect('flow', 'drawer-flow-key')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] font-semibold">Test</button>
+                </div>
+            </div>
+
+            <!-- Kira AI -->
+            <div class="space-y-1.5">
+                <label class="block font-bold text-[#3C3C43]">⚡ Key Kira AI (kiraai.vn)</label>
+                <div class="flex gap-2">
+                    <input type="password" id="drawer-kira-key" value="{{ flow_config.kira_api_key or '' }}" placeholder="Kira_..." class="flex-1 p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] font-mono">
+                    <button type="button" onclick="testKeyFlowDirect('kira', 'drawer-kira-key')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] font-semibold">Test</button>
+                </div>
+            </div>
+
+            <!-- xKiro -->
+            <div class="space-y-1.5">
+                <label class="block font-bold text-[#3C3C43]">🚀 Key xKiro (api.xkiro.com)</label>
+                <div class="flex gap-2">
+                    <input type="password" id="drawer-xkiro-key" value="{{ flow_config.xkiro_api_key or '' }}" placeholder="sk-xt-..." class="flex-1 p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] font-mono">
+                    <button type="button" onclick="testKeyFlowDirect('xkiro', 'drawer-xkiro-key')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] font-semibold">Test</button>
+                </div>
+            </div>
+
+            <div id="drawer-test-status" class="hidden p-2.5 rounded-xl text-xs font-medium"></div>
+
+            <div class="pt-3 border-t border-[#ECECEE] flex justify-end">
+                <button type="button" onclick="saveAllDrawerConfig()" class="px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold">
+                    💾 Lưu Cài Đặt
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+let isBatchRunning = false;
+let batchCancelRequested = false;
+
+const MODEL_MAP = {
+    flow: [
+        { id: 'GEM_PIX_2', name: 'Nano Banana Pro (GEM_PIX_2)' },
+        { id: 'NARWHAL', name: 'Nano Banana 2 (NARWHAL)' }
+    ],
+    kira: [
+        { id: 'hy-image-v3.5-free', name: 'Hy Image 3.5 Free (MIỄN PHÍ)' },
+        { id: 'kira-3.0-image', name: 'Kira 3.0 Image (~2s Cao cấp)' },
+        { id: 'gemini-3-pro-image-preview', name: 'Nano Banana Pro (Kira)' }
+    ],
+    xkiro: [
+        { id: 'sensenova/sensenova-u1.5-lite', name: 'SenseNova U1.5 Lite (FREE)' },
+        { id: 'openai/gpt-image-2.5', name: 'GPT Image 2.5 (Trả phí)' }
+    ],
+    gemini: [
+        { id: 'gemini-nano-banana-2.1', name: 'Gemini Nano Banana 2.1' },
+        { id: 'gemini-2.0-flash-exp', name: 'Gemini 2.0 Flash Image' }
+    ],
+    openai: [
+        { id: 'gpt-image-2', name: 'GPT Image 2' },
+        { id: 'dall-e-3', name: 'DALL-E 3' }
+    ],
+    pollinations: [
+        { id: 'black-forest-labs/FLUX.1-schnell', name: 'FLUX.1 Schnell (Miễn phí)' },
+        { id: 'black-forest-labs/FLUX.1-dev', name: 'FLUX.1 Dev' }
+    ]
+};
+
+function onEngineChange() {
+    const eng = document.getElementById('sel-engine').value;
+    const modelSel = document.getElementById('sel-model');
+    const models = MODEL_MAP[eng] || MODEL_MAP.flow;
+    modelSel.innerHTML = models.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
+}
+
+function updatePromptCount() {
+    const ta = document.getElementById('bulk-prompts');
+    const badge = document.getElementById('prompt-count-badge');
+    const lines = ta.value.split('\n').map(l => l.trim()).filter(Boolean);
+    badge.textContent = `${lines.length} ảnh`;
+}
+
+function insertSnippet(snip) {
+    const ta = document.getElementById('bulk-prompts');
+    const pos = ta.selectionStart;
+    const val = ta.value;
+    ta.value = val.slice(0, pos) + snip + val.slice(pos);
+    ta.selectionStart = ta.selectionEnd = pos + snip.length;
+    ta.focus();
+    updatePromptCount();
+}
+
+function clearPrompts() {
+    if (!confirm('Bạn có chắc muốn xóa danh sách prompt?')) return;
+    document.getElementById('bulk-prompts').value = '';
+    updatePromptCount();
+}
+
+function importPromptFile(input) {
+    const file = input.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        const text = e.target.result;
+        const ta = document.getElementById('bulk-prompts');
+        ta.value = (ta.value ? ta.value.trim() + '\n' : '') + text.trim();
+        updatePromptCount();
+    };
+    reader.readAsText(file);
+    input.value = '';
+}
+
+function openPullPostModal() {
+    document.getElementById('modal-pull-post').classList.remove('hidden');
+}
+
+function closePullPostModal() {
+    document.getElementById('modal-pull-post').classList.add('hidden');
+}
+
+async function selectPostForPrompts(postId) {
+    closePullPostModal();
+    try {
+        const resp = await fetch('/api/image-studio/pull-post-prompts', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ post_id: postId })
+        });
+        const data = await resp.json();
+        if (data.ok && data.prompts && data.prompts.length > 0) {
+            const ta = document.getElementById('bulk-prompts');
+            const lines = data.prompts.map((p, idx) => `canh_${idx + 1} | ${p}`);
+            ta.value = (ta.value ? ta.value.trim() + '\n' : '') + lines.join('\n');
+            updatePromptCount();
+            alert(`Đã nạp ${data.prompts.length} prompt từ bài "${data.title}"!`);
+        } else {
+            alert('Bài viết này chưa có kịch bản phân cảnh hoặc gợi ý hình ảnh.');
+        }
+    } catch (e) {
+        alert('Lỗi lấy prompt: ' + e);
+    }
+}
+
+function toggleFlowDrawer() {
+    const d = document.getElementById('drawer-flow');
+    d.classList.toggle('hidden');
+}
+
+async function syncFromAVSInStudio() {
+    const btn = document.getElementById('btn-sync-in-studio');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang đồng bộ...';
+    try {
+        const res = await fetch('/settings/flow-config/sync-avs', { method: 'POST' });
+        const data = await res.json();
+        alert(data.message || 'Đồng bộ hoàn tất!');
+        window.location.reload();
+    } catch (e) {
+        alert('Lỗi đồng bộ: ' + e);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 Đồng bộ ngay';
+    }
+}
+
+async function testKeyFlowDirect(type, inputId) {
+    const val = document.getElementById(inputId)?.value || '';
+    const st = document.getElementById('drawer-test-status');
+    if (!val.trim()) {
+        alert('Vui lòng nhập key trước khi test.');
+        return;
+    }
+    st.className = 'p-2.5 rounded-xl text-xs font-medium bg-blue-50 text-blue-700 block';
+    st.textContent = '⏳ Đang kiểm tra...';
+    try {
+        const resp = await fetch('/settings/flow-config/test-key', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ type: type, key: val })
+        });
+        const data = await resp.json();
+        if (data.ok) {
+            st.className = 'p-2.5 rounded-xl text-xs font-medium bg-emerald-50 text-emerald-800 block';
+            st.textContent = '🟢 ' + (data.message || 'Thành công!');
+        } else {
+            st.className = 'p-2.5 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 block';
+            st.textContent = '🔴 ' + (data.error || 'Thất bại.');
+        }
+    } catch (e) {
+        st.className = 'p-2.5 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 block';
+        st.textContent = '🔴 Lỗi mạng: ' + e;
+    }
+}
+
+async function saveAllDrawerConfig() {
+    const form = new FormData();
+    form.append('flow_cookie', document.getElementById('drawer-flow-cookie').value);
+    form.append('flow_api_key', document.getElementById('drawer-flow-key').value);
+    form.append('kira_api_key', document.getElementById('drawer-kira-key').value);
+    form.append('xkiro_api_key', document.getElementById('drawer-xkiro-key').value);
+    try {
+        await fetch('/settings/flow-config/save', { method: 'POST', body: form });
+        alert('Đã lưu cấu hình Flow thành công!');
+        toggleFlowDrawer();
+    } catch (e) {
+        alert('Lỗi lưu cấu hình: ' + e);
+    }
+}
+
+async function deleteStudioImage(filename, cardId) {
+    if (!confirm(`Xóa ảnh ${filename}?`)) return;
+    try {
+        const res = await fetch('/api/image-studio/delete-image', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ filename: filename })
+        });
+        const data = await res.json();
+        if (data.ok) {
+            document.getElementById(cardId)?.remove();
+        } else {
+            alert('Lỗi xóa ảnh: ' + data.error);
+        }
+    } catch (e) {
+        alert('Lỗi: ' + e);
+    }
+}
+
+async function loadRecentGallery() {
+    try {
+        const res = await fetch('/api/image-studio/recent-images');
+        const data = await res.json();
+        if (data.ok && data.images) {
+            const container = document.getElementById('gallery-container');
+            const badge = document.getElementById('gallery-count-badge');
+            badge.textContent = `${data.images.length} ảnh`;
+            if (data.images.length === 0) {
+                container.innerHTML = `
+                    <div id="gallery-empty" class="p-8 text-center border border-dashed border-[#ECECEE] rounded-xl text-xs text-[#8A8A8E]">
+                        <span class="text-3xl block mb-2">🎨</span>
+                        Chưa có ảnh nào được tạo.
+                    </div>`;
+                return;
+            }
+            container.innerHTML = `<div class="grid grid-cols-2 gap-3" id="gallery-grid">` +
+                data.images.map((img, idx) => `
+                <div class="group relative rounded-xl border border-[#ECECEE] bg-white overflow-hidden shadow-xs hover:shadow-md transition" id="card-img-${idx}">
+                    <a href="${img.url}" target="_blank" class="block aspect-[9/16] bg-[#1C1C1E] overflow-hidden">
+                        <img src="${img.url}" alt="${img.filename}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+                    </a>
+                    <div class="p-2 space-y-1 text-[11px]">
+                        <div class="font-bold text-[#1C1C1E] truncate" title="${img.filename}">${img.filename}</div>
+                        <div class="flex items-center justify-between text-[10px] text-[#8A8A8E]">
+                            <span>${img.size_kb} KB</span>
+                            <span>${img.created_at}</span>
+                        </div>
+                        <div class="flex items-center justify-between pt-1 border-t border-[#ECECEE]">
+                            <a href="${img.download_url}" class="text-[10px] text-cyan-700 hover:underline font-semibold">⬇ Tải về</a>
+                            <button type="button" onclick="deleteStudioImage('${img.filename}', 'card-img-${idx}')" class="text-[10px] text-rose-600 hover:underline">Xóa</button>
+                        </div>
+                    </div>
+                </div>
+            `).join('') + `</div>`;
+        }
+    } catch (e) {
+        console.warn('load gallery failed:', e);
+    }
+}
+
+// BATCH IMAGE GENERATION ENGINE
+async function startBatchGeneration() {
+    const ta = document.getElementById('bulk-prompts');
+    const lines = ta.value.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length === 0) {
+        alert('Vui lòng nhập ít nhất 1 dòng prompt để tạo ảnh!');
+        return;
+    }
+
+    const engine = document.getElementById('sel-engine').value;
+    const model = document.getElementById('sel-model').value;
+    const aspect = document.getElementById('sel-aspect').value;
+    const delay = parseInt(document.getElementById('sel-delay').value) || 0;
+    const removeWm = document.getElementById('chk-remove-watermark').checked;
+
+    isBatchRunning = true;
+    batchCancelRequested = false;
+
+    const startBtn = document.getElementById('btn-start-gen');
+    const stopBtn = document.getElementById('btn-stop-gen');
+    const progressWrap = document.getElementById('gen-progress-wrap');
+    const progressBar = document.getElementById('gen-progress-bar');
+    const progressStatus = document.getElementById('gen-progress-status');
+    const progressCount = document.getElementById('gen-progress-count');
+
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    progressWrap.classList.remove('hidden');
+
+    const total = lines.length;
+    let completed = 0;
+    let failed = 0;
+
+    for (let i = 0; i < total; i++) {
+        if (batchCancelRequested) {
+            progressStatus.textContent = '⏹ Đã dừng theo yêu cầu.';
+            break;
+        }
+
+        const rawLine = lines[i];
+        let fileName = '';
+        let promptText = rawLine;
+
+        if (rawLine.includes('|')) {
+            const parts = rawLine.split('|');
+            fileName = parts[0].trim();
+            promptText = parts.slice(1).join('|').trim();
+        }
+
+        progressStatus.textContent = `⏳ Đang vẽ ảnh ${i + 1}/${total}: "${promptText.slice(0, 45)}..."`;
+        progressCount.textContent = `${i + 1} / ${total}`;
+        progressBar.style.width = `${Math.round(((i + 1) / total) * 100)}%`;
+
+        try {
+            const resp = await fetch('/api/image-studio/generate', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    prompt: promptText,
+                    file_name: fileName,
+                    aspect_ratio: aspect,
+                    engine: engine,
+                    model: model,
+                    remove_watermark: removeWm
+                })
+            });
+            const data = await resp.json();
+            if (data.ok) {
+                completed++;
+                // Add directly to gallery
+                loadRecentGallery();
+            } else {
+                failed++;
+                console.warn(`Ảnh ${i + 1} lỗi:`, data.error);
+            }
+        } catch (e) {
+            failed++;
+            console.warn(`Ảnh ${i + 1} lỗi mạng:`, e);
+        }
+
+        if (delay > 0 && i < total - 1 && !batchCancelRequested) {
+            const waitMs = delay === 5000 ? (5000 + Math.random() * 3000) : delay;
+            progressStatus.textContent = `⏳ Nghỉ ${Math.round(waitMs / 1000)}s né chặn trước ảnh tiếp theo...`;
+            await new Promise(r => setTimeout(r, waitMs));
+        }
+    }
+
+    progressStatus.textContent = `✔ Hoàn tất: ${completed}/${total} ảnh thành công${failed > 0 ? ` (${failed} lỗi)` : ''}!`;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    isBatchRunning = false;
+}
+
+function stopBatchGeneration() {
+    batchCancelRequested = true;
+    document.getElementById('btn-stop-gen').disabled = true;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    updatePromptCount();
+});
+</script>
+{% endblock %}

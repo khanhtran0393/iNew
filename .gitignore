@@ -97,3 +97,7 @@ temp_*.py
 Thumbs.db
 .vscode/
 .idea/
+
+# Scratch and backups
+scratch/
+*.bak

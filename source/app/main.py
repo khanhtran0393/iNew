@@ -1,149 +1,250 @@
-"""FastAPI Application Entrypoint, Lifespan orchestration, and Router bindings."""
-
+import os
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 from pathlib import Path
-
-from fastapi import FastAPI, Request
-from fastapi.staticfiles import StaticFiles
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import RedirectResponse, JSONResponse
-
+from fastapi.staticfiles import StaticFiles
 from app.config import settings
+from app.resources import get_asset_path
 from app.init_db import init_db
-from app.services.runtime_config import apply_saved_config, ensure_setup_flag
-from app.services.voice_studio import recover_stale_jobs, start_engine_loading
 from app.services.licensing import evaluate_state, license_enforced
+from app.services.tasks import spawn
 
-# Import Background workers
-from app.services.outbox_dispatcher import outbox_worker_loop
-from app.services.rss_collector import sync_all_vietnamese_news_feeds
-from app.services.auto_video_service import auto_video_worker_loop
-from app.services.backup_service import backup_worker_loop
-from app.services.telegram_web_collector import telegram_web_worker_loop
-from app.services.maintenance_service import maintenance_worker_loop
-from app.services.benchmark_service import benchmark_worker_loop
-from app.services.article_fetcher import article_worker_loop
-from app.services.web_news_collector import web_news_worker_loop
-from app.services.licensing import license_checkin_loop
-from app.services.updates import check_loop
-
-# Import Routers
-from app.web.routes.auth_routes import router as auth_router
-from app.web.routes.dashboard import router as dashboard_router
-from app.web.routes.posts import router as posts_router
-from app.web.routes.sources import router as sources_router
-from app.web.routes.topics import router as topics_router
-from app.web.routes.users import router as users_router
-from app.web.routes.settings_routes import router as settings_router
-from app.web.routes.videos import router as videos_router
-from app.web.routes.voice import router as voice_router
-from app.web.routes.lipsync import router as lipsync_router
-from app.web.routes.audit import router as audit_router
-from app.web.routes.benchmark import router as benchmark_router
-from app.web.routes.license_routes import router as license_router
-from app.web.routes.setup_routes import router as setup_router
-from app.web.routes.system_routes import router as system_router
-from app.web.routes.api_routes import router as api_router
-
-logger = logging.getLogger("ak_news.main")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("inew")
 
 _background_tasks = []
 
 
-async def rss_sync_worker_loop():
+async def outbox_worker_loop():
+    logger.info("Outbox Dispatcher background worker started.")
     while True:
         try:
-            sync_all_vietnamese_news_feeds(limit_per_feed=15)
-            await asyncio.sleep(600)
+            from app.services.telegram_bot import dispatch_pending_outbox
+            await dispatch_pending_outbox()
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"Error in outbox dispatcher: {e}")
+        await asyncio.sleep(5)
+
+
+async def rss_sync_worker_loop():
+    logger.info("RSS Mainstream News Collector background worker started.")
+    while True:
+        try:
+            from app.services.rss_collector import sync_all_rss_sources
+            await asyncio.to_thread(sync_all_rss_sources)
+        except asyncio.CancelledError:
+            break
         except Exception as e:
             logger.error(f"Error in RSS sync worker: {e}")
-            await asyncio.sleep(60)
+        await asyncio.sleep(300)
+
+
+async def start_bot():
+    if not settings.TELEGRAM_BOT_TOKEN:
+        logger.info("Chưa có token bot. Bỏ qua khởi động Telegram Bot.")
+        return
+    try:
+        from aiogram import Bot, Dispatcher
+        from app.services.telegram_bot import setup_bot_handlers
+        bot = Bot(token=settings.TELEGRAM_BOT_TOKEN)
+        dp = Dispatcher()
+        setup_bot_handlers(dp)
+        me = await bot.get_me()
+        logger.info(f"Telegram Editorial Bot @{me.username} polling started.")
+        asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+    except Exception as e:
+        logger.error(f"Failed to start Telegram Bot: {e}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}...")
+    # Startup
+    logger.info(f"Starting {settings.APP_NAME} v{settings.VERSION}...")
     init_db()
-    applied = apply_saved_config()
-    if applied:
-        logger.info(f"Applied web-configured settings: {', '.join(applied)}")
+    from app.services.runtime_config import apply_saved_config
+    apply_saved_config()
 
-    recover_stale_jobs()
-    start_engine_loading()
+    # Core background tasks
+    _background_tasks.append(asyncio.create_task(outbox_worker_loop()))
+    _background_tasks.append(asyncio.create_task(rss_sync_worker_loop()))
+    _background_tasks.append(asyncio.create_task(start_bot()))
 
-    # Start Background Workers
-    workers = [
-        outbox_worker_loop,
-        rss_sync_worker_loop,
-        auto_video_worker_loop,
-        backup_worker_loop,
-        telegram_web_worker_loop,
-        maintenance_worker_loop,
-        benchmark_worker_loop,
-        article_worker_loop,
-        web_news_worker_loop,
-        license_checkin_loop,
-        check_loop,
-    ]
-    for w in workers:
-        task = asyncio.create_task(w())
-        _background_tasks.append(task)
+    # Launch automated backend daemon workers
+    try:
+        from app.services.backup_service import backup_worker_loop
+        _background_tasks.append(asyncio.create_task(backup_worker_loop()))
+        logger.info("Automated SQLite Gzip backup worker loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize backup worker: {e}")
+
+    try:
+        from app.services.benchmark_service import benchmark_worker_loop
+        _background_tasks.append(asyncio.create_task(benchmark_worker_loop()))
+        logger.info("Benchmark telemetry worker loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize benchmark worker: {e}")
+
+    try:
+        from app.services.maintenance_service import maintenance_worker_loop
+        _background_tasks.append(asyncio.create_task(maintenance_worker_loop()))
+        logger.info("Automated disk & storage maintenance worker loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize maintenance worker: {e}")
+
+    try:
+        from app.services.article_fetcher import article_worker_loop
+        _background_tasks.append(asyncio.create_task(article_worker_loop()))
+        logger.info("Automated Trafilatura article extractor loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize article extractor worker: {e}")
+
+    try:
+        from app.services.auto_video_service import auto_video_worker_loop
+        _background_tasks.append(asyncio.create_task(auto_video_worker_loop()))
+        logger.info("Automated video production scheduler loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize auto video worker: {e}")
+
+    try:
+        from app.services.telegram_web_collector import telegram_web_worker_loop
+        _background_tasks.append(asyncio.create_task(telegram_web_worker_loop()))
+        logger.info("Public Telegram web channel collector loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize telegram web worker: {e}")
+
+    try:
+        from app.services.web_news_collector import web_news_worker_loop
+        _background_tasks.append(asyncio.create_task(web_news_worker_loop()))
+        logger.info("Automated newspaper web news crawler worker loop initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize web news worker: {e}")
+
+    try:
+        from app.services.telegram_ingestion import ingestion_service
+        asyncio.create_task(ingestion_service.start())
+        logger.info("Telegram MTProto live ingestion service initialized.")
+    except Exception as e:
+        logger.warning(f"Could not initialize telegram ingestion service: {e}")
 
     yield
 
-    logger.info("Shutting down iNew...")
-    for task in _background_tasks:
-        task.cancel()
+    # Shutdown
+    for t in _background_tasks:
+        t.cancel()
+    try:
+        from app.services.telegram_ingestion import ingestion_service
+        await ingestion_service.stop()
+    except Exception:
+        pass
+    logger.info("Shutdown completed.")
 
 
 app = FastAPI(
     title=settings.APP_NAME,
-    version=settings.APP_VERSION,
+    version=settings.VERSION,
     lifespan=lifespan
 )
 
-# License Gate Middleware (Universal Portable Shield)
-PUBLIC_WHEN_LOCKED = ["/license", "/static", "/logout"]
+# Static assets mount
+static_dir = get_asset_path("app/web/static")
+if static_dir.is_dir():
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+outputs_dir = Path("data/outputs")
+outputs_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/outputs", StaticFiles(directory=str(outputs_dir)), name="outputs")
 
 
 @app.middleware("http")
 async def license_gate(request: Request, call_next):
+    path = request.url.path
+    # Exempt endpoints
+    exempt_prefixes = (
+        "/license", "/static", "/outputs", "/auth/login", "/auth/logout",
+        "/setup", "/health", "/docs", "/openapi.json"
+    )
+    if any(path.startswith(p) for p in exempt_prefixes):
+        return await call_next(request)
+
     if license_enforced():
         state = evaluate_state()
-        if state.get("locked"):
-            path = request.url.path
-            if not any(path.startswith(p) for p in PUBLIC_WHEN_LOCKED):
-                if path.startswith("/api/"):
-                    return JSONResponse({"detail": "Phần mềm chưa kích hoạt bản quyền"}, status_code=403)
-                return RedirectResponse(url="/license")
+        if not state.get("licensed"):
+            return RedirectResponse(url="/license", status_code=303)
+
     return await call_next(request)
 
 
-# Mount Static Files
-static_dir = Path(__file__).resolve().parent / "web" / "static"
-if static_dir.exists():
-    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+@app.exception_handler(HTTPException)
+async def http_exception_redirect_handler(request: Request, exc: HTTPException):
+    if exc.status_code in (401, 403):
+        return RedirectResponse(url="/auth/login", status_code=303)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
-# Mount Media Files
-app.mount("/media/raw", StaticFiles(directory=str(settings.raw_media_dir)), name="raw_media")
-app.mount("/media/edited", StaticFiles(directory=str(settings.edited_media_dir)), name="edited_media")
 
-# Include Routers
-app.include_router(auth_router)
-app.include_router(dashboard_router)
-app.include_router(posts_router)
-app.include_router(sources_router)
-app.include_router(topics_router)
-app.include_router(users_router)
-app.include_router(settings_router)
-app.include_router(videos_router)
-app.include_router(voice_router)
-app.include_router(lipsync_router)
-app.include_router(audit_router)
-app.include_router(benchmark_router)
-app.include_router(license_router)
-app.include_router(setup_router)
-app.include_router(system_router)
-app.include_router(api_router)
+@app.get("/")
+def root_redirect():
+    from app.services.runtime_config import setup_completed
+    if not setup_completed():
+        return RedirectResponse(url="/setup", status_code=303)
+    return RedirectResponse(url="/dashboard", status_code=303)
+
+
+@app.get("/health/live")
+def health_live():
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def health_ready():
+    return {"status": "ready"}
+
+
+# Import and register routers
+def _include_routes():
+    from app.web.routes.auth_routes import router as auth_router
+    from app.web.routes.dashboard import router as dashboard_router
+    from app.web.routes.posts import router as posts_router
+    from app.web.routes.sources import router as sources_router
+    from app.web.routes.license_routes import router as license_router
+    from app.web.routes.settings_routes import router as settings_router
+    from app.web.routes.api_routes import router as api_router
+    from app.web.routes.voice import router as voice_router
+    from app.web.routes.videos import router as videos_router
+    from app.web.routes.lipsync import router as lipsync_router
+    from app.web.routes.studio import router as studio_router
+    from app.web.routes.users import router as users_router
+    from app.web.routes.topics import router as topics_router
+    from app.web.routes.audit import router as audit_router
+    from app.web.routes.benchmark import router as benchmark_router
+    from app.web.routes.setup_routes import router as setup_router
+    from app.web.routes.system_routes import router as system_router
+    from app.web.routes.image_studio import router as image_studio_router
+
+    app.include_router(auth_router)
+    app.include_router(dashboard_router)
+    app.include_router(posts_router)
+    app.include_router(sources_router)
+    app.include_router(license_router)
+    app.include_router(settings_router)
+    app.include_router(api_router)
+    app.include_router(voice_router)
+    app.include_router(videos_router)
+    app.include_router(lipsync_router)
+    app.include_router(studio_router)
+    app.include_router(image_studio_router)
+    app.include_router(users_router)
+    app.include_router(topics_router)
+    app.include_router(audit_router)
+    app.include_router(benchmark_router)
+    app.include_router(setup_router)
+    app.include_router(system_router)
+
+try:
+    _include_routes()
+except Exception as e:
+    logger.warning(f"Deferred router inclusion: {e}")
