@@ -19,9 +19,17 @@
             </p>
         </div>
 
-        <button type="button" onclick="scrollToForm()" class="self-start md:self-auto px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold text-xs shadow-lg shadow-blue-500/20 transition flex items-center space-x-2">
-            <span>➕ Thêm Tài Khoản Mới</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            <a href="#flow-accounts-section" class="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold text-xs transition flex items-center space-x-1.5 shadow-sm">
+                <span>🔌 Tài Khoản Flow (Mục 42)</span>
+            </a>
+            <a href="#flow-image-config" class="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold text-xs transition flex items-center space-x-1.5 shadow-sm">
+                <span>🎨 Cấu Hình Tạo Ảnh</span>
+            </a>
+            <button type="button" onclick="scrollToForm()" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold text-xs shadow-lg shadow-blue-500/20 transition flex items-center space-x-1.5">
+                <span>➕ Thêm Key AI Mới</span>
+            </button>
+        </div>
     </div>
 
     <!-- Stats Summary Cards -->
@@ -57,7 +65,345 @@
         </div>
     </div>
 
-    <!-- List of Configured Gemini Accounts -->
+    <!-- ============================================================
+         🔌 42. TÀI KHOẢN FLOW (GOOGLE LABS / FX) - THAM CHIẾU ẢNH 2
+    ============================================================ -->
+    <div id="flow-accounts-section" class="glass-panel p-6 rounded-2xl border border-amber-300 bg-gradient-to-b from-amber-50/40 via-white to-white space-y-5 shadow-sm">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-amber-100 pb-3">
+            <div>
+                <div class="flex items-center space-x-2">
+                    <span class="text-2xl">🔌</span>
+                    <h2 class="text-base font-bold text-[#1C1C1E]">
+                        42. Tài Khoản Flow & API (Google Labs / FX)
+                    </h2>
+                </div>
+                <p class="text-xs text-[#8A8A8E] mt-0.5">
+                    Đấu nối tài khoản Google Flow từ D:\AI Video Studio hoặc nhập Cookie thủ công để tạo ảnh chất lượng cao với Nano Banana Pro / Nano Banana 2.
+                </p>
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="text-[11px] px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-mono font-semibold">
+                    Google Flow Native
+                </span>
+            </div>
+        </div>
+
+        <!-- + Thêm tài khoản mới (2 Cột chuẩn Ảnh 2) -->
+        <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/30 space-y-3">
+            <div class="font-bold text-xs text-[#1C1C1E] flex items-center space-x-1.5">
+                <span>➕ Thêm tài khoản mới</span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <!-- Box 1: Đăng nhập trình duyệt -->
+                <div class="p-3.5 rounded-xl border border-amber-200/80 bg-white shadow-xs space-y-2 flex flex-col justify-between">
+                    <div>
+                        <div class="font-bold text-xs text-[#1C1C1E] flex items-center space-x-1.5">
+                            <span>🌐 Đăng nhập trình duyệt</span>
+                        </div>
+                        <p class="text-[11px] text-[#8A8A8E] mt-1 leading-relaxed">
+                            Mở Chrome for Testing đăng nhập Google. App tự nhận biết & lưu cookie+token, tự làm mới hằng ngày.
+                        </p>
+                    </div>
+                    <button type="button" onclick="openFlowBrowserLogin()" id="btn-flow-cft-login"
+                        class="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-1.5">
+                        <span>＋ Thêm tài khoản</span>
+                    </button>
+                </div>
+
+                <!-- Box 2: Nhập Cookie thủ công -->
+                <div class="p-3.5 rounded-xl border border-amber-200/80 bg-white shadow-xs space-y-2 flex flex-col justify-between">
+                    <div>
+                        <div class="font-bold text-xs text-[#1C1C1E] flex items-center space-x-1.5">
+                            <span>🍪 Nhập Cookie thủ công</span>
+                        </div>
+                        <p class="text-[11px] text-[#8A8A8E] mt-1 leading-relaxed">
+                            Dán cookie xuất từ extension Cookie Exporter (labs.google/fx).
+                        </p>
+                        <textarea id="flow-cookie-input" rows="2" placeholder="Dán chuỗi cookie..."
+                            class="w-full mt-1.5 p-2 rounded-lg bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-1 focus:ring-amber-500"></textarea>
+                    </div>
+                    <button type="button" onclick="addFlowAccountByCookie()" id="btn-flow-add-cookie"
+                        class="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-1.5">
+                        <span>＋ Thêm bằng Cookie</span>
+                    </button>
+                </div>
+            </div>
+            <div id="flow-action-status" class="hidden text-xs py-1 font-medium"></div>
+        </div>
+
+        <!-- Tùy chọn & Trạng thái (Thanh công cụ chuẩn Ảnh 2) -->
+        <div class="p-3 rounded-xl bg-[#F2F2F7] border border-[#ECECEE] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex items-center space-x-4 flex-wrap gap-y-2">
+                <!-- Xoá watermark Nano-Banana -->
+                <label class="flex items-center space-x-2 cursor-pointer font-semibold text-[#1C1C1E]">
+                    <span>🧽 Xoá watermark Nano-Banana</span>
+                    <input type="checkbox" id="flow-wm-toggle" onchange="toggleFlowWatermark(this.checked)"
+                        {{ 'checked' if flow_config.get('wmRemove', True) else '' }}
+                        class="rounded border-gray-300 text-amber-600 focus:ring-amber-500">
+                    <span class="text-[11px] text-[#8A8A8E] font-normal">Tự xoá dấu ✦ khi tạo ảnh</span>
+                </label>
+
+                <div class="h-4 w-px bg-gray-300 hidden sm:block"></div>
+
+                <!-- Bật tất cả -->
+                <label class="flex items-center space-x-1.5 cursor-pointer font-semibold text-[#1C1C1E]">
+                    <input type="checkbox" id="flow-toggle-all" onchange="toggleAllFlow(this.checked)"
+                        {{ 'checked' if flow_accounts and flow_accounts|selectattr('enabled')|list|length == flow_accounts|length else '' }}
+                        class="rounded border-gray-300 text-amber-600 focus:ring-amber-500">
+                    <span>Bật tất cả</span>
+                </label>
+
+                <!-- Thống kê tài khoản hoạt động -->
+                <span class="text-[#8A8A8E]">
+                    Tài khoản hoạt động: <b id="flow-active-badge" class="text-emerald-700 font-bold">{{ flow_accounts|selectattr('enabled')|list|length }}/{{ flow_accounts|length }}</b>
+                </span>
+            </div>
+
+            <div class="flex items-center space-x-2 flex-wrap gap-y-2">
+                <!-- Captcha mode -->
+                <select id="flow-captcha-mode" onchange="setFlowCaptchaMode(this.value)"
+                    class="px-2.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-amber-500">
+                    <option value="guest" {{ 'selected' if flow_config.get('captchaMode') != 'account' else '' }}>🕵️ Captcha: Guest (khuyến nghị)</option>
+                    <option value="account" {{ 'selected' if flow_config.get('captchaMode') == 'account' else '' }}>👤 Captcha: Tài khoản</option>
+                </select>
+
+                <!-- Làm mới tất cả -->
+                <button type="button" onclick="refreshFlowAccounts()" id="btn-refresh-all-flow"
+                    class="px-3 py-1.5 rounded-lg bg-white hover:bg-gray-50 border border-[#D9D9DE] text-[#1C1C1E] font-semibold transition flex items-center space-x-1">
+                    <span>↻ Làm mới tất cả</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Bảng Danh Sách Tài Khoản (Table 12 cột chuẩn Ảnh 2) -->
+        <div class="overflow-x-auto rounded-xl border border-[#ECECEE] bg-white custom-scroll">
+            <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                    <tr class="bg-[#F2F2F7] text-[#8A8A8E] border-b border-[#ECECEE] font-semibold text-[11px]">
+                        <th class="py-2.5 px-3">#</th>
+                        <th class="py-2.5 px-2">Bật</th>
+                        <th class="py-2.5 px-2">Ảnh</th>
+                        <th class="py-2.5 px-2">Video</th>
+                        <th class="py-2.5 px-3">Tài khoản</th>
+                        <th class="py-2.5 px-3">Loại</th>
+                        <th class="py-2.5 px-3">Tín dụng</th>
+                        <th class="py-2.5 px-3">Proxy</th>
+                        <th class="py-2.5 px-3">Hạn Cookie</th>
+                        <th class="py-2.5 px-3">Hạn Token</th>
+                        <th class="py-2.5 px-3">Trạng thái</th>
+                        <th class="py-2.5 px-3 text-right">Hành động</th>
+                    </tr>
+                </thead>
+                <tbody id="flow-accounts-table-body" class="divide-y divide-[#ECECEE]">
+                    {% if flow_accounts %}
+                    {% for a in flow_accounts %}
+                    <tr class="hover:bg-[#F9F9FB] transition" id="flow-row-{{ a.id }}">
+                        <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">{{ loop.index }}</td>
+                        <td class="py-2.5 px-2">
+                            <input type="checkbox" onchange="toggleFlowField({{ a.id }}, 'enabled', this.checked)"
+                                {{ 'checked' if a.get('enabled', True) else '' }} class="rounded text-amber-600">
+                        </td>
+                        <td class="py-2.5 px-2">
+                            <input type="checkbox" onchange="toggleFlowField({{ a.id }}, 'useImage', this.checked)"
+                                {{ 'checked' if a.get('useImage', True) else '' }} class="rounded text-amber-600">
+                        </td>
+                        <td class="py-2.5 px-2">
+                            <input type="checkbox" onchange="toggleFlowField({{ a.id }}, 'useVideo', this.checked)"
+                                {{ 'checked' if a.get('useVideo', True) else '' }} class="rounded text-amber-600">
+                        </td>
+                        <td class="py-2.5 px-3 font-medium text-[#1C1C1E] whitespace-nowrap">
+                            {{ a.email }}
+                        </td>
+                        <td class="py-2.5 px-3">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                {{ a.get('tierDisplay', 'Pro') }}
+                            </span>
+                        </td>
+                        <td class="py-2.5 px-3 font-mono font-bold text-amber-700">
+                            {{ a.credits or '—' }}
+                        </td>
+                        <td class="py-2.5 px-3">
+                            <input type="text" value="{{ a.proxy or '' }}" placeholder="proxy (tự nhận dạng)"
+                                onchange="setFlowProxy({{ a.id }}, this.value)"
+                                class="w-28 px-2 py-1 rounded bg-[#F2F2F7] border border-[#D9D9DE] text-[11px] font-mono">
+                        </td>
+                        <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">{{ a.cookieExpiry or '—' }}</td>
+                        <td class="py-2.5 px-3 text-[#8A8A8E] font-mono">{{ a.tokenExpiry or '—' }}</td>
+                        <td class="py-2.5 px-3 whitespace-nowrap">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                {{ a.get('status', 'HOẠT ĐỘNG') }}
+                            </span>
+                        </td>
+                        <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1">
+                            <button type="button" onclick="testDrawWithFlow({{ a.id }})" title="Vẽ thử 1 ảnh mẫu"
+                                class="px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-semibold transition">
+                                🎨
+                            </button>
+                            <button type="button" onclick="refreshFlowAccounts()" title="Làm mới"
+                                class="px-2 py-1 rounded bg-gray-50 hover:bg-gray-100 text-gray-700 border border-gray-200 text-[11px] transition">
+                                ↻
+                            </button>
+                            <button type="button" onclick="deleteFlowAccount({{ a.id }})" title="Xoá tài khoản"
+                                class="px-2 py-1 rounded bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] transition">
+                                🗑
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    {% else %}
+                    <tr>
+                        <td colspan="12" class="py-6 text-center text-[#8A8A8E]">
+                            Chưa có tài khoản Flow. Bấm <b>＋ Thêm tài khoản</b> hoặc nhập Cookie ở trên để kết nối.
+                        </td>
+                    </tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+
+    <!-- ============================================================
+         🎨 CẤU HÌNH TẠO ẢNH (IMAGE ENGINE & FLOW PIPELINE) - THAM CHIẾU ẢNH 1
+    ============================================================ -->
+    <div id="flow-image-config" class="glass-panel p-6 rounded-2xl border border-emerald-300 bg-gradient-to-b from-emerald-50/40 via-white to-white space-y-4 shadow-sm">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-emerald-100 pb-3">
+            <div class="flex items-center space-x-2">
+                <span class="text-2xl">🎨</span>
+                <div>
+                    <h2 class="text-base font-bold text-[#1C1C1E]">
+                        2. Cấu Hình Tạo Ảnh (Image Generation Pipeline)
+                    </h2>
+                    <p class="text-xs text-[#8A8A8E]">
+                        Cấu hình nguồn tạo ảnh, model Nano Banana Pro, tỷ lệ khung hình, độ trễ và luồng song song.
+                    </p>
+                </div>
+            </div>
+            <span class="text-[11px] px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-mono font-semibold">
+                Nano Banana Pipeline
+            </span>
+        </div>
+
+        <!-- Hàng 1: Nguồn tạo ảnh & Chế độ ref -->
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div class="md:col-span-3">
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Nguồn Tạo Ảnh
+                </label>
+                <select id="cfg-image-engine" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <option value="flow" {{ 'selected' if flow_config.get('engine') == 'flow' else '' }}>Google Flow (Labs / FX)</option>
+                    <option value="gemini" {{ 'selected' if flow_config.get('engine') == 'gemini' else '' }}>Google Gemini Imagen</option>
+                    <option value="openai" {{ 'selected' if flow_config.get('engine') == 'openai' else '' }}>OpenAI (DALL-E 3)</option>
+                    <option value="pollinations" {{ 'selected' if flow_config.get('engine') == 'pollinations' else '' }}>Pollinations AI (Miễn phí)</option>
+                    <option value="xkiro" {{ 'selected' if flow_config.get('engine') == 'xkiro' else '' }}>xKiro API (cloud)</option>
+                    <option value="kira" {{ 'selected' if flow_config.get('engine') == 'kira' else '' }}>Kira AI — kiraai.vn (cloud)</option>
+                </select>
+            </div>
+
+            <div class="md:col-span-4">
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Chế Độ Ref
+                </label>
+                <select id="cfg-ref-mode" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <option value="all" {{ 'selected' if flow_config.get('refMode') == 'all' else '' }}>Mọi dòng dính tất cả ref</option>
+                    <option value="seq" {{ 'selected' if flow_config.get('refMode') == 'seq' else '' }}>Từng dòng 1 ref (theo thứ tự)</option>
+                    <option value="none" {{ 'selected' if flow_config.get('refMode') == 'none' else '' }}>Không dùng ref</option>
+                </select>
+            </div>
+
+            <div class="md:col-span-5 text-[11px] text-[#8A8A8E] leading-relaxed p-2 rounded-lg bg-emerald-50/50 border border-emerald-100">
+                💡 Gõ <code class="px-1.5 py-0.5 rounded bg-white border border-[#D9D9DE] text-[#1C1C1E] font-mono text-[10px]">[tên-ref]</code> hoặc <code class="px-1.5 py-0.5 rounded bg-white border border-[#D9D9DE] text-[#1C1C1E] font-mono text-[10px]">@tên-ref</code> trong dòng prompt → dòng đó chỉ đính ref khớp (ghi đè chế độ ref, trừ "Không dùng ref").
+            </div>
+        </div>
+
+        <!-- Hàng 2: Model, Tỷ lệ, Chất lượng, Luồng song song, Độ trễ (Chuẩn 5 cột như Ảnh 1) -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 items-end pt-1">
+            <div>
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Model Flow
+                </label>
+                <select id="cfg-flow-model" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
+                    <option value="GEM_PIX_2" {{ 'selected' if flow_config.get('model') == 'GEM_PIX_2' else '' }}>Nano Banana Pro</option>
+                    <option value="NARWHAL" {{ 'selected' if flow_config.get('model') == 'NARWHAL' else '' }}>Nano Banana 2</option>
+                </select>
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Tỷ Lệ
+                </label>
+                <select id="cfg-aspect-ratio" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
+                    <option value="16:9" {{ 'selected' if flow_config.get('aspect') == '16:9' else '' }}>16:9 (ngang)</option>
+                    <option value="9:16" {{ 'selected' if flow_config.get('aspect') == '9:16' else '' }}>9:16 (dọc)</option>
+                    <option value="1:1" {{ 'selected' if flow_config.get('aspect') == '1:1' else '' }}>1:1 (vuông)</option>
+                    <option value="4:3" {{ 'selected' if flow_config.get('aspect') == '4:3' else '' }}>4:3</option>
+                </select>
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Chất Lượng
+                </label>
+                <select id="cfg-quality" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
+                    <option value="orig" {{ 'selected' if flow_config.get('quality') == 'orig' else '' }}>Gốc</option>
+                    <option value="2048" {{ 'selected' if flow_config.get('quality') == '2048' else '' }}>2K</option>
+                    <option value="3840" {{ 'selected' if flow_config.get('quality') == '3840' else '' }}>4K</option>
+                </select>
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Luồng Song Song
+                </label>
+                <select id="cfg-concurrency" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
+                    <option value="1" {{ 'selected' if flow_config.get('concurrency') == 1 else '' }}>1</option>
+                    <option value="2" {{ 'selected' if flow_config.get('concurrency') == 2 else '' }}>2</option>
+                    <option value="3" {{ 'selected' if flow_config.get('concurrency') == 3 else '' }}>3</option>
+                    <option value="4" {{ 'selected' if flow_config.get('concurrency') == 4 else '' }}>4</option>
+                </select>
+            </div>
+
+            <div class="col-span-2 sm:col-span-1">
+                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]" title="Nghỉ ngẫu nhiên giữa các lần gọi để né Google chặn spam">
+                    Độ Trễ
+                </label>
+                <select id="cfg-delay" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
+                    <option value="rand510" {{ 'selected' if flow_config.get('delay') == 'rand510' else '' }}>🎲 5–10s ngẫu nhiên ★ (né chặn)</option>
+                    <option value="0" {{ 'selected' if flow_config.get('delay') == '0' else '' }}>Không (0s)</option>
+                    <option value="1200" {{ 'selected' if flow_config.get('delay') == '1200' else '' }}>1.2s</option>
+                    <option value="2500" {{ 'selected' if flow_config.get('delay') == '2500' else '' }}>2.5s</option>
+                    <option value="5000" {{ 'selected' if flow_config.get('delay') == '5000' else '' }}>5s</option>
+                    <option value="10000" {{ 'selected' if flow_config.get('delay') == '10000' else '' }}>10s ✋ (né chặn)</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Hàng 3: Nút Lưu & Thử nghiệm -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-emerald-100">
+            <div id="flow-cfg-msg" class="text-xs font-medium text-emerald-700"></div>
+            <div class="flex items-center space-x-2">
+                <button type="button" onclick="testFlowImageGeneration()" id="btn-test-flow-gen"
+                    class="px-4 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-xs shadow-xs transition flex items-center space-x-1.5">
+                    <span>⚡ Thử Tạo 1 Ảnh Bằng Flow</span>
+                </button>
+                <button type="button" onclick="saveFlowConfigSettings()" id="btn-save-flow-cfg"
+                    class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1.5">
+                    <span>💾 Lưu Cấu Hình Tạo Ảnh</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Khung xem trước ảnh test -->
+        <div id="flow-test-preview" class="hidden p-3 rounded-xl bg-[#F2F2F7] border border-emerald-200 space-y-2">
+            <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-emerald-800">🖼️ Kết Quả Thử Nghiệm Tạo Ảnh Flow:</span>
+                <button type="button" onclick="document.getElementById('flow-test-preview').classList.add('hidden')" class="text-[#8A8A8E] hover:text-[#1C1C1E]">✕ Đóng</button>
+            </div>
+            <div class="flex justify-center bg-black/5 rounded-lg p-2">
+                <img id="flow-test-img" src="" alt="Test Flow Image" class="max-h-72 object-contain rounded-lg shadow-sm border border-[#D9D9DE]">
+            </div>
+        </div>
+    </div>
     <div class="space-y-4">
         <div class="flex items-center justify-between">
             <h2 class="text-base font-bold text-[#1C1C1E] flex items-center space-x-2">
@@ -227,200 +573,6 @@
         {% else %}
         <p class="text-xs text-[#AEAEB2]">Thêm tài khoản AI trước, sau đó quay lại đây để phân việc.</p>
         {% endif %}
-    </div>
-
-    <!-- ============================================================
-         🔌 TÀI KHOẢN FLOW & NỀN TẢNG TẠO ẢNH (Từ D:\AI Video Studio)
-         Gom Tài khoản Google Flow (Cookie/Token), Kira AI, xKiro API
-         ============================================================ -->
-    <div id="flow-config-panel" class="glass-panel p-6 rounded-2xl border-2 border-violet-300 bg-gradient-to-b from-violet-50/50 via-white to-white space-y-5 shadow-sm">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-violet-100 pb-4">
-            <div class="flex items-center space-x-3">
-                <span class="text-3xl">🔌</span>
-                <div>
-                    <div class="flex items-center space-x-2">
-                        <h2 class="text-base font-bold text-violet-900">
-                            Tài khoản Flow & Nền Tảng Tạo Ảnh
-                        </h2>
-                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-800 border border-violet-200">
-                            Mục 42 AI Video Studio
-                        </span>
-                    </div>
-                    <p class="text-xs text-[#8A8A8E] mt-0.5">
-                        Tích hợp Google Flow (Nano Banana Pro / 2), Kira AI (kiraai.vn), xKiro API và tự động đồng bộ từ <b>D:\AI Video Studio</b>.
-                    </p>
-                </div>
-            </div>
-            <div class="flex items-center space-x-2">
-                <button type="button" onclick="syncFromAVS()" id="btn-sync-avs"
-                    class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs shadow-md shadow-violet-500/20 transition flex items-center space-x-1.5">
-                    <span>🔄 Đồng bộ từ D:\AI Video Studio</span>
-                </button>
-            </div>
-        </div>
-
-        <form action="/settings/flow-config/save" method="POST" class="space-y-5">
-            <!-- 1. Google Flow Accounts & Cookie -->
-            <div class="p-4 rounded-xl bg-violet-50/40 border border-violet-200 space-y-3">
-                <div class="flex items-center justify-between">
-                    <h3 class="text-xs font-bold text-violet-900 uppercase tracking-wider flex items-center space-x-1.5">
-                        <span>🎬 Tài Khoản Google Flow (Tạo ảnh & Video)</span>
-                    </h3>
-                    <span class="text-[11px] text-violet-700 font-medium">Model: Nano Banana Pro (GEM_PIX_2) & Nano Banana 2 (NARWHAL)</span>
-                </div>
-
-                <!-- Danh sách tài khoản Flow đã nạp -->
-                <div id="flow-accounts-list" class="space-y-2">
-                    {% if flow_config and flow_config.accounts %}
-                    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                        {% for a in flow_config.accounts %}
-                        <div class="p-3 rounded-xl bg-white border border-violet-200 shadow-xs flex items-center justify-between text-xs" id="flow-acc-card-{{ a.id }}">
-                            <div class="truncate pr-2">
-                                <div class="font-bold text-[#1C1C1E] truncate">👤 {{ a.email or 'Flow User' }}</div>
-                                <div class="text-[11px] text-[#8A8A8E] flex items-center space-x-1 mt-0.5">
-                                    <span class="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 font-semibold text-[10px]">{{ a.tier or 'PRO' }}</span>
-                                    <span>· {{ a.credits or 1000 }} credits</span>
-                                </div>
-                            </div>
-                            <button type="button" onclick="deleteFlowAccount({{ a.id }})" class="p-1 rounded text-rose-600 hover:bg-rose-50" title="Xóa tài khoản này">✕</button>
-                        </div>
-                        {% endfor %}
-                    </div>
-                    {% else %}
-                    <div class="p-3 rounded-xl bg-white/80 border border-dashed border-violet-200 text-xs text-[#8A8A8E] text-center">
-                        Chưa có tài khoản Flow nào. Bấm <b>"Đồng bộ từ D:\AI Video Studio"</b> hoặc dán Cookie bên dưới.
-                    </div>
-                    {% endif %}
-                </div>
-
-                <!-- Nhập Cookie thủ công -->
-                <div class="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2">
-                    <div class="md:col-span-8">
-                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">
-                            🍪 Dán Cookie Google Flow (labs.google/fx hoặc Session Token)
-                        </label>
-                        <div class="flex gap-2">
-                            <textarea id="manual-flow-cookie" name="flow_cookie" rows="2" placeholder="Dán chuỗi cookie xuất từ extension Cookie Exporter (labs.google/fx)..."
-                                class="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-2 focus:ring-violet-500">{{ flow_config.flow_cookie if flow_config else '' }}</textarea>
-                            <button type="button" onclick="addFlowCookieDirect()"
-                                class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-white font-bold text-xs transition whitespace-nowrap self-stretch flex items-center justify-center">
-                                ＋ Thêm Cookie
-                            </button>
-                        </div>
-                    </div>
-                    <div class="md:col-span-4">
-                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">
-                            Model Flow & Khử Watermark
-                        </label>
-                        <select name="flow_model" class="w-full px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-violet-500">
-                            <option value="GEM_PIX_2" {{ 'selected' if flow_config and flow_config.flow_model == 'GEM_PIX_2' else '' }}>Nano Banana Pro (GEM_PIX_2)</option>
-                            <option value="NARWHAL" {{ 'selected' if flow_config and flow_config.flow_model == 'NARWHAL' else '' }}>Nano Banana 2 (NARWHAL)</option>
-                        </select>
-                        <div class="mt-2">
-                            <label class="flex items-center space-x-2 text-xs text-[#3C3C43] cursor-pointer">
-                                <input type="checkbox" name="remove_watermark" {{ 'checked' if flow_config and flow_config.remove_watermark else '' }} class="rounded border-[#D9D9DE] text-violet-600 focus:ring-violet-500 h-4 w-4">
-                                <span class="font-medium">🧽 Tự xóa dấu watermark ✦ khi tạo ảnh</span>
-                            </label>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- API Key Flow dùng chung (Google AI Studio) -->
-                <div class="pt-2 border-t border-violet-200">
-                    <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">
-                        🔑 API Key Flow (Google AI Studio dùng chung)
-                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="text-violet-700 underline font-normal ml-2">Lấy Key ↗</a>
-                    </label>
-                    <div class="flex gap-2">
-                        <input type="password" id="flow-api-key" name="flow_api_key" value="{{ flow_config.flow_api_key if flow_config else '' }}" placeholder="AIzaSy... (Mỗi key một dòng hoặc key dự phòng)"
-                            class="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-2 focus:ring-violet-500">
-                        <button type="button" onclick="testKeyFlow('flow', 'flow-api-key')" class="px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] hover:bg-[#F2F2F7] text-xs font-semibold text-[#1C1C1E] transition">
-                            ⚡ Test key
-                        </button>
-                    </div>
-                    <div id="flow-test-result" class="hidden text-xs mt-1.5 p-2 rounded-lg"></div>
-                </div>
-            </div>
-
-            <!-- 2. Nền tảng Kira AI & xKiro API -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <!-- Kira AI -->
-                <div class="p-4 rounded-xl bg-amber-50/40 border border-amber-200 space-y-3">
-                    <div class="flex items-center justify-between">
-                        <h3 class="text-xs font-bold text-amber-900 uppercase tracking-wider flex items-center space-x-1.5">
-                            <span>⚡ Kira AI (kiraai.vn)</span>
-                        </h3>
-                        <a href="https://kiraai.vn/guide" target="_blank" rel="noopener" class="text-[11px] text-amber-700 underline">Hướng dẫn / Lấy Key ↗</a>
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-semibold text-[#3C3C43] mb-1">Key Kira (Kira_…)</label>
-                        <div class="flex gap-2">
-                            <input type="password" id="kira-api-key" name="kira_api_key" value="{{ flow_config.kira_api_key if flow_config else '' }}" placeholder="Kira_..."
-                                class="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-amber-500">
-                            <button type="button" onclick="testKeyFlow('kira', 'kira-api-key', 'kira-model')" class="px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] hover:bg-[#F2F2F7] text-xs font-semibold text-[#1C1C1E] transition">
-                                ⚡ Test
-                            </button>
-                        </div>
-                        <div id="kira-test-result" class="hidden text-xs mt-1.5 p-2 rounded-lg"></div>
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-semibold text-[#3C3C43] mb-1">Model Kira</label>
-                        <select id="kira-model" name="kira_model" class="w-full px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-amber-500">
-                            <option value="hy-image-v3.5-free" {{ 'selected' if flow_config and flow_config.kira_model == 'hy-image-v3.5-free' else '' }}>Hy Image 3.5 Free (MIỄN PHÍ)</option>
-                            <option value="kira-3.0-image" {{ 'selected' if flow_config and flow_config.kira_model == 'kira-3.0-image' else '' }}>Kira 3.0 Image (~2s chất lượng cao)</option>
-                            <option value="gemini-3-pro-image-preview" {{ 'selected' if flow_config and flow_config.kira_model == 'gemini-3-pro-image-preview' else '' }}>Nano Banana Pro (Kira)</option>
-                        </select>
-                    </div>
-                </div>
-
-                <!-- xKiro API -->
-                <div class="p-4 rounded-xl bg-teal-50/40 border border-teal-200 space-y-3">
-                    <div class="flex items-center justify-between">
-                        <h3 class="text-xs font-bold text-teal-900 uppercase tracking-wider flex items-center space-x-1.5">
-                            <span>🚀 xKiro API (api.xkiro.com)</span>
-                        </h3>
-                        <a href="https://docs.xkiro.com/" target="_blank" rel="noopener" class="text-[11px] text-teal-700 underline">Docs xKiro ↗</a>
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-semibold text-[#3C3C43] mb-1">Key xKiro (sk-xt-…)</label>
-                        <div class="flex gap-2">
-                            <input type="password" id="xkiro-api-key" name="xkiro_api_key" value="{{ flow_config.xkiro_api_key if flow_config else '' }}" placeholder="sk-xt-..."
-                                class="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-teal-500">
-                            <button type="button" onclick="testKeyFlow('xkiro', 'xkiro-api-key')" class="px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] hover:bg-[#F2F2F7] text-xs font-semibold text-[#1C1C1E] transition">
-                                ⚡ Test
-                            </button>
-                        </div>
-                        <div id="xkiro-test-result" class="hidden text-xs mt-1.5 p-2 rounded-lg"></div>
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-semibold text-[#3C3C43] mb-1">Model xKiro</label>
-                        <select id="xkiro-model" name="xkiro_model" class="w-full px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-teal-500">
-                            <option value="sensenova/sensenova-u1.5-lite" {{ 'selected' if flow_config and flow_config.xkiro_model == 'sensenova/sensenova-u1.5-lite' else '' }}>SenseNova U1.5 Lite (FREE · Miễn phí)</option>
-                            <option value="openai/gpt-image-2.5" {{ 'selected' if flow_config and flow_config.xkiro_model == 'openai/gpt-image-2.5' else '' }}>GPT Image 2.5 (Trả phí · Hỗ trợ ảnh nguồn)</option>
-                        </select>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Nguồn tạo ảnh mặc định & Nút Lưu -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                <div class="flex items-center space-x-2">
-                    <span class="text-xs font-bold text-[#3C3C43]">Nguồn tạo ảnh ưu tiên:</span>
-                    <select name="default_engine" class="px-3 py-1.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                        <option value="flow" {{ 'selected' if flow_config and flow_config.default_engine == 'flow' else '' }}>Google Flow (Nano Banana Pro)</option>
-                        <option value="kira" {{ 'selected' if flow_config and flow_config.default_engine == 'kira' else '' }}>Kira AI (kiraai.vn)</option>
-                        <option value="xkiro" {{ 'selected' if flow_config and flow_config.default_engine == 'xkiro' else '' }}>xKiro API (Cloud)</option>
-                        <option value="gemini" {{ 'selected' if flow_config and flow_config.default_engine == 'gemini' else '' }}>Google Gemini / Imagen 3</option>
-                        <option value="openai" {{ 'selected' if flow_config and flow_config.default_engine == 'openai' else '' }}>OpenAI (ChatGPT)</option>
-                        <option value="pollinations" {{ 'selected' if flow_config and flow_config.default_engine == 'pollinations' else '' }}>Pollinations.ai (Miễn Phí)</option>
-                    </select>
-                </div>
-
-                <button type="submit" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-violet-500/20 transition flex items-center space-x-1.5 self-end sm:self-auto">
-                    <span>💾 Lưu Cấu Hình Flow & Nền Tảng Tạo Ảnh</span>
-                </button>
-            </div>
-        </form>
     </div>
 
     <!-- Create New Gemini Account Form -->
@@ -966,105 +1118,6 @@ async function testSavedKey(keyId) {
     }
 }
 
-async function syncFromAVS() {
-    const btn = document.getElementById('btn-sync-avs');
-    btn.disabled = true;
-    btn.innerHTML = '<span>⏳ Đang đồng bộ...</span>';
-    try {
-        const res = await fetch('/settings/flow-config/sync-avs', { method: 'POST' });
-        const data = await res.json();
-        alert(data.message || 'Đồng bộ hoàn tất!');
-        window.location.reload();
-    } catch (e) {
-        alert('Lỗi đồng bộ từ D:\\AI Video Studio: ' + e);
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<span>🔄 Đồng bộ từ D:\\AI Video Studio</span>';
-    }
-}
-
-async function testKeyFlow(type, keyElementId, modelElementId = null) {
-    const keyVal = document.getElementById(keyElementId)?.value || '';
-    const modelVal = modelElementId ? document.getElementById(modelElementId)?.value : '';
-    const resBox = document.getElementById(`${type}-test-result`);
-    if (!resBox) return;
-
-    if (!keyVal.trim()) {
-        resBox.className = 'text-xs mt-1.5 p-2 rounded-lg bg-rose-50 text-rose-700 block';
-        resBox.textContent = 'Vui lòng nhập API Key trước khi test.';
-        return;
-    }
-
-    resBox.className = 'text-xs mt-1.5 p-2 rounded-lg bg-blue-50 text-blue-700 block animate-pulse';
-    resBox.textContent = '⏳ Đang kiểm tra kết nối tới server...';
-
-    try {
-        const resp = await fetch('/settings/flow-config/test-key', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ type: type, key: keyVal, model: modelVal })
-        });
-        const data = await resp.json();
-        if (data.ok) {
-            resBox.className = 'text-xs mt-1.5 p-2 rounded-lg bg-emerald-50 text-emerald-800 block';
-            resBox.textContent = '🟢 ' + (data.message || 'Kết nối thành công!');
-        } else {
-            resBox.className = 'text-xs mt-1.5 p-2 rounded-lg bg-rose-50 text-rose-800 block';
-            resBox.textContent = '🔴 ' + (data.error || 'Kiểm tra thất bại.');
-        }
-    } catch (e) {
-        resBox.className = 'text-xs mt-1.5 p-2 rounded-lg bg-rose-50 text-rose-800 block';
-        resBox.textContent = '🔴 Lỗi mạng: ' + e;
-    }
-}
-
-async function addFlowCookieDirect() {
-    const cookieVal = document.getElementById('manual-flow-cookie')?.value || '';
-    if (!cookieVal.trim()) {
-        alert('Vui lòng dán chuỗi Cookie hoặc Token trước khi bấm Thêm.');
-        return;
-    }
-    const label = prompt('Nhập tên gợi nhớ cho tài khoản Flow này (vd: Gmail 1, Pro Flow...):', 'Tài khoản Flow');
-    if (label === null) return;
-
-    try {
-        const resp = await fetch('/settings/flow-config/add-cookie', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ cookie: cookieVal, label: label })
-        });
-        const data = await resp.json();
-        if (data.ok) {
-            alert('Thành công: ' + data.message);
-            window.location.reload();
-        } else {
-            alert('Lỗi: ' + (data.error || 'Không thêm được cookie.'));
-        }
-    } catch (e) {
-        alert('Lỗi gửi cookie: ' + e);
-    }
-}
-
-async function deleteFlowAccount(accId) {
-    if (!confirm('Bạn có chắc muốn xóa tài khoản Flow này?')) return;
-    try {
-        const resp = await fetch('/settings/flow-config/delete-account', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ id: accId })
-        });
-        const data = await resp.json();
-        if (data.ok) {
-            const card = document.getElementById(`flow-acc-card-${accId}`);
-            if (card) card.remove();
-        } else {
-            alert('Lỗi: ' + (data.error || 'Không xóa được tài khoản.'));
-        }
-    } catch (e) {
-        alert('Lỗi xóa tài khoản: ' + e);
-    }
-}
-
 function updateTargetHelp() {
     const p = document.getElementById('pub-platform').value;
     const lblId = document.getElementById('lbl-target-id');
@@ -1088,6 +1141,192 @@ function updateTargetHelp() {
         lblToken.innerText = 'Page Access Token *';
         help.innerHTML = 'Với Facebook: Nhập Page ID và Page Access Token (có quyền <code>pages_manage_posts</code> và <code>pages_read_engagement</code>).';
     }
+}
+
+// --- GOOGLE FLOW JAVASCRIPT HANDLERS ---
+async function openFlowBrowserLogin() {
+    const btn = document.getElementById('btn-flow-cft-login');
+    const status = document.getElementById('flow-action-status');
+    btn.disabled = true;
+    btn.innerHTML = '⏳ Đang mở Chrome...';
+    try {
+        const res = await postJson('/api/flow/login-browser', {});
+        status.classList.remove('hidden');
+        status.innerHTML = `<span class="text-amber-700">🌐 ${escHtml(res.message || 'Đã mở Chrome. Hãy đăng nhập Google trong cửa sổ vừa mở!')}</span>`;
+    } catch (e) {
+        status.classList.remove('hidden');
+        status.innerHTML = `<span class="text-rose-600">❌ Lỗi: ${escHtml(e)}</span>`;
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<span>＋ Thêm tài khoản</span>';
+    }
+}
+
+async function addFlowAccountByCookie() {
+    const ta = document.getElementById('flow-cookie-input');
+    const cookieVal = ta?.value.trim() || '';
+    const status = document.getElementById('flow-action-status');
+    if (!cookieVal) {
+        alert('Vui lòng dán chuỗi cookie từ extension Cookie Exporter vào ô!');
+        return;
+    }
+    const btn = document.getElementById('btn-flow-add-cookie');
+    btn.disabled = true;
+    btn.innerHTML = '⏳ Đang thêm...';
+    try {
+        const res = await postJson('/api/flow/accounts/cookie', { cookies: cookieVal });
+        status.classList.remove('hidden');
+        if (res.ok) {
+            status.innerHTML = `<span class="text-emerald-700">✅ Đã thêm/cập nhật tài khoản ${escHtml(res.email || '')} thành công!</span>`;
+            if (ta) ta.value = '';
+            setTimeout(() => location.reload(), 1200);
+        } else {
+            status.innerHTML = `<span class="text-rose-600">❌ ${escHtml(res.error || 'Thêm cookie thất bại')}</span>`;
+        }
+    } catch (e) {
+        status.classList.remove('hidden');
+        status.innerHTML = `<span class="text-rose-600">❌ Lỗi: ${escHtml(e)}</span>`;
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<span>＋ Thêm bằng Cookie</span>';
+    }
+}
+
+async function toggleFlowField(accId, field, val) {
+    try {
+        await postJson('/api/flow/accounts/toggle', { id: accId, field: field, value: val });
+        refreshFlowAccountsBadge();
+    } catch (e) {
+        console.error('toggle error:', e);
+    }
+}
+
+async function toggleAllFlow(enabled) {
+    try {
+        await postJson('/api/flow/accounts/toggle-all', { enabled: enabled });
+        location.reload();
+    } catch (e) {
+        console.error('toggle all error:', e);
+    }
+}
+
+async function setFlowProxy(accId, proxy) {
+    try {
+        await postJson('/api/flow/accounts/proxy', { id: accId, proxy: proxy });
+    } catch (e) {
+        console.error('set proxy error:', e);
+    }
+}
+
+async function deleteFlowAccount(accId) {
+    if (!confirm(`Bạn có chắc muốn xoá tài khoản Flow #${accId}?`)) return;
+    try {
+        await postJson('/api/flow/accounts/delete', { id: accId });
+        const row = document.getElementById(`flow-row-${accId}`);
+        if (row) row.remove();
+        refreshFlowAccountsBadge();
+    } catch (e) {
+        alert('Lỗi xoá tài khoản: ' + e);
+    }
+}
+
+async function refreshFlowAccounts() {
+    const btn = document.getElementById('btn-refresh-all-flow');
+    if (btn) btn.innerHTML = '⏳ Đang làm mới...';
+    try {
+        await postJson('/api/flow/accounts/refresh', {});
+        location.reload();
+    } catch (e) {
+        alert('Lỗi làm mới: ' + e);
+    }
+}
+
+async function toggleFlowWatermark(checked) {
+    try {
+        await postJson('/api/flow/config', { wmRemove: checked });
+    } catch (e) {
+        console.error(e);
+    }
+}
+
+async function setFlowCaptchaMode(mode) {
+    try {
+        await postJson('/api/flow/config', { captchaMode: mode });
+    } catch (e) {
+        console.error(e);
+    }
+}
+
+async function saveFlowConfigSettings() {
+    const btn = document.getElementById('btn-save-flow-cfg');
+    const msg = document.getElementById('flow-cfg-msg');
+    btn.disabled = true;
+    btn.innerHTML = '⏳ Đang lưu...';
+    const payload = {
+        engine: document.getElementById('cfg-image-engine')?.value || 'flow',
+        refMode: document.getElementById('cfg-ref-mode')?.value || 'all',
+        model: document.getElementById('cfg-flow-model')?.value || 'GEM_PIX_2',
+        aspect: document.getElementById('cfg-aspect-ratio')?.value || '16:9',
+        quality: document.getElementById('cfg-quality')?.value || 'orig',
+        concurrency: parseInt(document.getElementById('cfg-concurrency')?.value || '2', 10),
+        delay: document.getElementById('cfg-delay')?.value || 'rand510'
+    };
+    try {
+        const res = await postJson('/api/flow/config', payload);
+        if (res.ok) {
+            msg.textContent = '✅ Đã lưu cấu hình tạo ảnh thành công!';
+            setTimeout(() => { msg.textContent = ''; }, 3000);
+        }
+    } catch (e) {
+        alert('Lỗi lưu cấu hình: ' + e);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<span>💾 Lưu Cấu Hình Tạo Ảnh</span>';
+    }
+}
+
+async function testFlowImageGeneration() {
+    const btn = document.getElementById('btn-test-flow-gen');
+    const preview = document.getElementById('flow-test-preview');
+    const img = document.getElementById('flow-test-img');
+    btn.disabled = true;
+    btn.innerHTML = '⏳ Đang vẽ ảnh bằng Flow...';
+    try {
+        const aspect = document.getElementById('cfg-aspect-ratio')?.value || '16:9';
+        const res = await postJson('/api/flow/test-image', {
+            prompt: 'A majestic cinematic television news broadcast studio, 8k resolution, photorealistic, professional lighting',
+            aspect: aspect
+        });
+        if (res.ok && res.dataUrl) {
+            img.src = res.dataUrl;
+            preview.classList.remove('hidden');
+        } else {
+            alert('Không thể tạo ảnh Flow: ' + (res.error || 'Vui lòng kiểm tra tài khoản Flow.'));
+        }
+    } catch (e) {
+        alert('Lỗi kết nối Flow: ' + e);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<span>⚡ Thử Tạo 1 Ảnh Bằng Flow</span>';
+    }
+}
+
+function testDrawWithFlow(accId) {
+    testFlowImageGeneration();
+}
+
+function refreshFlowAccountsBadge() {
+    const rows = document.querySelectorAll('#flow-accounts-table-body tr');
+    let total = 0, active = 0;
+    rows.forEach(r => {
+        const cb = r.querySelector('input[type="checkbox"]');
+        if (cb) {
+            total++;
+            if (cb.checked) active++;
+        }
+    });
+    const badge = document.getElementById('flow-active-badge');
+    if (badge) badge.textContent = `${active}/${total}`;
 }
 
 // Initial setup

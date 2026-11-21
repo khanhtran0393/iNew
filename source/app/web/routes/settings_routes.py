@@ -14,10 +14,6 @@ from app.services.auto_video_service import get_auto_video_config, set_auto_vide
 from app.services.desktop import currently_lan, set_allow_lan, lan_addresses, request_restart
 from app.services.updates import check_for_updates, get_cached_update_info
 from app.telegram_login import send_code_request, verify_login_code
-from app.services.flow_service import (
-    get_flow_config, save_flow_config, sync_from_ai_video_studio,
-    test_kira_key, test_xkiro_key, test_flow_key
-)
 
 router = APIRouter(prefix="", tags=["settings"])
 
@@ -38,131 +34,154 @@ def ai_config_page(
             "name": "Google Gemini",
             "models": ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp"],
             "url": "https://aistudio.google.com/",
-            "vision": True,
-            "video": True,
-            "icon": "✨"
         },
         "openai": {
             "name": "OpenAI (ChatGPT)",
-            "models": ["gpt-4o-mini", "gpt-4o", "dall-e-3"],
+            "models": ["gpt-4o-mini", "gpt-4o"],
             "url": "https://platform.openai.com/api-keys",
-            "vision": True,
-            "video": False,
-            "icon": "🧠"
         },
         "anthropic": {
             "name": "Anthropic Claude",
             "models": ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"],
             "url": "https://console.anthropic.com/",
-            "vision": True,
-            "video": False,
-            "icon": "🎭"
         },
         "deepseek": {
             "name": "DeepSeek",
             "models": ["deepseek-chat", "deepseek-reasoner"],
             "url": "https://platform.deepseek.com/",
-            "vision": False,
-            "video": False,
-            "icon": "🐳"
         },
-        "flow": {
-            "name": "Google Flow (Nano Banana Pro / 2)",
-            "models": ["GEM_PIX_2", "NARWHAL"],
-            "url": "https://labs.google/fx",
-            "vision": False,
-            "video": False,
-            "image": True,
-            "icon": "🎬"
-        },
-        "kira": {
-            "name": "Kira AI (kiraai.vn)",
-            "models": ["hy-image-v3.5-free", "kira-3.0-image", "gemini-3-pro-image-preview"],
-            "url": "https://kiraai.vn/guide",
-            "vision": False,
-            "video": False,
-            "image": True,
-            "icon": "⚡"
-        },
-        "xkiro": {
-            "name": "xKiro API (api.xkiro.com)",
-            "models": ["sensenova/sensenova-u1.5-lite", "openai/gpt-image-2.5"],
-            "url": "https://docs.xkiro.com/",
-            "vision": False,
-            "video": False,
-            "image": True,
-            "icon": "🚀"
-        },
-        "pollinations": {
-            "name": "Pollinations.ai (FLUX Miễn Phí)",
-            "models": ["black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"],
-            "url": "https://pollinations.ai/",
-            "vision": False,
-            "video": False,
-            "image": True,
-            "icon": "🌸"
-        },
-        "custom": {
-            "name": "Khác (chuẩn OpenAI)",
-            "models": ["gpt-4o-mini", "custom-model"],
-            "url": "",
-            "vision": False,
-            "video": False,
-            "icon": "⚙️"
-        }
     }
 
     purposes = [
-        {"code": "rewrite", "label": "Biên tập lại tin tức", "desc": "Viết lại tiêu đề và nội dung ngắn gọn", "icon": "✍️", "name": "Biên tập lại tin tức"},
-        {"code": "verify", "label": "Kiểm chứng & đối chiếu", "desc": "Đối chiếu sự thật và cảnh báo tin giả", "icon": "🔍", "name": "Kiểm chứng & đối chiếu"},
-        {"code": "auto_video", "label": "Dựng kịch bản video ngắn", "desc": "Tạo kịch bản TikTok/Reels/Shorts 9:16", "icon": "🎬", "name": "Dựng kịch bản video ngắn"},
-        {"code": "smart_crop", "label": "Phân tích ảnh / Smart Crop", "desc": "Xác định trọng tâm ảnh và tiêu điểm", "icon": "🖼️", "name": "Phân tích ảnh / Smart Crop"},
-        {"code": "image_gen", "label": "Tạo ảnh minh họa (Scene / Thumbnail)", "desc": "Tạo ảnh phân cảnh kịch bản và ảnh bìa", "icon": "🎨", "name": "Tạo ảnh minh họa"},
+        {"code": "rewrite", "label": "Biên tập lại tin tức", "desc": "Viết lại tiêu đề và nội dung ngắn gọn"},
+        {"code": "verify", "label": "Kiểm chứng & đối chiếu", "desc": "Đối chiếu sự thật và cảnh báo tin giả"},
+        {"code": "auto_video", "label": "Dựng kịch bản video ngắn", "desc": "Tạo kịch bản TikTok/Reels/Shorts 9:16"},
+        {"code": "smart_crop", "label": "Phân tích ảnh / Smart Crop", "desc": "Xác định trọng tâm ảnh và tiêu điểm"},
     ]
-
-    tasks = [
-        {"code": "rewrite", "name": "1. Biên tập & tóm tắt tin tức"},
-        {"code": "verify", "name": "2. Kiểm chứng & đối chiếu sự thật"},
-        {"code": "auto_video", "name": "3. Dựng kịch bản video (5W1H + Tháp ngược)"},
-        {"code": "smart_crop", "name": "4. Phân tích ảnh / Smart Crop"},
-        {"code": "image_gen", "name": "5. Tạo ảnh minh họa (Google Flow / Kira / xKiro / Gemini)"},
-    ]
-
-    keys_data = []
-    for k in keys:
-        p_info = providers.get(k.provider, providers["custom"])
-        keys_data.append({
-            "obj": k,
-            "meta": {"name": p_info.get("name", k.provider), "icon": p_info.get("icon", "🤖")},
-            "masked_key": f"{k.label} (••••{k.api_key_encrypted[-4:] if len(k.api_key_encrypted) > 4 else ''})"
-        })
 
     routes_rows = db.query(AiTaskRoute).all()
-    routes = {}
-    for r in routes_rows:
-        routes.setdefault(r.task_code, []).append({"ai_key_id": r.provider, "model": r.model})
+    routes = {r.purpose: {"provider": r.provider, "model": r.model} for r in routes_rows}
+    if not routes:
+        routes = {
+            "rewrite": {"provider": "gemini", "model": "gemini-1.5-flash"},
+            "verify": {"provider": "gemini", "model": "gemini-1.5-pro"},
+            "auto_video": {"provider": "gemini", "model": "gemini-1.5-flash"},
+            "smart_crop": {"provider": "gemini", "model": "gemini-1.5-flash"},
+        }
 
-    flow_cfg = get_flow_config(db)
+    from app.services.flow_service import get_flow_accounts, get_flow_config
+
     auto_video_cfg = get_auto_video_config(db)
     publish_targets = db.query(PublishTarget).all()
+    flow_accs = get_flow_accounts()
+    flow_cfg = get_flow_config()
 
     return templates.TemplateResponse("settings_ai.html", {
         "request": request,
         "current_user": user,
         "ai_keys": keys,
-        "keys_data": keys_data,
         "total_keys": len(keys),
         "active_keys": len(active_keys),
         "total_calls": 0,
         "providers": providers,
         "routes": routes,
         "purposes": purposes,
-        "tasks": tasks,
-        "flow_config": flow_cfg,
         "ai_usage": [],
         "auto_video_config": auto_video_cfg,
         "publish_targets": publish_targets,
+        "flow_accounts": flow_accs,
+        "flow_config": flow_cfg,
     })
+
+
+# --- FLOW & IMAGE CONFIG ENDPOINTS ---
+@router.get("/api/flow/accounts")
+def api_flow_accounts():
+    from app.services.flow_service import get_flow_accounts, get_flow_config
+    return {"ok": True, "accounts": get_flow_accounts(), "config": get_flow_config()}
+
+
+@router.post("/api/flow/accounts/cookie")
+async def api_flow_add_cookie(req: Request):
+    from app.services.flow_service import add_account_by_cookie
+    body = await req.json()
+    cookie_str = body.get("cookies") or body.get("cookie") or ""
+    res = add_account_by_cookie(cookie_str)
+    return res
+
+
+@router.post("/api/flow/accounts/toggle")
+async def api_flow_toggle(req: Request):
+    from app.services.flow_service import toggle_account_setting
+    body = await req.json()
+    acc_id = int(body.get("id", 0))
+    field = body.get("field", "enabled")
+    val = bool(body.get("value", True))
+    ok = toggle_account_setting(acc_id, field, val)
+    return {"ok": ok}
+
+
+@router.post("/api/flow/accounts/toggle-all")
+async def api_flow_toggle_all(req: Request):
+    from app.services.flow_service import set_all_enabled
+    body = await req.json()
+    enabled = bool(body.get("enabled", True))
+    set_all_enabled(enabled)
+    return {"ok": True}
+
+
+@router.post("/api/flow/accounts/proxy")
+async def api_flow_proxy(req: Request):
+    from app.services.flow_service import set_account_proxy
+    body = await req.json()
+    acc_id = int(body.get("id", 0))
+    proxy_str = str(body.get("proxy", ""))
+    ok = set_account_proxy(acc_id, proxy_str)
+    return {"ok": ok}
+
+
+@router.post("/api/flow/accounts/delete")
+async def api_flow_delete(req: Request):
+    from app.services.flow_service import delete_account
+    body = await req.json()
+    acc_id = int(body.get("id", 0))
+    ok = delete_account(acc_id)
+    return {"ok": ok}
+
+
+@router.post("/api/flow/accounts/refresh")
+async def api_flow_refresh():
+    from app.services.flow_service import get_flow_accounts
+    return {"ok": True, "accounts": get_flow_accounts(), "message": "Đã làm mới thông tin tài khoản."}
+
+
+@router.post("/api/flow/login-browser")
+def api_flow_login_browser():
+    from app.services.flow_service import open_browser_login
+    return open_browser_login()
+
+
+@router.post("/api/flow/config")
+async def api_flow_save_config(req: Request):
+    from app.services.flow_service import save_flow_config
+    body = await req.json()
+    cfg = save_flow_config(body)
+    return {"ok": True, "config": cfg}
+
+
+@router.post("/api/flow/test-image")
+async def api_flow_test_image(req: Request):
+    from app.services.flow_service import generate_flow_image
+    body = await req.json()
+    prompt = body.get("prompt") or "A majestic cinematic news broadcast studio, 8k resolution, professional lighting"
+    aspect = body.get("aspect") or "16:9"
+    try:
+        img_bytes = await generate_flow_image(prompt, aspect=aspect)
+        import base64
+        b64 = base64.b64encode(img_bytes).decode("ascii")
+        return {"ok": True, "dataUrl": f"data:image/png;base64,{b64}", "message": "Tạo ảnh Flow thành công!"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 @router.post("/settings/ai-config/create")
@@ -208,123 +227,9 @@ def ai_key_toggle(key_id: int, user: User = Depends(require_admin), db: Session 
 
 
 @router.post("/settings/ai-routes/save")
-async def ai_routes_save(request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    form = await request.form()
-    # Xoá route cũ và cập nhật route mới
-    db.query(AiTaskRoute).delete()
-    for key, val in form.items():
-        if "__key" in key and val:
-            parts = key.split("__key")
-            task_code = parts[0]
-            slot = parts[1]
-            model_val = form.get(f"{task_code}__model{slot}", "")
-            tr = AiTaskRoute(
-                task_code=task_code,
-                provider=str(val).strip(),
-                model=str(model_val).strip()
-            )
-            db.add(tr)
-    db.commit()
-    return RedirectResponse(url="/settings/ai#task-routes", status_code=303)
-
-
-# ── Flow & Image Platforms Settings Endpoints ─────────────────────────────────
-@router.post("/settings/flow-config/save")
-async def flow_config_save(
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db)
-):
-    form = await request.form()
-    cur = get_flow_config(db)
-    cur["flow_cookie"] = (form.get("flow_cookie") or "").strip()
-    cur["flow_api_key"] = (form.get("flow_api_key") or "").strip()
-    cur["kira_api_key"] = (form.get("kira_api_key") or "").strip()
-    cur["kira_model"] = (form.get("kira_model") or "hy-image-v3.5-free").strip()
-    cur["xkiro_api_key"] = (form.get("xkiro_api_key") or "").strip()
-    cur["xkiro_model"] = (form.get("xkiro_model") or "sensenova/sensenova-u1.5-lite").strip()
-    cur["default_engine"] = (form.get("default_engine") or "flow").strip()
-    cur["flow_model"] = (form.get("flow_model") or "GEM_PIX_2").strip()
-    cur["remove_watermark"] = (form.get("remove_watermark") == "on" or form.get("remove_watermark") == "true")
-    save_flow_config(db, cur)
-    return RedirectResponse(url="/settings/ai#flow-config-panel", status_code=303)
-
-
-@router.post("/settings/flow-config/test-key")
-async def flow_config_test_key(
-    req: Dict[str, Any] = Body(...),
-    user: User = Depends(require_admin)
-):
-    ktype = req.get("type", "flow")
-    key = req.get("key", "").strip()
-    model = req.get("model", "")
-    if ktype == "kira":
-        res = await test_kira_key(key, model=model)
-    elif ktype == "xkiro":
-        res = await test_xkiro_key(key)
-    else:
-        res = await test_flow_key(key)
-    return JSONResponse(res)
-
-
-@router.post("/settings/flow-config/sync-avs")
-async def flow_config_sync_avs(
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db)
-):
-    res = sync_from_ai_video_studio(save_to_db=True, db=db)
-    acc_count = len(res.get("accounts", []))
-    keys_found = []
-    if res.get("kira_api_key"): keys_found.append("Kira AI")
-    if res.get("xkiro_api_key"): keys_found.append("xKiro")
-    if res.get("flow_api_key"): keys_found.append("Flow API")
-    if res.get("flow_cookie"): keys_found.append("Flow Cookie")
-    msg = f"Đã đồng bộ {acc_count} tài khoản Flow và các key: {', '.join(keys_found) if keys_found else 'Không có key mới'} từ D:\\AI Video Studio."
-    return JSONResponse({"ok": True, "message": msg, "data": res})
-
-
-@router.post("/settings/flow-config/add-cookie")
-async def flow_config_add_cookie(
-    req: Dict[str, Any] = Body(...),
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db)
-):
-    cookie_str = req.get("cookie", "").strip()
-    label = req.get("label", "").strip() or f"Tài khoản Flow ({datetime.now().strftime('%d/%m %H:%M')})"
-    if not cookie_str:
-        return JSONResponse({"ok": False, "error": "Cookie không được để trống."})
-    
-    cur = get_flow_config(db)
-    accounts = cur.get("accounts", [])
-    new_id = (max([a.get("id", 0) for a in accounts], default=0)) + 1
-    accounts.append({
-        "id": new_id,
-        "email": label,
-        "tier": "PAYGATE_TIER_PRO",
-        "credits": 1000,
-        "cookie": cookie_str,
-        "token": cookie_str if " " not in cookie_str and len(cookie_str) > 30 else "",
-        "is_active": True
-    })
-    cur["accounts"] = accounts
-    if not cur.get("flow_cookie"):
-        cur["flow_cookie"] = cookie_str
-    save_flow_config(db, cur)
-    return JSONResponse({"ok": True, "message": f"Đã thêm tài khoản: {label}", "accounts": accounts})
-
-
-@router.post("/settings/flow-config/delete-account")
-async def flow_config_delete_account(
-    req: Dict[str, Any] = Body(...),
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db)
-):
-    acc_id = req.get("id")
-    cur = get_flow_config(db)
-    accounts = [a for a in cur.get("accounts", []) if a.get("id") != acc_id]
-    cur["accounts"] = accounts
-    save_flow_config(db, cur)
-    return JSONResponse({"ok": True, "message": "Đã xóa tài khoản Flow.", "accounts": accounts})
+def ai_routes_save(request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    # Simple redirect back
+    return RedirectResponse(url="/settings/ai", status_code=303)
 
 
 @router.post("/settings/auto-video/save")
