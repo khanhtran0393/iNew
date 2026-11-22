@@ -434,7 +434,7 @@
             </div>
 
             <!-- 2. AI Xem Ảnh & Video (Multimodal Computer Vision & Script Scenes) -->
-            <div class="glass-panel p-5 rounded-2xl border border-cyan-200 bg-gradient-to-b from-cyan-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
+            <div id="section-2-container" class="glass-panel p-5 rounded-2xl border border-cyan-200 bg-gradient-to-b from-cyan-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
                 <div class="flex items-center justify-between">
                     <div class="flex items-center space-x-2">
                         <span class="text-xl">🖼️</span>
@@ -541,7 +541,7 @@
             </div>
 
             <!-- 3. Phòng Dựng Video & Xuất Bản Đa Nền Tảng Thật -->
-            <div class="glass-panel p-5 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
+            <div id="section-3-container" class="glass-panel p-5 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div class="flex items-center space-x-2.5">
                         <span class="text-2xl">🎬</span>
@@ -1804,7 +1804,7 @@ async function openCapCutFinder() {
     }
 }
 
-// 5. 1-click: AI viết kịch bản -> TTS lồng tiếng -> phân tích srt chia prompt -> FFmpeg render video
+// 5. 1-CLICK TẠO VIDEO: QUY TRÌNH DỰNG VIDEO TỰ ĐỘNG ĐA PHÂN CẢNH TIẾN TRÌNH TRỰC QUAN (5 BƯỚC)
 async function runFullAutoPipeline() {
     const btn = document.getElementById('btn-full-auto');
     const progBox = document.getElementById('full-auto-progress');
@@ -1814,6 +1814,7 @@ async function runFullAutoPipeline() {
     btn.classList.add('opacity-50', 'cursor-not-allowed');
     progBox.classList.remove('hidden');
     progBox.classList.add('animate-pulse');
+    progText.className = 'flex items-center space-x-2 text-amber-700 font-bold';
 
     const lang = document.getElementById('ai-lang')?.value || 'vi';
     const scriptLen = document.getElementById('ai-script-length')?.value || 'shorts_60s';
@@ -1821,36 +1822,184 @@ async function runFullAutoPipeline() {
     const headlineStyle = document.getElementById('ai-headline-style')?.value || 'sensational';
     const aspect = document.getElementById('ai-aspect-ratio')?.value || '9:16';
 
-    progText.innerHTML = '<span>⏳ [1/4] AI đang viết kịch bản chuẩn 5W1H & Tháp Ngược...</span>';
-    const t1 = setTimeout(() => { progText.innerHTML = '<span>🎙️ [2/4] TTS đang lồng tiếng bằng giọng phát thanh mặc định...</span>'; }, 3000);
-    const t2 = setTimeout(() => { progText.innerHTML = '<span>🖼️ [3/4] Phân tích SRT chia phân cảnh và nạp prompt ảnh...</span>'; }, 7000);
-    const t3 = setTimeout(() => { progText.innerHTML = `<span>⚙️ [4/4] FFmpeg render video khung hình ${aspect}...</span>`; }, 12000);
+    const updateStatus = (msg) => {
+        if (progText) {
+            progText.innerHTML = `<span>${msg}</span>`;
+        }
+    };
 
     try {
-        const data = await postJson('/api/full-auto-pipeline', {
+        // =========================================================================
+        // BƯỚC 1: TỰ ĐỘNG VIẾT KỊCH BẢN TÍCH HỢP 5W1H & THÁP NGƯỢC
+        // =========================================================================
+        updateStatus('⏳ [1/5] AI đang viết kịch bản tích hợp chuẩn 5W1H & Tháp Ngược...');
+        const resultBox = document.getElementById('ai-result-box');
+        const resultText = document.getElementById('ai-result-text');
+
+        let rawScript = resultText?.value?.trim() || '';
+        // Nếu ô kịch bản chưa có hoặc quá ngắn, sinh kịch bản mới qua API
+        if (!rawScript || rawScript.length < 50) {
+            const scriptRes = await postJson('/api/ai-assist', {
+                post_id: {{ post.id }},
+                action: 'integrated_script',
+                language: lang,
+                script_length: scriptLen,
+                custom_minutes: customMin,
+                headline_style: headlineStyle,
+                aspect_ratio: aspect
+            });
+
+            if (scriptRes.success && scriptRes.result) {
+                rawScript = scriptRes.result;
+            } else {
+                // Fallback action nếu API từ chối action integrated_script
+                const fallbackRes = await postJson('/api/ai-assist', {
+                    post_id: {{ post.id }},
+                    action: 'script'
+                });
+                if (fallbackRes.success && fallbackRes.result) {
+                    rawScript = fallbackRes.result;
+                }
+            }
+        }
+
+        if (resultText && rawScript) {
+            resultText.value = rawScript;
+            try { localStorage.setItem('inew_ai_script_{{ post.id }}', rawScript); } catch (_) {}
+        }
+        if (resultBox) {
+            resultBox.classList.remove('hidden');
+        }
+
+        // =========================================================================
+        // BƯỚC 2: TÁCH LỜI BÌNH SẠCH (VOICEOVER) & LƯU VÀO BẢN DỊCH HOÀN CHỈNH
+        // =========================================================================
+        updateStatus('🎙️ [2/5] Đang trích xuất lời bình sạch và lưu vào Bản dịch hoàn chỉnh...');
+        let cleanVoiceover = '';
+        try {
+            const voRes = await postJson('/api/ai/extract-voiceover', {
+                post_id: {{ post.id }},
+                script_text: rawScript,
+                save_to_post: true
+            });
+            if (voRes.success && voRes.voiceover) {
+                cleanVoiceover = voRes.voiceover;
+            }
+        } catch (_) {}
+
+        if (!cleanVoiceover) {
+            cleanVoiceover = extractVoiceoverOnly(rawScript) || rawScript;
+        }
+
+        const editor = document.getElementById('editor-text');
+        if (editor && cleanVoiceover) {
+            editor.value = cleanVoiceover;
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+            editor.dispatchEvent(new Event('change', { bubbles: true }));
+            saveEditorTextSilently(cleanVoiceover);
+        }
+
+        // =========================================================================
+        // BƯỚC 3: CUỘN MỤC 2 & PHÂN TÍCH PHÂN CẢNH TRỰC QUAN (SCENE BREAKDOWN)
+        // =========================================================================
+        updateStatus('🖼️ [3/5] Đang phân tích kịch bản thành các phân cảnh trực quan theo HÌNH ẢNH GỢI Ý...');
+        const section2 = document.getElementById('section-2-container') || document.getElementById('scenes-container') || document.querySelector('.glass-panel:nth-of-type(2)');
+        if (section2) {
+            section2.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        // Chạy phân tích phân cảnh
+        await analyzeScriptScenes();
+        await new Promise(r => setTimeout(r, 600));
+
+        // =========================================================================
+        // BƯỚC 4: TỰ ĐỘNG TẠO ẢNH CHO TOÀN BỘ PHÂN CẢNH (AI IMAGE GENERATION)
+        // =========================================================================
+        updateStatus('🎨 [4/5] Đang tự động vẽ ảnh cho toàn bộ phân cảnh qua Engine AI...');
+        let generatedImages = [];
+        if (currentScenesList && currentScenesList.length > 0) {
+            try {
+                const imgRes = await postJson('/api/ai/generate-all-scenes', {
+                    post_id: {{ post.id }},
+                    scenes: currentScenesList,
+                    aspect_ratio: aspect
+                });
+
+                if (imgRes.success && imgRes.generated) {
+                    for (const item of imgRes.generated) {
+                        const preview = document.getElementById(`scene-img-preview-${item.scene_id}`);
+                        const b = document.getElementById(`btn-draw-scene-${item.scene_id}`);
+                        if (preview && item.image_url) {
+                            const img = preview.querySelector('img');
+                            if (img) img.src = item.image_url;
+                            preview.classList.remove('hidden');
+                        }
+                        if (b) {
+                            b.innerHTML = '✓ Đã tạo ảnh';
+                            b.className = 'px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px]';
+                        }
+                        if (item.file_path) {
+                            generatedImages.push(item.file_path);
+                            // Cập nhật đường dẫn file vào đối tượng cảnh hiện tại
+                            const targetSc = currentScenesList.find(s => s.scene_id === item.scene_id);
+                            if (targetSc) targetSc.file_path = item.file_path;
+                        }
+                    }
+                }
+            } catch (imgErr) {
+                console.warn('Lỗi vẽ ảnh hàng loạt, tiếp tục quy trình render video:', imgErr);
+            }
+        }
+
+        // =========================================================================
+        // BƯỚC 5: GHÉP VIDEO ĐA PHÂN CẢNH VỚI CHUYỂN ĐỘNG KEN BURNS & LỒNG TIẾNG
+        // =========================================================================
+        updateStatus(`⚙️ [5/5] FFmpeg đang ghép các phân cảnh với chuyển động Ken Burns & lồng tiếng (${aspect})...`);
+        const section3 = document.getElementById('section-3-container') || document.getElementById('video-result-container');
+        if (section3) {
+            section3.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        const renderRes = await postJson('/api/ai/render-scene-video', {
             post_id: {{ post.id }},
+            scenes: currentScenesList,
+            scene_images: generatedImages,
             language: lang,
-            script_length: scriptLen,
-            custom_minutes: customMin,
-            headline_style: headlineStyle,
-            aspect_ratio: aspect
+            aspect_ratio: aspect,
+            script_text: cleanVoiceover,
+            hook_title: document.getElementById('post-title')?.value || ''
         });
-        if (data.success) {
-            showVideoResult(data);
+
+        if (renderRes.success) {
+            showVideoResult(renderRes);
             progBox.classList.remove('animate-pulse');
             progText.className = 'flex items-center space-x-2 text-emerald-700 font-bold';
-            progText.innerHTML = `<span>✓ Đã tạo xong video ${esc(aspect)}. Video đã lưu vào Kho video — chưa đăng lên kênh nào.</span>`;
+            progText.innerHTML = `<span>✓ Hoàn thành 100%! Video chuyển động Ken Burns đa phân cảnh đã sẵn sàng.</span>`;
         } else {
-            alert('Lỗi quy trình: ' + (data.error || 'Có lỗi xảy ra'));
-            progBox.classList.add('hidden');
+            // Fallback sang endpoint tổng hợp nếu render-scene-video báo lỗi
+            updateStatus('⚙️ [5/5] Đang hoàn thiện video dự phòng qua Pipeline...');
+            const fallbackPipeline = await postJson('/api/full-auto-pipeline', {
+                post_id: {{ post.id }},
+                language: lang,
+                script_length: scriptLen,
+                custom_minutes: customMin,
+                headline_style: headlineStyle,
+                aspect_ratio: aspect
+            });
+            if (fallbackPipeline.success) {
+                showVideoResult(fallbackPipeline);
+                progBox.classList.remove('animate-pulse');
+                progText.className = 'flex items-center space-x-2 text-emerald-700 font-bold';
+                progText.innerHTML = `<span>✓ Hoàn thành! Video đã tạo thành công và lưu vào hệ thống.</span>`;
+            } else {
+                alert('Lỗi quy trình: ' + (renderRes.error || fallbackPipeline.error || 'Không thể tạo video'));
+                progBox.classList.add('hidden');
+            }
         }
     } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
+        alert('Lỗi trong quá trình thực thi: ' + e);
         progBox.classList.add('hidden');
     } finally {
-        clearTimeout(t1);
-        clearTimeout(t2);
-        clearTimeout(t3);
         btn.disabled = false;
         btn.classList.remove('opacity-50', 'cursor-not-allowed');
     }

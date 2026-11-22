@@ -129,6 +129,25 @@ class PublishVideoRequest(BaseModel):
     script_data: Optional[Dict[str, Any]] = None
 
 
+class ExtractVoiceoverRequest(BaseModel):
+    post_id: Optional[int] = None
+    script_text: Optional[str] = None
+    save_to_post: Optional[bool] = True
+
+
+class RenderSceneVideoRequest(BaseModel):
+    post_id: int
+    scenes: Optional[List[Dict[str, Any]]] = None
+    scene_images: Optional[List[str]] = None
+    theme: Optional[str] = "red"
+    voice: Optional[str] = None
+    speed: Optional[float] = 1.0
+    language: Optional[str] = "vi"
+    aspect_ratio: Optional[str] = "9:16"
+    script_text: Optional[str] = None
+    hook_title: Optional[str] = ""
+
+
 class AiActionRequest(BaseModel):
     action: Optional[str] = "summarize"
     text: Optional[str] = ""
@@ -219,7 +238,7 @@ async def generate_scene_image_endpoint(req: GenerateSceneImageRequest, user: Us
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     from app.services.ai_image import generate_image
-    out_dir = Path("data/outputs")
+    out_dir = Path("data/outputs") / f"post_{req.post_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / f"scene_{req.post_id}_{req.scene_id}_{int(datetime.now().timestamp())}.png"
     ok = await generate_image(req.prompt, out_file, aspect=req.aspect_ratio or "9:16")
@@ -250,7 +269,7 @@ async def generate_all_scenes_endpoint(req: GenerateAllScenesRequest, user: User
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     from app.services.ai_image import generate_image
-    out_dir = Path("data/outputs")
+    out_dir = Path("data/outputs") / f"post_{req.post_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
     
     generated = []
@@ -275,9 +294,104 @@ async def generate_all_scenes_endpoint(req: GenerateAllScenesRequest, user: User
             generated.append({
                 "scene_id": sid,
                 "media_id": media.id,
-                "image_url": f"/media/download?path={quote(str(out_file))}"
+                "image_url": f"/media/download?path={quote(str(out_file))}",
+                "file_path": str(out_file)
             })
     return {"ok": True, "success": True, "generated": generated, "count": len(generated)}
+
+
+@router.post("/api/ai/extract-voiceover")
+async def extract_voiceover_endpoint(
+    req: ExtractVoiceoverRequest,
+    user: User = Depends(require_editor),
+    db: Session = Depends(get_db)
+):
+    from app.services.voice_studio import clean_voiceover_script
+
+    raw_text = req.script_text or ""
+    post = None
+    if req.post_id:
+        post = db.query(RawPost).filter_by(id=req.post_id).first()
+        if not raw_text and post:
+            raw_text = post.edited_text or post.resolved_text or post.title or ""
+
+    if not raw_text.strip():
+        raise HTTPException(status_code=400, detail="Không có nội dung kịch bản để trích xuất lời bình")
+
+    clean_text = clean_voiceover_script(raw_text)
+
+    # Persist clean text to post if requested
+    if post and req.save_to_post and clean_text.strip():
+        post.edited_text = clean_text.strip()
+        db.commit()
+
+    return {
+        "ok": True,
+        "success": True,
+        "voiceover": clean_text,
+        "post_id": req.post_id,
+        "character_count": len(clean_text),
+        "word_count": len(clean_text.split())
+    }
+
+
+@router.post("/api/ai/render-scene-video")
+async def render_scene_video_endpoint(
+    req: RenderSceneVideoRequest,
+    user: User = Depends(require_editor),
+    db: Session = Depends(get_db)
+):
+    post = db.query(RawPost).filter_by(id=req.post_id).first()
+    if not post:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+
+    from app.services.voice_studio import clean_voiceover_script
+    raw_script = req.script_text or post.edited_text or post.resolved_text or post.title or ""
+    clean_voiceover = clean_voiceover_script(raw_script)
+
+    lang = req.language or "vi"
+    ratio = req.aspect_ratio or "9:16"
+    theme = req.theme or "red"
+    voice = req.voice or default_voice_for(lang)
+    hook_title = req.hook_title or post.title or ""
+
+    # Resolve scene images from client payload or DB
+    resolved_images: List[str] = []
+    if req.scene_images and len(req.scene_images) > 0:
+        resolved_images = [str(p) for p in req.scene_images if p and os.path.exists(str(p))]
+    elif req.scenes and len(req.scenes) > 0:
+        for sc in req.scenes:
+            img_path = sc.get("file_path") or sc.get("image_path") or sc.get("local_path")
+            if img_path and os.path.exists(str(img_path)):
+                resolved_images.append(str(img_path))
+
+    # Fallback to post media items if no images provided
+    if not resolved_images:
+        for m in post.media_items:
+            if m.media_type == "photo" and m.local_path and os.path.exists(str(m.local_path)):
+                resolved_images.append(str(m.local_path))
+
+    res = await produce_full_video_pipeline(
+        post_id=post.id,
+        script_text=clean_voiceover,
+        scenes=req.scenes,
+        scene_images=resolved_images,
+        hook_title=hook_title,
+        theme=theme,
+        voice=voice,
+        speed=req.speed or 1.0,
+        language=lang,
+        aspect_ratio=ratio
+    )
+
+    if res.get("success"):
+        res["script"] = {
+            "voiceover": clean_voiceover,
+            "hook_title": hook_title,
+            "raw": raw_script
+        }
+        res["download_url"] = f"/media/download?path={quote(str(res.get('file_path', '')))}"
+    return res
 
 
 @router.get("/api/posts/{post_id}/ai-history")
@@ -390,12 +504,13 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
     lang = req.language or "vi"
     ratio = req.aspect_ratio or "9:16"
     theme = req.theme or "red"
+    default_voice = req.voice or default_voice_for(lang)
 
-    # Bước 1: AI viết kịch bản (kết hợp 5W1H + Tháp ngược theo cấu hình Mục 1)
+    # 1. Step 1: Automated Script Generation (5W1H + Inverted Pyramid)
     source_text = post.resolved_text or post.title or ""
-    script_text = post.edited_text or ""
-    if not script_text.strip():
-        script_text = await generate_integrated_script(
+    raw_script = post.edited_text or ""
+    if not raw_script.strip() or len(raw_script.strip()) < 50:
+        raw_script = await generate_integrated_script(
             text=source_text,
             language=lang,
             script_length=req.script_length or "shorts_60s",
@@ -404,22 +519,54 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
             aspect_ratio=ratio,
             user_id=user.id
         )
-        post.edited_text = script_text
+        # Persist generated script into ActionLog for reload persistence & audit history
+        if raw_script and not raw_script.startswith("Chưa cấu hình API"):
+            try:
+                log_entry = ActionLog(
+                    user_id=user.id,
+                    action="ai_assist",
+                    entity_type="raw_post",
+                    entity_id=post.id,
+                    message="Kịch bản tích hợp",
+                    details=raw_script
+                )
+                db.add(log_entry)
+                db.commit()
+            except Exception:
+                db.rollback()
+
+    # 2. Step 2: Extract Clean Voiceover & Persist to post.edited_text
+    from app.services.voice_studio import clean_voiceover_script
+    clean_voiceover = clean_voiceover_script(raw_script)
+    if clean_voiceover.strip():
+        post.edited_text = clean_voiceover.strip()
         db.commit()
+    else:
+        clean_voiceover = raw_script.strip()
 
-    # Bước 2: TTS lồng tiếng - lấy theo giọng mặc định của hệ thống
-    default_voice = default_voice_for(lang)
+    # 3. Step 3: Visual Scene Breakdown from HÌNH ẢNH GỢI Ý
+    scenes = await analyze_script_scenes(raw_script, aspect_ratio=ratio, user_id=user.id)
+    if not scenes:
+        # Fallback scene if LLM returns empty
+        scenes = [{
+            "scene_id": 1,
+            "timestamp_estimate": "00:00 - 00:10",
+            "spoken_text": clean_voiceover[:120],
+            "scene_description": post.title or "Bản tin thời sự",
+            "ai_prompt": f"High resolution news documentary editorial photography, 8k: {post.title or 'News'}"
+        }]
 
-    # Bước 3: Phân tích kịch bản / SRT để chia prompt cảnh và tạo ảnh AI nếu cần
-    scenes = await analyze_script_scenes(script_text, aspect_ratio=ratio, user_id=user.id)
-    has_photo = any(m.media_type == "photo" and m.local_path and not str(m.local_path).startswith("http") for m in post.media_items)
-    if not has_photo and scenes:
-        from app.services.ai_image import generate_image
-        out_dir = Path("data/outputs")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        sc1 = scenes[0]
-        prompt = sc1.get("ai_prompt") or sc1.get("scene_description") or post.title or "News broadcast"
-        out_file = out_dir / f"scene_{post.id}_1_{int(datetime.now().timestamp())}.png"
+    # 4. Step 4: Automated Image Generation for ALL Scenes
+    from app.services.ai_image import generate_image
+    out_dir = Path("data/outputs") / f"post_{post.id}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    scene_images: List[str] = []
+    generated_media_records = []
+    for sc in scenes:
+        sid = sc.get("scene_id", 1)
+        prompt = sc.get("ai_prompt") or sc.get("scene_description") or post.title or "News report"
+        out_file = out_dir / f"scene_{post.id}_{sid}_{int(datetime.now().timestamp())}.png"
         ok = await generate_image(prompt, out_file, aspect=ratio)
         if ok and out_file.exists():
             media = RawPostMedia(
@@ -427,28 +574,53 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
                 media_type="photo",
                 local_path=str(out_file),
                 file_size_bytes=out_file.stat().st_size,
-                origin="manual"
+                origin="ai"
             )
             db.add(media)
             db.commit()
+            db.refresh(media)
+            scene_images.append(str(out_file))
+            generated_media_records.append({
+                "scene_id": sid,
+                "media_id": media.id,
+                "file_path": str(out_file),
+                "image_url": f"/media/download?path={quote(str(out_file))}"
+            })
+        else:
+            # Fallback to existing post media if available
+            existing_photo = next((m.local_path for m in post.media_items if m.media_type == "photo" and m.local_path and not str(m.local_path).startswith("http")), None)
+            if existing_photo:
+                scene_images.append(str(existing_photo))
 
-    # Bước 4: FFmpeg render video theo đúng tỉ lệ khung hình (9:16 / 16:9 / 1:1)
+    # 5. Step 5: Multi-Scene Video Assembly with Ken Burns Motion
     res = await produce_full_video_pipeline(
-        post_id=req.post_id,
-        script_text=script_text,
+        post_id=post.id,
+        script_text=clean_voiceover,
+        scenes=scenes,
+        scene_images=scene_images,
         theme=theme,
         voice=default_voice,
         speed=req.speed or 1.0,
         language=lang,
         aspect_ratio=ratio
     )
+
     if res.get("success"):
         res["pipeline_steps"] = [
-            "AI viết kịch bản chuẩn 5W1H & Tháp ngược",
-            f"TTS lồng tiếng ({default_voice})",
-            f"Phân tích SRT chia {len(scenes)} phân cảnh",
-            f"FFmpeg render video ({ratio})"
+            "1. AI viết kịch bản tích hợp chuẩn 5W1H & Tháp ngược",
+            f"2. Bóc tách lời bình sạch & TTS giọng đọc ({default_voice})",
+            f"3. Phân tích kịch bản thành {len(scenes)} phân cảnh trực quan",
+            f"4. Tự động vẽ {len(scene_images)} ảnh minh họa cho toàn bộ phân cảnh",
+            f"5. FFmpeg render video chuyển động Ken Burns ({ratio})"
         ]
+        res["scenes"] = scenes
+        res["scene_images"] = scene_images
+        res["generated_media"] = generated_media_records
+        res["script"] = {
+            "voiceover": clean_voiceover,
+            "raw": raw_script,
+            "hook_title": post.title or ""
+        }
     return res
 
 

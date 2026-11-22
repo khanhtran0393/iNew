@@ -199,6 +199,130 @@ Thư mục này chứa đầy đủ tài nguyên đã được iNew tự động
     doc_path.write_text(content, encoding="utf-8")
     return doc_path
 
+async def create_ken_burns_scene_clip(
+    image_path: Path | str,
+    duration: float,
+    output_path: Path | str,
+    width: int = 1080,
+    height: int = 1920,
+    effect: str = "zoom_in",
+    fps: int = 25,
+    preset: str = "fast"
+) -> bool:
+    """
+    Tạo một clip video ngắn từ hình ảnh tĩnh với hiệu ứng chuyển động Ken Burns mượt mà.
+    Hỗ trợ 4 kiểu chuyển động: zoom_in, zoom_out, pan_left (trái qua phải), pan_right (phải qua trái).
+    Tự động áp dụng cơ chế 2x Pre-scaling để triệt tiêu hiện tượng giật hình (jitter/pixelation).
+    Lưu ý quan trọng: biến frame count (num_frames) được tính toán số nguyên trực tiếp trong Python string
+    để khắc phục lỗi FFmpeg zoompan không nhận diện biến 'd' trong biểu thức toán học nội tại.
+    """
+    img_p = Path(image_path)
+    if not img_p.is_file():
+        logger.warning(f"create_ken_burns_scene_clip: file ảnh không tồn tại: {image_path}")
+        return False
+
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    dur = max(1.0, float(duration))
+    num_frames = max(fps, int(round(dur * fps)))
+
+    # Chọn công thức chuyển động phù hợp
+    eff = effect.lower().strip()
+    if eff == "zoom_out":
+        z_expr = f"max(1.10-0.10*(on/{num_frames}),1.00)"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif eff in ("pan_left", "pan_lr", "pan_left_to_right"):
+        z_expr = "1.10"
+        x_expr = f"(iw-iw/zoom)*(on/{num_frames})"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif eff in ("pan_right", "pan_rl", "pan_right_to_left"):
+        z_expr = "1.10"
+        x_expr = f"(iw-iw/zoom)*(1-(on/{num_frames}))"
+        y_expr = "ih/2-(ih/zoom/2)"
+    else:  # default "zoom_in"
+        z_expr = f"min(1.0+0.10*(on/{num_frames}),1.10)"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = "ih/2-(ih/zoom/2)"
+
+    # Pre-scale lên 2x để đảm bảo độ nét và khử răng cưa
+    scale_w = 2 * width
+    scale_h = 2 * height
+    vf = (
+        f"scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase,"
+        f"crop={scale_w}:{scale_h},"
+        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={num_frames}:s={width}x{height}:fps={fps},"
+        f"format=yuv420p"
+    )
+
+    cmd = [
+        FFMPEG_BIN, "-y",
+        "-i", str(img_p),
+        "-vf", vf,
+        "-c:v", "libx264",
+        "-preset", preset,
+        "-t", f"{dur:.3f}",
+        str(out_p)
+    ]
+
+    try:
+        code, stdout, stderr = await run_process_async(cmd)
+        if code == 0 and out_p.exists() and out_p.stat().st_size > 1000:
+            return True
+        logger.warning(f"Ken Burns clip render failed ({code}): {stderr[:300]}")
+    except Exception as e:
+        logger.warning(f"Ken Burns clip execution error: {e}")
+
+    # Fallback an toàn: render ảnh tĩnh đơn giản có kích thước chuẩn
+    try:
+        fallback_vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},format=yuv420p"
+        fallback_cmd = [
+            FFMPEG_BIN, "-y",
+            "-loop", "1",
+            "-i", str(img_p),
+            "-vf", fallback_vf,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-t", f"{dur:.3f}",
+            str(out_p)
+        ]
+        code, _, _ = await run_process_async(fallback_cmd)
+        return code == 0 and out_p.exists()
+    except Exception as fe:
+        logger.warning(f"Ken Burns fallback clip failed: {fe}")
+        return False
+
+def calculate_scene_durations(scenes: List[Dict[str, Any]], total_duration: float) -> List[float]:
+    """
+    Phân bổ thời lượng hiển thị từng phân cảnh theo tỷ lệ số từ trong câu lời bình (spoken_text),
+    khớp chuẩn xác với thời lượng đọc phát thanh của giọng TTS.
+    """
+    if not scenes:
+        return []
+    if len(scenes) == 1:
+        return [max(2.0, float(total_duration))]
+
+    word_counts = []
+    for sc in scenes:
+        text = sc.get("spoken_text") or sc.get("text") or sc.get("scene_description") or ""
+        words = len(text.split())
+        word_counts.append(max(1, words))
+
+    total_words = max(1, sum(word_counts))
+    durations = []
+    accum = 0.0
+
+    for idx, wc in enumerate(word_counts):
+        if idx == len(word_counts) - 1:
+            d = max(1.5, round(total_duration - accum, 2))
+        else:
+            d = max(1.5, round((wc / total_words) * total_duration, 2))
+            accum += d
+        durations.append(d)
+
+    return durations
+
 async def produce_full_video_pipeline(
     post_id: int,
     script_text: Optional[str] = None,
@@ -211,93 +335,238 @@ async def produce_full_video_pipeline(
     speed: float = 1.0,
     language: str = "vi",
     aspect_ratio: str = "9:16",
+    scenes: Optional[List[Dict[str, Any]]] = None,
+    scene_images: Optional[List[str]] = None,
+    burn_subtitles: bool = True,
     *args,
     **kwargs
 ) -> Dict[str, Any]:
+    """
+    Quy trình sản xuất video tự động đa phân cảnh kèm hiệu ứng chuyển động Ken Burns:
+    1. Tổng hợp giọng đọc TTS (voiceover.mp3) và đo thời lượng thực tế
+    2. Sinh thẻ mở đầu (title card) chuẩn nhận diện thương hiệu
+    3. Tạo file phụ đề đồng bộ (.srt)
+    4. Sinh tài liệu gói CapCut (HUONG_DAN_CAPCUT.txt)
+    5. Tạo các clip phân cảnh có hiệu ứng chuyển động Ken Burns (zoom_in / pan_left / zoom_out / pan_right)
+    6. Ghép nối chuỗi phân cảnh qua FFmpeg concat demuxer (-c copy)
+    7. Lồng tiếng và ép phụ đề (burned subtitles) lên video thành phẩm
+    8. Ghi nhận cơ sở dữ liệu GeneratedVideo và trả kết quả đồng bộ cho UI & API
+    """
     from app.database import SessionLocal
     from app.models import RawPost, GeneratedVideo
     from app.services.video_remixer import get_media_duration_seconds, generate_srt_subtitles
 
     db = SessionLocal()
-    post = None
+    post_title = ""
+    post_resolved = ""
+    source_title_val = ""
+    db_media_paths: List[str] = []
     try:
         post = db.query(RawPost).filter_by(id=post_id).first()
+        if post:
+            post_title = post.title or ""
+            post_resolved = post.resolved_text or post.title or ""
+            if post.source:
+                source_title_val = post.source.title or ""
+            if hasattr(post, "media_items"):
+                for m in post.media_items:
+                    if m.media_type == "photo" and m.local_path and os.path.isfile(str(m.local_path)):
+                        db_media_paths.append(str(m.local_path))
     finally:
         db.close()
 
-    # Determine script and voice
+    # Xác định kịch bản và lời bình
     if not script_text:
-        if post:
-            script_text = post.resolved_text or post.title or "Bản tin thời sự hôm nay."
-        else:
-            script_text = "Bản tin thời sự tự động từ iNew."
+        script_text = post_resolved or post_title or "Bản tin thời sự tự động từ iNew."
 
     from app.services.voice_studio import clean_voiceover_script
     clean_speech = clean_voiceover_script(script_text)
+    if not clean_speech.strip():
+        clean_speech = script_text[:800]
 
     chosen_voice = voice_key or voice or "edge:vi-VN-HoaiMyNeural"
-    title_text = hook_title or (post.title if post and post.title else script_text[:80])
-    src_title = source_title or (post.source.title if post and post.source else "iNew News")
+    title_text = hook_title or (post_title if post_title else script_text[:80])
+    src_title = source_title or (source_title_val if source_title_val else "iNew News")
 
     out_dir = settings.final_outputs_dir / f"post_{post_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Voiceover synthesis
+    # 1. Tổng hợp giọng đọc phát thanh TTS
     audio_path = out_dir / f"voice_{post_id}.mp3"
-    await synthesize_to_file(clean_speech[:1500], chosen_voice, audio_path, speed=speed)
+    await synthesize_to_file(clean_speech[:2500], chosen_voice, audio_path, speed=speed)
     dur = get_media_duration_seconds(str(audio_path))
     if dur <= 0:
         dur = 10.0
 
-    # 2. Title card generation
+    # 2. Sinh thẻ mở đầu Title Card
+    w, h = (1080, 1920) if aspect_ratio == "9:16" else ((1920, 1080) if aspect_ratio == "16:9" else (1080, 1080))
     card_path = out_dir / f"title_card_{post_id}.png"
-    create_title_card(title_text, source_name=src_title, output_path=card_path, theme="dark" if theme == "dark" else "light")
+    create_title_card(
+        title_text,
+        source_name=src_title,
+        width=w,
+        height=h,
+        output_path=card_path,
+        theme="dark" if theme == "dark" else "light"
+    )
 
-    # 3. Subtitles SRT
+    # 3. Phụ đề SRT
     sub_srt_path = out_dir / f"subtitles_{post_id}.srt"
-    generate_srt_subtitles(clean_speech[:1500], dur, sub_srt_path)
+    generate_srt_subtitles(clean_speech[:2500], dur, sub_srt_path)
 
-    # 4. CapCut Export Pack Instructions
+    # 4. Gói hướng dẫn CapCut
+    all_media_files = [os.path.basename(p) for p in (media_paths or [])]
     doc_file = create_capcut_instructions(
         out_dir,
         post_id=post_id,
         audio_file=audio_path.name,
         subtitle_file=sub_srt_path.name,
-        media_files=[os.path.basename(p) for p in (media_paths or [])]
+        media_files=all_media_files
     )
 
-    # 5. FFmpeg compile full MP4 video
+    # 5. Phân tích ảnh và thời lượng từng phân cảnh
     final_video_path = out_dir / f"video_{post_id}.mp4"
-    w, h = (1080, 1920) if aspect_ratio == "9:16" else ((1920, 1080) if aspect_ratio == "16:9" else (1080, 1080))
+    temp_concat_video = out_dir / f"temp_concat_{post_id}.mp4"
+    concat_list_file = out_dir / f"concat_list_{post_id}.txt"
 
-    # Base image for still background
-    bg_input = str(card_path)
-    if media_paths and len(media_paths) > 0 and os.path.exists(media_paths[0]):
-        bg_input = str(media_paths[0])
+    # Chuẩn bị danh sách ảnh đại diện cho các cảnh
+    target_scenes = list(scenes) if scenes else []
+    scene_img_list = list(scene_images) if scene_images else []
 
-    cmd = [
-        FFMPEG_BIN,
-        "-y",
-        "-loop", "1",
-        "-i", bg_input,
-        "-i", str(audio_path),
-        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
-        "-c:v", "libx264",
-        "-tune", "stillimage",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-shortest",
-        str(final_video_path)
-    ]
-    code, stdout, stderr = await run_process_async(cmd)
-    if code != 0 or not final_video_path.exists():
-        logger.warning(f"FFmpeg render fallback: {stderr}")
-        if not final_video_path.exists():
+    # Thu thập ảnh gốc từ post nếu thiếu
+    fallback_images: List[str] = []
+    if media_paths:
+        fallback_images.extend([p for p in media_paths if os.path.isfile(p)])
+    if db_media_paths:
+        fallback_images.extend(db_media_paths)
+    if not fallback_images and card_path.is_file():
+        fallback_images.append(str(card_path))
+
+    # Nếu không có scenes truyền vào, tự động dựng cảnh từ ảnh hoặc title card
+    if not target_scenes:
+        if fallback_images:
+            target_scenes = [{"scene_id": idx + 1, "image_path": img} for idx, img in enumerate(fallback_images[:5])]
+        else:
+            target_scenes = [{"scene_id": 1, "image_path": str(card_path)}]
+
+    scene_durations = calculate_scene_durations(target_scenes, dur)
+    motion_effects = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
+    rendered_clips: List[Path] = []
+
+    # 6. Render từng clip phân cảnh với chuyển động Ken Burns
+    for idx, sc in enumerate(target_scenes):
+        sc_dur = scene_durations[idx] if idx < len(scene_durations) else 3.0
+        clip_path = out_dir / f"scene_clip_{post_id}_{idx}.mp4"
+        effect = motion_effects[idx % len(motion_effects)]
+
+        # Tìm ảnh cho phân cảnh
+        candidate_img: Optional[str] = None
+        if idx < len(scene_img_list) and scene_img_list[idx] and os.path.isfile(scene_img_list[idx]):
+            candidate_img = scene_img_list[idx]
+        elif sc.get("image_path") and os.path.isfile(sc.get("image_path")):
+            candidate_img = sc.get("image_path")
+        elif sc.get("file_path") and os.path.isfile(sc.get("file_path")):
+            candidate_img = sc.get("file_path")
+        elif sc.get("local_path") and os.path.isfile(sc.get("local_path")):
+            candidate_img = sc.get("local_path")
+        elif fallback_images:
+            candidate_img = fallback_images[idx % len(fallback_images)]
+        else:
+            candidate_img = str(card_path)
+
+        ok_clip = await create_ken_burns_scene_clip(
+            image_path=candidate_img,
+            duration=sc_dur,
+            output_path=clip_path,
+            width=w,
+            height=h,
+            effect=effect,
+            fps=25,
+            preset="fast"
+        )
+        if ok_clip and clip_path.exists():
+            rendered_clips.append(clip_path)
+
+    # 7. Ghép chuỗi các phân cảnh bằng Concat Demuxer
+    multi_scene_success = False
+    if len(rendered_clips) > 0:
+        lines = [f"file '{c.name}'\n" for c in rendered_clips]
+        concat_list_file.write_text("".join(lines), encoding="utf-8")
+
+        concat_cmd = [
+            FFMPEG_BIN, "-y",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", concat_list_file.name,
+            "-c", "copy",
+            temp_concat_video.name
+        ]
+        code, stdout, stderr = await run_process_async(concat_cmd, cwd=str(out_dir))
+        if code == 0 and temp_concat_video.exists():
+            multi_scene_success = True
+
+    # 8. Hoàn thiện video: Ghép âm thanh lồng tiếng và ép phụ đề
+    video_rendered = False
+    if multi_scene_success and temp_concat_video.exists():
+        if burn_subtitles and sub_srt_path.exists():
+            burn_cmd = [
+                FFMPEG_BIN, "-y",
+                "-i", temp_concat_video.name,
+                "-i", audio_path.name,
+                "-vf", f"subtitles={sub_srt_path.name}:force_style='FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2'",
+                "-c:v", "libx264",
+                "-preset", "fast",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-shortest",
+                final_video_path.name
+            ]
+            code, stdout, stderr = await run_process_async(burn_cmd, cwd=str(out_dir))
+            if code == 0 and final_video_path.exists():
+                video_rendered = True
+
+        if not video_rendered:
+            mux_cmd = [
+                FFMPEG_BIN, "-y",
+                "-i", temp_concat_video.name,
+                "-i", audio_path.name,
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-shortest",
+                final_video_path.name
+            ]
+            code, stdout, stderr = await run_process_async(mux_cmd, cwd=str(out_dir))
+            if code == 0 and final_video_path.exists():
+                video_rendered = True
+
+    # Fallback dự phòng toàn diện: Dựng từ ảnh tĩnh duy nhất nếu toàn bộ multi-scene gặp sự cố
+    if not video_rendered or not final_video_path.exists():
+        bg_input = str(card_path)
+        if fallback_images and os.path.isfile(fallback_images[0]):
+            bg_input = fallback_images[0]
+
+        single_cmd = [
+            FFMPEG_BIN, "-y",
+            "-loop", "1",
+            "-i", bg_input,
+            "-i", str(audio_path),
+            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-tune", "stillimage",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-shortest",
+            str(final_video_path)
+        ]
+        code, stdout, stderr = await run_process_async(single_cmd)
+        if code != 0 or not final_video_path.exists():
             emergency_cmd = [
                 FFMPEG_BIN, "-y",
                 "-loop", "1", "-i", bg_input,
                 "-t", "3",
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
                 str(final_video_path)
             ]
@@ -305,7 +574,19 @@ async def produce_full_video_pipeline(
             if not final_video_path.exists():
                 final_video_path.touch()
 
-    # 6. Record in Database
+    # Dọn dẹp tệp tạm thời
+    try:
+        if temp_concat_video.exists():
+            temp_concat_video.unlink()
+        if concat_list_file.exists():
+            concat_list_file.unlink()
+        for c in rendered_clips:
+            if c.exists():
+                c.unlink()
+    except Exception as cln_e:
+        logger.debug(f"Cleanup temp files error: {cln_e}")
+
+    # 9. Ghi nhận cơ sở dữ liệu
     vid_id = 0
     db = SessionLocal()
     try:
@@ -349,9 +630,16 @@ async def produce_full_video_pipeline(
         "post_id": post_id,
         "output_dir": str(out_dir),
         "file_path": str(final_video_path),
+        "video_path": str(rel_path) if "rel_path" in locals() else str(final_video_path),
         "video_rel": str(rel_path) if "rel_path" in locals() else str(final_video_path),
         "audio_path": str(audio_path),
         "title_card": str(card_path),
         "subtitles_srt": str(sub_srt_path),
         "capcut_guide": str(doc_file),
+        "scene_count": len(target_scenes),
+        "duration_seconds": dur,
+        "script": {
+            "hook_title": title_text,
+            "voiceover": clean_speech,
+        }
     }
