@@ -393,7 +393,8 @@ async def produce_full_video_pipeline(
 
     # 1. Tổng hợp giọng đọc phát thanh TTS
     audio_path = out_dir / f"voice_{post_id}.mp3"
-    await synthesize_to_file(clean_speech[:2500], chosen_voice, audio_path, speed=speed)
+    if not audio_path.exists() or audio_path.stat().st_size == 0:
+        await synthesize_to_file(clean_speech[:2500], chosen_voice, audio_path, speed=speed)
     dur = get_media_duration_seconds(str(audio_path))
     if dur <= 0:
         dur = 10.0

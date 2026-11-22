@@ -257,6 +257,31 @@ YÊU CẦU ĐỊNH DẠNG ĐẦU RA (Rõ ràng, chuyên nghiệp, dễ sử dụ
     return res
 
 
+def _parse_scenes_from_structured_script(text: str, aspect_ratio: str = "9:16") -> List[Dict[str, Any]]:
+    """Trích xuất phân cảnh trực tiếp và chính xác từ kịch bản có sẵn cấu trúc LỜI BÌNH và HÌNH ẢNH GỢI Ý."""
+    import re
+    blocks = re.split(r'\n(?=\s*\*\*\[|\s*\*\s*\*\*Cảnh|\s*\*\*Cảnh)', text)
+    scenes = []
+    for idx, blk in enumerate(blocks):
+        lb = re.search(r'LỜI BÌNH[\:\*]+\s*(.+?)(?=\n\s*\*|\Z)', blk, re.DOTALL | re.IGNORECASE)
+        ha = re.search(r'HÌNH ẢNH GỢI Ý[\:\*]+\s*(.+?)(?=\n\s*\*|\Z)', blk, re.DOTALL | re.IGNORECASE)
+        if lb or ha:
+            speech = lb.group(1).strip() if lb else ''
+            speech = re.sub(r'[\*_]+', '', speech).strip()
+            visual = ha.group(1).strip() if ha else ''
+            visual = re.sub(r'[\*_]+', '', visual).strip()
+            time_m = re.search(r'\[([0-9\-]+s?)\]', blk)
+            ts = time_m.group(1) if time_m else f"Scene {len(scenes) + 1}"
+            scenes.append({
+                "scene_id": len(scenes) + 1,
+                "timestamp_estimate": ts,
+                "spoken_text": speech,
+                "scene_description": visual,
+                "ai_prompt": f"Cinematic documentary editorial photojournalism: {visual}. 8k, aspect ratio {aspect_ratio}, ultra-realistic, natural lighting, no text, no watermark, no logo."
+            })
+    return scenes
+
+
 async def analyze_script_scenes(
     script_text: str,
     aspect_ratio: str = "9:16",
@@ -267,6 +292,11 @@ async def analyze_script_scenes(
     Mỗi cảnh có prompt tiếng Anh để vẽ ảnh AI theo đúng tỷ lệ khung hình.
     ƯU TIÊN sử dụng trực tiếp các mục 'HÌNH ẢNH GỢI Ý' có sẵn trong kịch bản đề xuất.
     """
+    # 1. Ưu tiên trích xuất trực tiếp nếu kịch bản đã có sẵn cấu trúc HÌNH ẢNH GỢI Ý / LỜI BÌNH
+    if "HÌNH ẢNH GỢI Ý" in script_text or "LỜI BÌNH" in script_text:
+        direct_scenes = _parse_scenes_from_structured_script(script_text, aspect_ratio)
+        if direct_scenes:
+            return direct_scenes
     system_prompt = f"""Bạn là Đạo diễn hình ảnh và Giám đốc nghệ thuật (Art Director) chuyên nghiệp.
 Hãy đọc kỹ kịch bản sau và phân tách thành danh sách các phân cảnh hình ảnh minh họa trải dài theo mạch nội dung.
 

@@ -304,11 +304,14 @@ async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed
             key = res["key"]
             rate_str = f"+{int((speed - 1.0) * 100)}%" if speed >= 1.0 else f"{int((speed - 1.0) * 100)}%"
             comm = edge_tts.Communicate(text, key, rate=rate_str)
-            await comm.save(str(output_path))
+            await asyncio.wait_for(comm.save(str(output_path)), timeout=30.0)
             if output_path.exists() and output_path.stat().st_size > 0:
                 success = True
         except Exception as e:
             logger.warning(f"Edge TTS warning: {e}")
+            if output_path.exists() and output_path.stat().st_size == 0:
+                try: output_path.unlink()
+                except Exception: pass
     elif res["type"] in ("vieneu", "profile"):
         if vieneu_installed():
             try:
@@ -321,11 +324,14 @@ async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed
             try:
                 import edge_tts
                 comm = edge_tts.Communicate(text, "vi-VN-HoaiMyNeural")
-                await comm.save(str(output_path))
+                await asyncio.wait_for(comm.save(str(output_path)), timeout=30.0)
                 if output_path.exists() and output_path.stat().st_size > 0:
                     success = True
             except Exception as e:
                 logger.warning(f"Edge TTS fallback warning: {e}")
+                if output_path.exists() and output_path.stat().st_size == 0:
+                    try: output_path.unlink()
+                    except Exception: pass
 
     if not success or not output_path.exists() or output_path.stat().st_size == 0:
         words = len(text.split()) if text else 10

@@ -587,10 +587,10 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
                 "image_url": f"/media/download?path={quote(str(out_file))}"
             })
         else:
-            # Fallback to existing post media if available
-            existing_photo = next((m.local_path for m in post.media_items if m.media_type == "photo" and m.local_path and not str(m.local_path).startswith("http")), None)
-            if existing_photo:
-                scene_images.append(str(existing_photo))
+            # Fallback to cycling through existing post media if available
+            photos = [m.local_path for m in post.media_items if m.media_type == "photo" and m.local_path and not str(m.local_path).startswith("http")]
+            if photos:
+                scene_images.append(str(photos[(sid - 1) % len(photos)]))
 
     # 5. Step 5: Multi-Scene Video Assembly with Ken Burns Motion
     res = await produce_full_video_pipeline(
