@@ -11,10 +11,13 @@ GEMINI_THINKING_LEVEL = 1
 GEMINI_THINKING_HEADROOM = 1000
 
 PROVIDERS: List[Dict[str, str]] = [
-    {"id": "gemini", "name": "Google Gemini", "default_model": "gemini-1.5-flash"},
+    {"id": "gemini", "name": "Google Gemini", "default_model": "gemini-2.5-flash"},
     {"id": "openai", "name": "OpenAI (ChatGPT)", "default_model": "gpt-4o-mini"},
     {"id": "anthropic", "name": "Anthropic Claude", "default_model": "claude-3-5-sonnet-20241022"},
     {"id": "deepseek", "name": "DeepSeek", "default_model": "deepseek-chat"},
+    {"id": "openrouter", "name": "OpenRouter (Multi-Model Hub)", "default_model": "anthropic/claude-3.5-sonnet"},
+    {"id": "groq", "name": "Groq (Ultra-Fast)", "default_model": "llama-3.3-70b-versatile"},
+    {"id": "ollama", "name": "Ollama (Local Offline)", "default_model": "llama3.2"},
 ]
 
 
@@ -35,13 +38,41 @@ def http_client(timeout: float = 45.0) -> httpx.AsyncClient:
 
 
 async def complete(
+    *args,
     provider: Optional[str] = None,
     api_key: Optional[str] = None,
     model: Optional[str] = None,
     prompt: str = "",
     temperature: float = 0.7,
-    max_tokens: int = 2048,
+    max_tokens: int = 4096,
+    base_url: Optional[str] = None,
+    **kwargs
 ) -> str:
+    # Robust flexible positional arguments handling:
+    # Supports both complete(prompt, provider=...) AND complete(provider, api_key, model, prompt)
+    KNOWN_PROVIDERS = {"gemini", "openai", "anthropic", "deepseek", "openrouter", "groq", "pollinations", "ollama", "custom", "local"}
+    if args:
+        first_arg = str(args[0]).strip().lower()
+        if first_arg in KNOWN_PROVIDERS:
+            # Legacy signature: complete(provider, api_key, model, prompt)
+            if not provider and len(args) >= 1:
+                provider = str(args[0])
+            if not api_key and len(args) >= 2:
+                api_key = str(args[1])
+            if not model and len(args) >= 3:
+                model = str(args[2])
+            if not prompt and len(args) >= 4:
+                prompt = str(args[3])
+        else:
+            # Modern signature: complete(prompt, provider, api_key, model)
+            if not prompt and len(args) >= 1:
+                prompt = str(args[0])
+            if not provider and len(args) >= 2:
+                provider = str(args[1])
+            if not api_key and len(args) >= 3:
+                api_key = str(args[2])
+            if not model and len(args) >= 4:
+                model = str(args[3])
     if not provider or not api_key:
         try:
             from app.services.ai_key_router import resolve_candidates
@@ -50,6 +81,7 @@ async def complete(
                 provider = provider or cands[0].get("provider")
                 api_key = api_key or cands[0].get("api_key")
                 model = model or cands[0].get("model")
+                base_url = base_url or cands[0].get("base_url")
         except Exception:
             pass
 
@@ -57,7 +89,7 @@ async def complete(
     api_key = api_key or settings.AI_API_KEY or ""
     model = model or settings.AI_MODEL or "gemini-2.5-flash"
 
-    if not api_key:
+    if not api_key and provider != "ollama":
         return "Chưa cấu hình API Key AI trong hệ thống. Vui lòng vào Cài đặt AI để thêm key."
 
     prov = (provider or "gemini").lower()
@@ -81,11 +113,19 @@ async def complete(
                     raise LLMError(f"Malformed Gemini response: {data}") from e
             raise LLMError(f"Gemini API returned error: {resp.text}", status_code=resp.status_code)
 
-    elif prov in ("openai", "deepseek"):
-        base_url = "https://api.openai.com/v1" if prov == "openai" else "https://api.deepseek.com/v1"
-        url = f"{base_url}/chat/completions"
+    elif prov in ("openai", "deepseek", "openrouter", "groq", "ollama", "pollinations", "custom", "local"):
+        default_roots = {
+            "openai": "https://api.openai.com/v1",
+            "deepseek": "https://api.deepseek.com/v1",
+            "openrouter": "https://openrouter.ai/api/v1",
+            "groq": "https://api.groq.com/openai/v1",
+            "ollama": "http://localhost:11434/v1",
+            "pollinations": "https://text.pollinations.ai/openai",
+        }
+        root = (base_url or default_roots.get(prov, "https://api.openai.com/v1")).rstrip("/")
+        url = f"{root}/chat/completions"
         headers = {
-            "Authorization": f"Bearer {api_key}",
+            "Authorization": f"Bearer {api_key or 'ollama'}",
             "Content-Type": "application/json"
         }
         payload = {

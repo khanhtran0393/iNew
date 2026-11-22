@@ -33,6 +33,7 @@ class AiAssistRequest(BaseModel):
     post_id: int
     action: Optional[str] = "integrated_script"
     language: Optional[str] = "vi"
+    voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
     script_length: Optional[str] = "shorts_60s"
     custom_minutes: Optional[float] = 1.0
     headline_style: Optional[str] = "sensational"
@@ -92,6 +93,7 @@ class VideoRequest(BaseModel):
     voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
     speed: Optional[float] = 1.0
     language: Optional[str] = "vi"
+    voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
     aspect_ratio: Optional[str] = "9:16"
     script_length: Optional[str] = "shorts_60s"
     custom_minutes: Optional[float] = 1.0
@@ -120,6 +122,7 @@ class CustomVideoRenderRequest(BaseModel):
     start_time: Optional[float] = 0.0
     end_time: Optional[float] = None
     language: Optional[str] = "vi"
+    voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
 
 
 class PublishVideoRequest(BaseModel):
@@ -143,6 +146,7 @@ class RenderSceneVideoRequest(BaseModel):
     voice: Optional[str] = None
     speed: Optional[float] = 1.0
     language: Optional[str] = "vi"
+    voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
     aspect_ratio: Optional[str] = "9:16"
     script_text: Optional[str] = None
     hook_title: Optional[str] = ""
@@ -484,14 +488,20 @@ async def produce_video_endpoint(req: VideoRequest, user: User = Depends(require
         theme=req.theme or "red",
         voice=req.voice or "edge:vi-VN-HoaiMyNeural",
         speed=req.speed or 1.0,
-        language=req.language or "vi"
+        language=req.language or "vi",
+        aspect_ratio=req.aspect_ratio or "9:16"
     )
     return res
 
 
 @router.post("/api/remix-video")
 async def remix_video_endpoint(req: VideoRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
-    res = await execute_smart_video_remix(post_id=req.post_id)
+    res = await execute_smart_video_remix(
+        post_id=req.post_id,
+        language=req.language or "vi",
+        aspect_ratio=req.aspect_ratio or "9:16",
+        voice_key=req.voice
+    )
     return res
 
 
@@ -668,7 +678,9 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
         res = await produce_full_video_pipeline(
             post_id=req.post_id,
             theme=req.theme or "red",
-            language=req.language or "vi"
+            voice=req.voice or "edge:vi-VN-HoaiMyNeural",
+            language=req.language or "vi",
+            aspect_ratio=req.aspect_ratio or "9:16"
         )
         if res.get("success"):
             return {

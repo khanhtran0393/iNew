@@ -13,8 +13,8 @@ from app.config import settings
 
 logger = logging.getLogger("ak_news.media_fetcher")
 
-MAX_IMAGE_BYTES = 25 * 1024 * 1024  # 25 MB
-MAX_MEDIA_DOWNLOAD_SIZE_MB = 100
+MAX_IMAGE_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_MEDIA_DOWNLOAD_SIZE_MB = getattr(settings, "MAX_MEDIA_DOWNLOAD_SIZE_MB", 2048)
 BROWSER_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "

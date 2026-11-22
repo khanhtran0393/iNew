@@ -246,9 +246,13 @@ async def create_ken_burns_scene_clip(
         x_expr = "iw/2-(iw/zoom/2)"
         y_expr = "ih/2-(ih/zoom/2)"
 
-    # Pre-scale lên 2x để đảm bảo độ nét và khử răng cưa
-    scale_w = 2 * width
-    scale_h = 2 * height
+    # Pre-scale lên 2x để đảm bảo độ nét và khử răng cưa (tối đa 4K để tối ưu RAM/CPU)
+    if width > 1920 or height > 1920:
+        scale_w = width
+        scale_h = height
+    else:
+        scale_w = min(3840, 2 * width)
+        scale_h = min(3840, 2 * height)
     vf = (
         f"scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase,"
         f"crop={scale_w}:{scale_h},"
@@ -380,11 +384,13 @@ async def produce_full_video_pipeline(
         script_text = post_resolved or post_title or "Bản tin thời sự tự động từ iNew."
 
     from app.services.voice_studio import clean_voiceover_script
+    from app.services.video_languages import default_voice_for
     clean_speech = clean_voiceover_script(script_text)
+    max_voice_chars = getattr(settings, "VOICE_MAX_TEXT_CHARS", 10000)
     if not clean_speech.strip():
-        clean_speech = script_text[:800]
+        clean_speech = script_text[:max_voice_chars]
 
-    chosen_voice = voice_key or voice or "edge:vi-VN-HoaiMyNeural"
+    chosen_voice = voice_key or voice or default_voice_for(language)
     title_text = hook_title or (post_title if post_title else script_text[:80])
     src_title = source_title or (source_title_val if source_title_val else "iNew News")
 
@@ -394,13 +400,25 @@ async def produce_full_video_pipeline(
     # 1. Tổng hợp giọng đọc phát thanh TTS
     audio_path = out_dir / f"voice_{post_id}.mp3"
     if not audio_path.exists() or audio_path.stat().st_size == 0:
-        await synthesize_to_file(clean_speech[:2500], chosen_voice, audio_path, speed=speed)
+        await synthesize_to_file(clean_speech[:max_voice_chars], chosen_voice, audio_path, speed=speed)
     dur = get_media_duration_seconds(str(audio_path))
     if dur <= 0:
         dur = 10.0
 
     # 2. Sinh thẻ mở đầu Title Card
-    w, h = (1080, 1920) if aspect_ratio == "9:16" else ((1920, 1080) if aspect_ratio == "16:9" else (1080, 1080))
+    dims_map = {
+        "9:16": (1080, 1920),
+        "16:9": (1920, 1080),
+        "1:1": (1080, 1080),
+        "4:5": (1080, 1350),
+        "3:4": (1080, 1440),
+        "4:3": (1440, 1080),
+        "9:16_4k": (2160, 3840),
+        "16:9_4k": (3840, 2160),
+        "1:1_2k": (2160, 2160),
+        "21:9": (2560, 1080),
+    }
+    w, h = dims_map.get(aspect_ratio, (1080, 1920))
     card_path = out_dir / f"title_card_{post_id}.png"
     create_title_card(
         title_text,
@@ -413,7 +431,7 @@ async def produce_full_video_pipeline(
 
     # 3. Phụ đề SRT
     sub_srt_path = out_dir / f"subtitles_{post_id}.srt"
-    generate_srt_subtitles(clean_speech[:2500], dur, sub_srt_path)
+    generate_srt_subtitles(clean_speech[:max_voice_chars], dur, sub_srt_path)
 
     # 4. Gói hướng dẫn CapCut
     all_media_files = [os.path.basename(p) for p in (media_paths or [])]
@@ -446,7 +464,7 @@ async def produce_full_video_pipeline(
     # Nếu không có scenes truyền vào, tự động dựng cảnh từ ảnh hoặc title card
     if not target_scenes:
         if fallback_images:
-            target_scenes = [{"scene_id": idx + 1, "image_path": img} for idx, img in enumerate(fallback_images[:5])]
+            target_scenes = [{"scene_id": idx + 1, "image_path": img} for idx, img in enumerate(fallback_images[:50])]
         else:
             target_scenes = [{"scene_id": 1, "image_path": str(card_path)}]
 
@@ -510,11 +528,13 @@ async def produce_full_video_pipeline(
     video_rendered = False
     if multi_scene_success and temp_concat_video.exists():
         if burn_subtitles and sub_srt_path.exists():
+            font_size = 46 if h >= 3840 else (34 if h >= 2160 else 22)
+            outline = 4 if h >= 2160 else 2
             burn_cmd = [
                 FFMPEG_BIN, "-y",
                 "-i", temp_concat_video.name,
                 "-i", audio_path.name,
-                "-vf", f"subtitles={sub_srt_path.name}:force_style='FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2'",
+                "-vf", f"subtitles={sub_srt_path.name}:force_style='FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline={outline}'",
                 "-c:v", "libx264",
                 "-preset", "fast",
                 "-c:a", "aac",

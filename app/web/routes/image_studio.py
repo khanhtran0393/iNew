@@ -33,7 +33,7 @@ def image_studio_page(
     db: Session = Depends(get_db)
 ):
     """Trang công cụ Tạo Ảnh độc lập (mở rộng từ D:\\AI Video Studio)."""
-    flow_cfg = get_flow_config(db)
+    flow_cfg = get_flow_config()
     
     # Lấy 15 bài viết gần nhất để người dùng có thể kéo nhanh prompt kịch bản
     recent_posts = (
@@ -64,7 +64,7 @@ def image_studio_page(
         "flow_config": flow_cfg,
         "recent_posts": recent_posts,
         "existing_images": existing_images,
-        "aspect_ratios": ["9:16", "16:9", "1:1"]
+        "aspect_ratios": ["9:16", "16:9", "1:1", "4:5", "3:4", "4:3"]
     })
 
 
@@ -84,14 +84,23 @@ async def image_studio_generate_single(
     engine = payload.get("engine") or "flow"
     model = payload.get("model") or ""
 
+    remove_wm = bool(payload.get("remove_watermark", True))
+    if remove_wm and "no watermark" not in prompt.lower():
+        prompt = f"{prompt}, ultra-realistic, natural lighting, no watermark, no text, no logo"
+
     clean_name = re.sub(r"[^\w\-]", "_", custom_name).strip("_")
     ts = int(datetime.now().timestamp())
     filename = f"{clean_name}_{ts}.png" if clean_name else f"flow_img_{ts}_{os.urandom(3).hex()}.png"
     out_file = OUTPUTS_STUDIO_DIR / filename
 
     try:
-        # Nếu chỉ định engine cụ thể, ghi đè tạm thời hoặc gọi trực tiếp generate
-        data = await generate(prompt, aspect=aspect)
+        if engine == "pollinations":
+            from app.services.ai_image import _pollinations
+            from app.services.llm_providers import http_client
+            async with http_client() as client:
+                data = await _pollinations(client, "", model or "black-forest-labs/FLUX.1-schnell", prompt, aspect)
+        else:
+            data = await generate(prompt, aspect=aspect)
         out_file.write_bytes(data)
 
         return JSONResponse({

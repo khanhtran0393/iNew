@@ -85,6 +85,39 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "newsroom_header": "BERITA MULTI-PLATFORM",
         "newsroom_footer": "Ikuti agar tidak ketinggalan berita terbaru!",
     },
+    "fr": {
+        "name": "Français",
+        "code": "fr",
+        "default_voice": "fr-FR-DeniseNeural",
+        "voices": [
+            {"id": "fr-FR-DeniseNeural", "name": "Denise (Nữ Pháp)", "gender": "Female"},
+            {"id": "fr-FR-HenriNeural", "name": "Henri (Nam Pháp)", "gender": "Male"},
+        ],
+        "newsroom_header": "FLASH INFO MULTIPLATEFORME",
+        "newsroom_footer": "Suivez-nous pour ne rien manquer de l'actualité!",
+    },
+    "de": {
+        "name": "Deutsch",
+        "code": "de",
+        "default_voice": "de-DE-KatjaNeural",
+        "voices": [
+            {"id": "de-DE-KatjaNeural", "name": "Katja (Đức Nữ)", "gender": "Female"},
+            {"id": "de-DE-ConradNeural", "name": "Conrad (Đức Nam)", "gender": "Male"},
+        ],
+        "newsroom_header": "EILMELDUNG MULTIPLATTEFORM",
+        "newsroom_footer": "Folgen Sie uns, um keine Neuigkeiten zu verpassen!",
+    },
+    "es": {
+        "name": "Español",
+        "code": "es",
+        "default_voice": "es-ES-ElviraNeural",
+        "voices": [
+            {"id": "es-ES-ElviraNeural", "name": "Elvira (Tây Ban Nha Nữ)", "gender": "Female"},
+            {"id": "es-ES-AlvaroNeural", "name": "Álvaro (Tây Ban Nha Nam)", "gender": "Male"},
+        ],
+        "newsroom_header": "ÚLTIMA HORA MULTIPLATAFORMA",
+        "newsroom_footer": "¡Síguenos para no perderte las últimas noticias!",
+    },
 }
 
 def default_voice_for(lang: str = "vi") -> str:

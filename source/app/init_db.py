@@ -127,6 +127,7 @@ def seed_database(db) -> None:
         "ai_model": settings.AI_MODEL,
         "tts_voice": settings.TTS_VOICE,
         "dedup_threshold": str(settings.DEDUP_FUZZY_THRESHOLD),
+        "setup_completed": "true",
     }
     for k, v in default_settings.items():
         if not db.query(AppSetting).filter_by(key=k).first():

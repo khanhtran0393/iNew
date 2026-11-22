@@ -13,9 +13,9 @@ logger = logging.getLogger("ak_news.auto_video")
 _render_semaphore = asyncio.Semaphore(1)
 
 DEFAULTS = {
-    "auto_video_enabled": "false",
+    "auto_video_enabled": "true",
     "auto_video_only_with_media": "true",
-    "auto_video_max_per_hour": "4"
+    "auto_video_max_per_hour": "60"
 }
 
 
@@ -44,14 +44,14 @@ def get_auto_video_config(db: Session) -> Dict[str, Any]:
     return {
         "enabled": _get(db, "auto_video_enabled").lower() == "true",
         "only_with_media": _get(db, "auto_video_only_with_media").lower() == "true",
-        "max_per_hour": max(0, min(60, int(_get(db, "auto_video_max_per_hour") or 4)))
+        "max_per_hour": max(0, min(1000, int(_get(db, "auto_video_max_per_hour") or 60)))
     }
 
 
 def set_auto_video_config(db: Session, enabled: bool, only_with_media: bool, max_per_hour: int) -> None:
     _set(db, "auto_video_enabled", "true" if enabled else "false")
     _set(db, "auto_video_only_with_media", "true" if only_with_media else "false")
-    _set(db, "auto_video_max_per_hour", str(max(0, min(60, max_per_hour))))
+    _set(db, "auto_video_max_per_hour", str(max(0, min(1000, max_per_hour))))
 
 
 def pick_auto_video_candidates(db: Session, only_with_media: bool = True, limit: int = 5) -> List[int]:
@@ -93,7 +93,7 @@ async def create_video_for_post(post_id: int, mode: str = "manual", language: st
 
     async with _render_semaphore:
         try:
-            res = await execute_smart_video_remix(post_id=post_id)
+            res = await execute_smart_video_remix(post_id=post_id, language=language)
             db = SessionLocal()
             try:
                 rec = db.query(GeneratedVideo).filter_by(id=record_id).first()

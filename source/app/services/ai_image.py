@@ -16,14 +16,16 @@ from app.services.security_crypto import decrypt_secret
 logger = logging.getLogger("ak_news.ai_image")
 
 TASK = "image_gen"
-IMAGE_PROVIDERS = ("gemini", "openai", "pollinations")
+IMAGE_PROVIDERS = ("gemini", "openai", "pollinations", "openrouter", "custom")
 DEFAULT_MODELS = {
     "gemini": ["gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-image"],
     "openai": ["gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"],
-    "pollinations": ["black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"]
+    "pollinations": ["black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"],
+    "openrouter": ["openai/dall-e-3", "black-forest-labs/flux-1-schnell"],
+    "custom": ["dall-e-3", "default"]
 }
 GEMINI_API_REVISION = "2026-05-20"
-ASPECTS = ("9:16", "16:9", "1:1", "4:5", "3:4", "4:3")
+ASPECTS = ("9:16", "16:9", "1:1", "4:5", "3:4", "4:3", "21:9", "9:16_4k", "16:9_4k", "1:1_2k")
 TIMEOUT_S = 60
 PROMPT_SUFFIX = "\n\nYêu cầu: ảnh minh hoạ cho bản tin video, không chứa chữ, không logo, không watermark, không vẽ khuôn mặt nhận ra được của người thật."
 
@@ -48,11 +50,14 @@ async def _gemini(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
         "x-goog-api-key": api_key,
         "Api-Revision": GEMINI_API_REVISION
     }
+    g_aspect = aspect.replace("_4k", "").replace("_2k", "")
+    if g_aspect not in ("9:16", "16:9", "1:1", "4:5", "3:4", "4:3"):
+        g_aspect = "9:16"
     body = {
         "contents": [{"parts": [{"text": prompt + PROMPT_SUFFIX}]}],
         "generationConfig": {
             "responseModalities": ["IMAGE"],
-            "imageConfig": {"aspectRatio": aspect}
+            "imageConfig": {"aspectRatio": g_aspect}
         }
     }
     resp = await client.post(url, headers=headers, json=body, timeout=TIMEOUT_S)
@@ -83,7 +88,14 @@ async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
     size_map = {
         "9:16": "1024x1536",
         "16:9": "1536x1024",
-        "1:1": "1024x1024"
+        "1:1": "1024x1024",
+        "4:5": "1024x1280",
+        "3:4": "768x1024",
+        "4:3": "1024x768",
+        "21:9": "1792x768",
+        "9:16_4k": "1024x1536",
+        "16:9_4k": "1536x1024",
+        "1:1_2k": "1024x1024"
     }
     size = size_map.get(aspect, "1024x1024")
     body = {
@@ -113,9 +125,15 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
         "1:1": (1024, 1024),
         "4:5": (819, 1024),
         "3:4": (768, 1024),
-        "4:3": (1024, 768)
+        "4:3": (1024, 768),
+        "21:9": (1792, 768),
+        "9:16_4k": (1080, 1920),
+        "16:9_4k": (1920, 1080),
+        "1:1_2k": (1536, 1536)
     }
     w, h = dims.get(aspect, (1280, 720))
+    w = min(w, 2048)
+    h = min(h, 2048)
 
     if api_key and api_key != "free":
         url = f"{base_url or 'https://api.pollinations.ai/v1'}/images/generations"
@@ -207,8 +225,11 @@ async def generate_standard(prompt: str, aspect: str = "9:16", topic_id: Optiona
                     logger.info(f"Image model {m} on key #{key_id}")
                     if provider == "gemini":
                         data = await _gemini(client, api_key, m, prompt, aspect)
-                    elif provider == "openai":
-                        data = await _openai(client, api_key, m, prompt, aspect, base_url)
+                    elif provider in ("openai", "openrouter", "custom"):
+                        b_url = base_url
+                        if provider == "openrouter" and not b_url:
+                            b_url = "https://openrouter.ai/api/v1"
+                        data = await _openai(client, api_key, m, prompt, aspect, b_url)
                     elif provider == "pollinations":
                         data = await _pollinations(client, api_key, m, prompt, aspect, base_url)
                     record_key_usage(key_id, success=True)

@@ -43,6 +43,49 @@ def wrap_source(text: str, source_title: str) -> str:
     return f"{header}{clean}"
 
 
+def _collect_ai_candidates(task: Optional[str] = None) -> List[Dict[str, Any]]:
+    candidates = resolve_candidates(task=task)
+    if not candidates:
+        if settings.GEMINI_API_KEY:
+            candidates.append({"key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY, "model": "gemini-2.5-flash"})
+        if settings.OPENAI_API_KEY:
+            candidates.append({"key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini"})
+        if settings.ANTHROPIC_API_KEY:
+            candidates.append({"key_id": 0, "provider": "anthropic", "api_key": settings.ANTHROPIC_API_KEY, "model": "claude-3-5-sonnet-20241022"})
+        if settings.DEEPSEEK_API_KEY:
+            candidates.append({"key_id": 0, "provider": "deepseek", "api_key": settings.DEEPSEEK_API_KEY, "model": "deepseek-chat"})
+        if getattr(settings, "GROQ_API_KEY", ""):
+            candidates.append({"key_id": 0, "provider": "groq", "api_key": settings.GROQ_API_KEY, "model": "llama-3.3-70b-versatile"})
+        if getattr(settings, "OPENROUTER_API_KEY", ""):
+            candidates.append({"key_id": 0, "provider": "openrouter", "api_key": settings.OPENROUTER_API_KEY, "model": "anthropic/claude-3.5-sonnet"})
+    return candidates
+
+
+async def _complete_with_fallback(candidates: List[Dict[str, Any]], prompt: str, max_tokens: int = 2048) -> str:
+    errors = []
+    for cand in candidates:
+        try:
+            res = await complete(
+                provider=cand["provider"],
+                api_key=cand["api_key"],
+                model=cand.get("model"),
+                prompt=prompt,
+                max_tokens=max_tokens,
+                base_url=cand.get("base_url")
+            )
+            if cand.get("key_id"):
+                record_key_usage(cand["key_id"], success=True)
+            return res
+        except Exception as e:
+            errors.append(f"{cand.get('provider')}: {e}")
+            if cand.get("key_id"):
+                record_key_usage(cand["key_id"], success=False)
+            continue
+    if errors:
+        logger.warning(f"All AI candidates failed: {' | '.join(errors)}")
+    return ""
+
+
 async def generate_title_summary(text: str, language: str = "vi") -> Dict[str, str]:
     """
     Generate a title and summary from source text using AI.
@@ -55,7 +98,10 @@ async def generate_title_summary(text: str, language: str = "vi") -> Dict[str, s
         "ja": "日本語 (Tiếng Nhật)",
         "zh": "中文 (Tiếng Trung)",
         "th": "ไทย (Tiếng Thái)",
-        "id": "Bahasa Indonesia"
+        "id": "Bahasa Indonesia",
+        "fr": "Français (Tiếng Pháp)",
+        "de": "Deutsch (Tiếng Đức)",
+        "es": "Español (Tiếng Tây Ban Nha)"
     }
     lang_label = lang_name_map.get(language.lower(), "Tiếng Việt")
 
@@ -66,28 +112,14 @@ async def generate_title_summary(text: str, language: str = "vi") -> Dict[str, s
 Ngôn ngữ đầu ra: {lang_label}
 Định dạng JSON: {{"title": "...", "summary": "..."}}"""
 
-    candidates = resolve_candidates()
-    if not candidates:
-        if settings.GEMINI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY, "model": "gemini-1.5-flash"})
-        elif settings.OPENAI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini"})
-
+    candidates = _collect_ai_candidates("rewrite")
     if not candidates:
         return {"title": "Chưa cấu hình API key AI", "summary": "Vui lòng vào mục Cài đặt AI để thêm key (Google Gemini, OpenAI, Claude hoặc DeepSeek)."}
 
-    cand = candidates[0]
     prompt_full = f"{system_prompt}\n\nNỘI DUNG NGUỒN:\n{text}"
-
-    res = await complete(
-        provider=cand["provider"],
-        api_key=cand["api_key"],
-        model=cand["model"],
-        prompt=prompt_full,
-        max_tokens=512
-    )
-    if cand.get("key_id"):
-        record_key_usage(cand["key_id"], success=True)
+    res = await _complete_with_fallback(candidates, prompt_full, max_tokens=512)
+    if not res:
+        return {"title": "Lỗi kết nối AI", "summary": "Không thể kết nối tới các nhà cung cấp AI đã cấu hình."}
 
     # Parse JSON response
     import json
@@ -180,7 +212,10 @@ async def generate_integrated_script(
         "ja": "日本語 (Tiếng Nhật)",
         "zh": "中文 (Tiếng Trung)",
         "th": "ไทย (Tiếng Thái)",
-        "id": "Bahasa Indonesia"
+        "id": "Bahasa Indonesia",
+        "fr": "Français (Tiếng Pháp)",
+        "de": "Deutsch (Tiếng Đức)",
+        "es": "Español (Tiếng Tây Ban Nha)"
     }
     lang_label = lang_name_map.get(language.lower(), "Tiếng Việt")
     length_instruction = get_length_instruction(script_length, custom_minutes)
@@ -230,31 +265,14 @@ YÊU CẦU ĐỊNH DẠNG ĐẦU RA (Rõ ràng, chuyên nghiệp, dễ sử dụ
 #tintuc #thoisu ...
 """
 
-    candidates = resolve_candidates()
-    if not candidates:
-        if settings.GEMINI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY, "model": "gemini-1.5-flash"})
-        elif settings.OPENAI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini"})
-
+    candidates = _collect_ai_candidates("auto_video")
     if not candidates:
         return "Chưa cấu hình API key AI. Vui lòng vào mục Cài đặt AI để thêm key (Google Gemini, OpenAI, Claude hoặc DeepSeek)."
 
-    cand = candidates[0]
     prompt_full = f"{system_prompt}\n\nNỘI DUNG NGUỒN CẦN XỬ LÝ:\n{text}"
-    
     max_tokens = 4096 if script_length in ("podcast_10_15m", "custom") else 2048
-
-    res = await complete(
-        provider=cand["provider"],
-        api_key=cand["api_key"],
-        model=cand["model"],
-        prompt=prompt_full,
-        max_tokens=max_tokens
-    )
-    if cand.get("key_id"):
-        record_key_usage(cand["key_id"], success=True)
-    return res
+    res = await _complete_with_fallback(candidates, prompt_full, max_tokens=max_tokens)
+    return res or "Lỗi kết nối tới nhà cung cấp AI."
 
 
 def _parse_scenes_from_structured_script(text: str, aspect_ratio: str = "9:16") -> List[Dict[str, Any]]:
@@ -319,29 +337,14 @@ Trả về ĐÚNG VÀ DUY NHẤT một mảng JSON nằm trong khối ```json ..
   }}
 ]
 """
-    candidates = resolve_candidates()
-    if not candidates:
-        if settings.GEMINI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY, "model": "gemini-1.5-flash"})
-        elif settings.OPENAI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini"})
-
+    candidates = _collect_ai_candidates("video_summary")
     if not candidates:
         return []
 
-    cand = candidates[0]
     prompt_full = f"{system_prompt}\n\nKỊCH BẢN ĐẦU VÀO:\n{script_text}"
-
-    raw = await complete(
-        provider=cand["provider"],
-        api_key=cand["api_key"],
-        model=cand["model"],
-        prompt=prompt_full,
-        max_tokens=3000
-    )
-
-    if cand.get("key_id"):
-        record_key_usage(cand["key_id"], success=True)
+    raw = await _complete_with_fallback(candidates, prompt_full, max_tokens=3000)
+    if not raw:
+        return []
 
     # Extract JSON array
     try:
@@ -383,24 +386,10 @@ async def run_ai_action(action: str, text: str, user_id: Optional[int] = None, *
     }
     prompt_prefix = prompts.get(action, "Phân tích bài viết sau:\n\n")
 
-    candidates = resolve_candidates()
-    if not candidates:
-        if settings.GEMINI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY, "model": "gemini-1.5-flash"})
-        elif settings.OPENAI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini"})
-
+    task_code = action if action in ("rewrite", "verify", "auto_video", "smart_crop", "image_gen", "media_describe", "video_summary") else "rewrite"
+    candidates = _collect_ai_candidates(task_code)
     if not candidates:
         return "Chưa cấu hình API key AI. Vui lòng vào mục Cài đặt AI để thêm key."
 
-    cand = candidates[0]
-    res = await complete(
-        provider=cand["provider"],
-        api_key=cand["api_key"],
-        model=cand["model"],
-        prompt=f"{prompt_prefix}{text}",
-        max_tokens=2048
-    )
-    if cand.get("key_id"):
-        record_key_usage(cand["key_id"], success=True)
-    return res
+    res = await _complete_with_fallback(candidates, f"{prompt_prefix}{text}", max_tokens=2048)
+    return res or "Lỗi kết nối tới nhà cung cấp AI."

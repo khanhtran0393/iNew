@@ -18,11 +18,11 @@ logger = logging.getLogger("ak_news.article_fetcher")
 
 MIN_TEXT_CHARS = 100
 MAX_TEXT_CHARS = 50000
-MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_HTML_BYTES = 15 * 1024 * 1024  # 15 MB
 LOOKBACK_DAYS = 7
 RETRY_MARK_KEY = "article_fetcher_last_retry"
-CONCURRENCY = 3
-BATCH = 10
+CONCURRENCY = 8
+BATCH = 25
 
 BROWSER_HEADERS = {
     "User-Agent": (

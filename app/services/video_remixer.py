@@ -93,7 +93,10 @@ def _local_media_paths(post: RawPost) -> Tuple[Optional[str], List[str]]:
 async def execute_smart_video_remix(
     post_id: int,
     script_data: Optional[Dict[str, Any]] = None,
-    language: str = "vi"
+    language: str = "vi",
+    burn_subtitles: bool = True,
+    aspect_ratio: str = "9:16",
+    voice_key: Optional[str] = None
 ) -> Dict[str, Any]:
     db = SessionLocal()
     try:
@@ -105,34 +108,61 @@ async def execute_smart_video_remix(
         hook_title = post.title or "Tin tức mới"
         voiceover_text = post.resolved_text or hook_title
 
+        dims_map = {
+            "9:16": (1080, 1920),
+            "16:9": (1920, 1080),
+            "1:1": (1080, 1080),
+            "4:5": (1080, 1350),
+            "3:4": (1080, 1440),
+            "4:3": (1440, 1080),
+            "9:16_4k": (2160, 3840),
+            "16:9_4k": (3840, 2160),
+            "1:1_2k": (2160, 2160),
+            "21:9": (2560, 1080),
+        }
+        w, h = dims_map.get(aspect_ratio, (1080, 1920))
+        font_size = 46 if h >= 3840 else (34 if h >= 2160 else 22)
+        outline_sz = 4 if h >= 2160 else 2
+
         out_dir = settings.final_outputs_dir / f"post_{post_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
         final_mp4 = out_dir / "remix.mp4"
 
-        # Voiceover audio
+        # Voiceover audio & subtitles
         audio_path = out_dir / "voiceover.mp3"
+        from app.services.voice_studio import clean_voiceover_script
+        clean_speech = clean_voiceover_script(voiceover_text)
+        if not clean_speech.strip():
+            clean_speech = voiceover_text
+        max_chars = getattr(settings, "VOICE_MAX_TEXT_CHARS", 10000)
+        clean_speech = clean_speech[:max_chars]
+
         try:
             from app.services.voice_studio import synthesize_to_file
-            voice = video_languages.default_voice_for(language)
-            await synthesize_to_file(voiceover_text[:500], voice, audio_path)
+            voice = voice_key or video_languages.default_voice_for(language)
+            await synthesize_to_file(clean_speech, voice, audio_path)
             total_duration = get_media_duration_seconds(str(audio_path))
         except Exception as e:
             logger.warning(f"Voiceover synthesis fallback: {e}")
             total_duration = 10.0
 
         srt_path = out_dir / "subtitles.srt"
-        generate_srt_subtitles(voiceover_text[:500], total_duration, srt_path)
+        generate_srt_subtitles(clean_speech, total_duration, srt_path)
 
         # Build video using ffmpeg
         bg_input = None
         if local_video and os.path.exists(local_video):
+            f_complex = f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:20[bg];[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2"
+            if burn_subtitles and srt_path.exists():
+                f_complex += f",subtitles={srt_path.name}:force_style='FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline={outline_sz}'"
+            f_complex += "[v]"
             cmd = [
                 proc.FFMPEG_BIN,
                 "-y",
                 "-stream_loop", "-1",
                 "-i", str(local_video),
                 "-i", str(audio_path),
-                "-filter_complex", "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:20[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[v]",
+                "-filter_complex", f_complex,
                 "-map", "[v]",
                 "-map", "1:a:0",
                 "-c:v", "libx264",
@@ -148,8 +178,12 @@ async def execute_smart_video_remix(
             else:
                 from app.services.video_producer import create_title_card
                 title_png = out_dir / "title_card.png"
-                create_title_card(hook_title, source_name="iNew", output_path=title_png)
+                create_title_card(hook_title, source_name="iNew", width=w, height=h, output_path=title_png)
                 bg_input = str(title_png)
+
+            vf_filter = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
+            if burn_subtitles and srt_path.exists():
+                vf_filter += f",subtitles={srt_path.name}:force_style='FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline={outline_sz}'"
 
             cmd = [
                 proc.FFMPEG_BIN,
@@ -157,7 +191,7 @@ async def execute_smart_video_remix(
                 "-loop", "1",
                 "-i", bg_input,
                 "-i", str(audio_path),
-                "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                "-vf", vf_filter,
                 "-c:v", "libx264",
                 "-tune", "stillimage",
                 "-c:a", "aac",
@@ -167,7 +201,7 @@ async def execute_smart_video_remix(
             ]
 
         try:
-            p_res = proc.run(cmd)
+            p_res = proc.run(cmd, cwd=str(out_dir))
             if p_res.returncode != 0 or not final_mp4.exists():
                 logger.warning(f"FFmpeg remix warning: {p_res.stderr}")
                 if not final_mp4.exists() and bg_input and os.path.exists(bg_input):
@@ -175,7 +209,7 @@ async def execute_smart_video_remix(
                         proc.FFMPEG_BIN, "-y",
                         "-loop", "1", "-i", bg_input,
                         "-t", "3",
-                        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
                         str(final_mp4)
                     ])
@@ -189,7 +223,7 @@ async def execute_smart_video_remix(
                         proc.FFMPEG_BIN, "-y",
                         "-loop", "1", "-i", bg_input,
                         "-t", "3",
-                        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
                         str(final_mp4)
                     ])
@@ -231,7 +265,7 @@ async def execute_smart_video_remix(
             "hook_title": hook_title,
             "script": {
                 "hook_title": hook_title,
-                "voiceover": voiceover_text[:500]
+                "voiceover": clean_speech
             }
         }
     finally:

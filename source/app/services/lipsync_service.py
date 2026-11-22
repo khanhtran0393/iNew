@@ -325,7 +325,19 @@ def composite_video(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    w, h = (1080, 1920) if aspect_ratio == "9:16" else (1920, 1080)
+    aspect_map = {
+        "9:16": (1080, 1920),
+        "16:9": (1920, 1080),
+        "1:1": (1080, 1080),
+        "4:5": (1080, 1350),
+        "3:4": (1080, 1440),
+        "4:3": (1440, 1080),
+        "9:16_4k": (2160, 3840),
+        "16:9_4k": (3840, 2160),
+        "1:1_2k": (2160, 2160),
+        "21:9": (2560, 1080),
+    }
+    w, h = aspect_map.get(aspect_ratio, (1080, 1920) if aspect_ratio == "9:16" else (1920, 1080))
 
     if not background_media_path or not background_media_path.exists():
         # Just scale talking video
@@ -341,7 +353,8 @@ def composite_video(
         ]
     else:
         # PiP Overlay
-        filter_complex = f"[1:v]scale={w//3}:{h//3}[mc];[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2[bg];[bg][mc]overlay=W-w-30:H-h-100:shortest=1[v]"
+        overlay_pos = "30:H-h-100" if layout == LAYOUT_PIP_BL else "W-w-30:H-h-100"
+        filter_complex = f"[1:v]scale={w//3}:{h//3}[mc];[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2[bg];[bg][mc]overlay={overlay_pos}:shortest=1[v]"
         cmd = [
             FFMPEG_BIN,
             "-y",

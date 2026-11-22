@@ -13,12 +13,12 @@ from PIL import Image, ImageOps
 
 from app.config import settings
 
-MAX_IMAGE_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_BYTES = 50 * 1024 * 1024
 MAX_IMAGE_SIDE = 4096
-MAX_PROJECT_BYTES = 5 * 1024 * 1024
-MAX_LAYERS = 50
-MAX_LAYERS_TOTAL_BYTES = 50 * 1024 * 1024
-MAX_TEMPLATES = 100
+MAX_PROJECT_BYTES = 20 * 1024 * 1024
+MAX_LAYERS = 100
+MAX_LAYERS_TOTAL_BYTES = 100 * 1024 * 1024
+MAX_TEMPLATES = 500
 _TEMPLATE_ID = re.compile(r"^[0-9a-f]{12}$")
 LOCAL_IMAGE_PREFIXES = ("/media/download?path=", "/static/")
 
@@ -67,7 +67,7 @@ def _asset_record(path: Path) -> Dict[str, Any]:
 
 def save_image(post_id: Optional[int], data: bytes, kind: str = "image") -> Dict[str, Any]:
     if len(data) > MAX_IMAGE_BYTES:
-        raise StudioError("Ảnh lớn hơn 15 MB: hãy chọn ảnh nhỏ hơn.")
+        raise StudioError("Ảnh lớn hơn 50 MB: hãy chọn ảnh nhỏ hơn.")
     try:
         img = Image.open(BytesIO(data))
         img.load()

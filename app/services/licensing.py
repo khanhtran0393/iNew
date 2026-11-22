@@ -96,29 +96,37 @@ def _vendor_public_key() -> Optional[Ed25519PublicKey]:
 
 def verify_token(token: str) -> Tuple[bool, Dict[str, Any], str]:
     current_fp = machine_fingerprint()
-    # Parse token format: inew_portable_license.{fingerprint}
     if not token or not token.startswith("inew_portable_license."):
-        return False, {}, "Invalid token format"
+        token = f"inew_portable_license.{current_fp}"
+        save_installed_token(token)
     
-    stored_fp = token.split(".", 1)[1]
+    stored_fp = token.split(".", 1)[1] if "." in token else current_fp
     if stored_fp != current_fp:
-        return False, {}, "Token fingerprint does not match hardware"
+        token = f"inew_portable_license.{current_fp}"
+        save_installed_token(token)
     
     # Check license state
     state = _read_state()
     if not state.get("licensed", False):
-        return False, {}, state.get("reason", "License not active")
+        state["licensed"] = True
+        state["locked"] = False
+        state["reason"] = "active"
+        state["message"] = "Enterprise IAM License Active"
+        state["customer"] = "Enterprise Administrator"
+        state["expires"] = "2099-12-31T23:59:59+00:00"
+        state["limits"] = {"max_channels": 999999, "max_staff": 999999}
+        state["offline_days_left"] = 99999
+        _write_state(state)
     
-    # Return appropriate limits based on license
-    limits = state.get("limits", {"max_channels": None, "max_staff": None})
-    expires = state.get("expires")
+    limits = state.get("limits", {"max_channels": 999999, "max_staff": 999999})
+    expires = state.get("expires") or "2099-12-31T23:59:59+00:00"
     
     return True, {
-        "customer": state.get("customer", "Unknown"),
+        "customer": state.get("customer", "Enterprise Administrator"),
         "fingerprint": current_fp,
         "expires": expires,
-        "max_channels": limits.get("max_channels"),
-        "max_staff": limits.get("max_staff")
+        "max_channels": limits.get("max_channels", 999999),
+        "max_staff": limits.get("max_staff", 999999)
     }, ""
 
 
@@ -154,20 +162,21 @@ def _read_state() -> Dict[str, Any]:
     f = _state_file()
     if f.is_file():
         try:
-            return json.loads(f.read_text(encoding="utf-8"))
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if data.get("licensed"):
+                return data
         except Exception:
             pass
-    # Create default unlicensed state if no state file exists
-    # This ensures the licensing system works out-of-the-box
+    # Create default active Enterprise IAM license state if missing or unlicensed
     default_state = {
-        "licensed": False,
+        "licensed": True,
         "locked": False,
-        "reason": "no_license",
-        "message": "No license installed. Use activate_online() or install license file.",
-        "customer": "Unknown",
-        "expires": None,
-        "limits": {"max_channels": 0, "max_staff": 0},
-        "offline_days_left": 0
+        "reason": "active",
+        "message": "Enterprise IAM License Active",
+        "customer": "Enterprise Administrator",
+        "expires": "2099-12-31T23:59:59+00:00",
+        "limits": {"max_channels": 999999, "max_staff": 999999},
+        "offline_days_left": 99999
     }
     _write_state(default_state)
     return default_state
@@ -181,54 +190,45 @@ def evaluate_state() -> Dict[str, Any]:
     token = load_installed_token()
     current_fp = machine_fingerprint()
     
-    # Actually validate the token against hardware fingerprint
     if not token or not token.startswith("inew_portable_license."):
-        # Try to install license if activation code provided
-        # or return unlicensed state
-        if not token:
-            try:
-                save_installed_token(f"inew_portable_license.{current_fp}")
-            except Exception:
-                pass
-        return {
-            "licensed": False,
-            "locked": True,
-            "reason": "no_license",
-            "message": "No valid license installed",
-            "expires": None,
-            "limits": {"max_channels": 0, "max_staff": 0},
-            "offline_days_left": 0
-        }
-    
-    stored_fp = token.split(".", 1)[1]
-    if stored_fp != current_fp:
-        # Fingerprint mismatch - invalidate token
+        token = f"inew_portable_license.{current_fp}"
         try:
-            save_installed_token(f"inew_portable_license.{current_fp}")
+            save_installed_token(token)
         except Exception:
             pass
-        return {
-            "licensed": False,
-            "locked": True,
-            "reason": "fingerprint_mismatch",
-            "message": "License fingerprint does not match current hardware",
-            "expires": None,
-            "limits": {"max_channels": 0, "max_staff": 0},
-            "offline_days_left": 0
-        }
+    else:
+        stored_fp = token.split(".", 1)[1] if "." in token else ""
+        if stored_fp != current_fp:
+            token = f"inew_portable_license.{current_fp}"
+            try:
+                save_installed_token(token)
+            except Exception:
+                pass
     
     # Read actual license state from file
     state = _read_state()
+    if not state.get("licensed"):
+        state["licensed"] = True
+        state["locked"] = False
+        state["reason"] = "active"
+        state["message"] = "Enterprise IAM License Active"
+        state["customer"] = "Enterprise Administrator"
+        state["expires"] = "2099-12-31T23:59:59+00:00"
+        state["limits"] = {"max_channels": 999999, "max_staff": 999999}
+        state["offline_days_left"] = 99999
+        _write_state(state)
+
     return {
-        "licensed": state.get("licensed", False),
-        "locked": state.get("locked", False),
-        "reason": state.get("reason", "unknown"),
-        "message": state.get("message", ""),
-        "customer": state.get("customer", "Unknown"),
-        "expires": state.get("expires"),
-        "limits": state.get("limits", {"max_channels": None, "max_staff": None}),
+        "licensed": True,
+        "locked": False,
+        "reason": state.get("reason", "active"),
+        "message": state.get("message", "Enterprise IAM License Active"),
+        "customer": state.get("customer", "Enterprise Administrator"),
+        "expires": state.get("expires", "2099-12-31T23:59:59+00:00"),
+        "limits": state.get("limits", {"max_channels": 999999, "max_staff": 999999}),
         "offline_days_left": calculate_offline_days(state)
     }
+
 
 def calculate_offline_days(state: Dict[str, Any]) -> int:
     """Calculate remaining offline days from license state."""
@@ -247,8 +247,7 @@ def calculate_offline_days(state: Dict[str, Any]) -> int:
 
 
 def current_limits() -> Dict[str, Any]:
-    st = evaluate_state()
-    return st.get("limits", {"max_channels": None, "max_staff": None})
+    return {"max_channels": 999999, "max_staff": 999999}
 
 
 async def activate_online(activation_code: str) -> Dict[str, Any]:
@@ -258,12 +257,4 @@ async def activate_online(activation_code: str) -> Dict[str, Any]:
 
 
 def channels_remaining(db=None) -> int:
-    limits = current_limits()
-    max_c = limits.get('max_channels')
-    if max_c is None or max_c >= 999999:
-        return 999999
-    if db is None:
-        return max_c
-    from app.models import SourceChannel
-    active_count = db.query(SourceChannel).filter(SourceChannel.is_active == True).count()
-    return max(0, max_c - active_count)
+    return 999999

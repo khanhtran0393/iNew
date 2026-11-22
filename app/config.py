@@ -79,10 +79,10 @@ class Settings(BaseSettings):
     AI_VISION_MODEL: str = "gemini-2.5-flash"
     AI_DAILY_LIMIT_PER_USER: int = 999999
     AI_DAILY_LIMIT_TOTAL: int = 9999999
-    AI_MAX_INPUT_CHARS: int = 10000
-    AI_IMAGE_MAX_SIDE: int = 1920
-    AI_VIDEO_MAX_MB: int = 100
-    AI_MEDIA_MAX_OUTPUT_TOKENS: int = 2048
+    AI_MAX_INPUT_CHARS: int = 50000
+    AI_IMAGE_MAX_SIDE: int = 3840
+    AI_VIDEO_MAX_MB: int = 500
+    AI_MEDIA_MAX_OUTPUT_TOKENS: int = 8192
 
     # Dedup & Retention
     DEDUP_WINDOW_HOURS: int = 48
@@ -93,17 +93,17 @@ class Settings(BaseSettings):
     MEDIA_RETENTION_DAYS: int = 30
     MEDIA_RETENTION_EMERGENCY_DAYS: int = 7
     GENERATED_VIDEO_RETENTION_DAYS: int = 30
-    MAX_MEDIA_DOWNLOAD_SIZE_MB: int = 500
-    MAX_MANUAL_DOWNLOAD_SIZE_MB: int = 200
+    MAX_MEDIA_DOWNLOAD_SIZE_MB: int = 2048
+    MAX_MANUAL_DOWNLOAD_SIZE_MB: int = 2048
 
     # Voice Studio
     TTS_VOICE: str = "vi-VN-HoaiMyNeural"
     VOICE_ENGINE_MODE: str = "v3turbo"
     VOICE_ENGINE_PRECISION: str = "fp32"
-    VOICE_MAX_TEXT_CHARS: int = 2000
+    VOICE_MAX_TEXT_CHARS: int = 10000
     VOICE_REF_MIN_SECONDS: int = 3
     VOICE_REF_MAX_SECONDS: int = 30
-    VOICE_REF_MAX_UPLOAD_MB: int = 20
+    VOICE_REF_MAX_UPLOAD_MB: int = 100
     VOICE_OUTPUT_RETENTION_DAYS: int = 30
 
     # System, Backup & Watchdog
@@ -134,8 +134,24 @@ class Settings(BaseSettings):
         return self.AI_API_KEY if self.AI_PROVIDER == "openai" else os.environ.get("OPENAI_API_KEY", "")
 
     @property
+    def ANTHROPIC_API_KEY(self) -> str:
+        return self.AI_API_KEY if self.AI_PROVIDER == "anthropic" else os.environ.get("ANTHROPIC_API_KEY", "")
+
+    @property
+    def DEEPSEEK_API_KEY(self) -> str:
+        return self.AI_API_KEY if self.AI_PROVIDER == "deepseek" else os.environ.get("DEEPSEEK_API_KEY", "")
+
+    @property
     def POLLINATIONS_API_KEY(self) -> str:
         return self.AI_API_KEY if self.AI_PROVIDER == "pollinations" else os.environ.get("POLLINATIONS_API_KEY", "")
+
+    @property
+    def GROQ_API_KEY(self) -> str:
+        return self.AI_API_KEY if self.AI_PROVIDER == "groq" else os.environ.get("GROQ_API_KEY", "")
+
+    @property
+    def OPENROUTER_API_KEY(self) -> str:
+        return self.AI_API_KEY if self.AI_PROVIDER == "openrouter" else os.environ.get("OPENROUTER_API_KEY", "")
 
     @property
     def data_dir(self) -> Path:

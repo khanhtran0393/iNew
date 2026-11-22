@@ -39,7 +39,8 @@ async def check_for_updates(force: bool = False) -> Dict[str, Any]:
         "published_at": "",
     }
 
-    update_url = getattr(settings, "UPDATE_CHECK_URL", "https://api.github.com/repos/inew-news/inew-app/releases/latest")
+    default_update_url = f"https://api.github.com/repos/{getattr(settings, 'UPDATE_REPO', 'dienmoc86/iNew-releases')}/releases/latest"
+    update_url = getattr(settings, "UPDATE_CHECK_URL", default_update_url)
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
             resp = await client.get(

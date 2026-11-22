@@ -32,42 +32,140 @@ def ai_config_page(
     providers = {
         "gemini": {
             "name": "Google Gemini",
-            "models": ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp"],
+            "models": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash-exp", "gemini-1.5-flash", "gemini-1.5-pro"],
             "url": "https://aistudio.google.com/",
+            "icon": "💎",
+            "vision": True,
+            "video": True,
         },
         "openai": {
             "name": "OpenAI (ChatGPT)",
-            "models": ["gpt-4o-mini", "gpt-4o"],
+            "models": ["gpt-4o", "gpt-4o-mini", "o1", "o1-mini", "o3-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
             "url": "https://platform.openai.com/api-keys",
+            "icon": "⚡",
+            "vision": True,
+            "video": False,
         },
         "anthropic": {
             "name": "Anthropic Claude",
-            "models": ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"],
+            "models": ["claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
             "url": "https://console.anthropic.com/",
+            "icon": "🧠",
+            "vision": True,
+            "video": False,
         },
         "deepseek": {
             "name": "DeepSeek",
-            "models": ["deepseek-chat", "deepseek-reasoner"],
+            "models": ["deepseek-chat", "deepseek-reasoner", "deepseek-r1"],
             "url": "https://platform.deepseek.com/",
+            "icon": "🐋",
+            "vision": False,
+            "video": False,
         },
+        "openrouter": {
+            "name": "OpenRouter (Multi-Model Hub)",
+            "models": ["anthropic/claude-3.5-sonnet", "openai/gpt-4o", "deepseek/deepseek-r1", "meta-llama/llama-3.3-70b-instruct"],
+            "url": "https://openrouter.ai/keys",
+            "icon": "🌐",
+            "vision": True,
+            "video": False,
+        },
+        "groq": {
+            "name": "Groq (Ultra-Fast LPU)",
+            "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+            "url": "https://console.groq.com/keys",
+            "icon": "🚀",
+            "vision": False,
+            "video": False,
+        },
+        "pollinations": {
+            "name": "Pollinations AI (Image & Text)",
+            "models": ["black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev", "openai"],
+            "url": "https://pollinations.ai/",
+            "icon": "🌸",
+            "vision": False,
+            "video": False,
+        },
+        "ollama": {
+            "name": "Ollama (Offline Local)",
+            "models": ["llama3.2", "qwen2.5", "deepseek-r1:8b", "mistral"],
+            "url": "http://localhost:11434/",
+            "icon": "🦙",
+            "vision": True,
+            "video": False,
+        },
+        "custom": {
+            "name": "OpenAI-Compatible Custom",
+            "models": ["custom-model"],
+            "url": "",
+            "icon": "🔧",
+            "vision": True,
+            "video": False,
+        }
     }
+
+    tasks = [
+        {"code": "rewrite", "name": "Biên tập lại tin tức", "desc": "Viết lại tiêu đề và nội dung ngắn gọn"},
+        {"code": "verify", "name": "Kiểm chứng & đối chiếu", "desc": "Đối chiếu sự thật và cảnh báo tin giả"},
+        {"code": "auto_video", "name": "Dựng kịch bản video ngắn", "desc": "Tạo kịch bản TikTok/Reels/Shorts 9:16"},
+        {"code": "smart_crop", "name": "Phân tích ảnh / Smart Crop", "desc": "Xác định trọng tâm ảnh và tiêu điểm"},
+        {"code": "image_gen", "name": "Tạo ảnh minh họa (Image Gen)", "desc": "Sinh ảnh minh họa cho bài viết qua AI"},
+        {"code": "media_describe", "name": "Mô tả ảnh & OCR", "desc": "Đọc văn bản và mô tả chi tiết hình ảnh"},
+        {"code": "video_summary", "name": "Tóm tắt & phân cảnh Video", "desc": "Trích xuất mốc sự kiện và tóm tắt video"},
+    ]
 
     purposes = [
         {"code": "rewrite", "label": "Biên tập lại tin tức", "desc": "Viết lại tiêu đề và nội dung ngắn gọn"},
         {"code": "verify", "label": "Kiểm chứng & đối chiếu", "desc": "Đối chiếu sự thật và cảnh báo tin giả"},
         {"code": "auto_video", "label": "Dựng kịch bản video ngắn", "desc": "Tạo kịch bản TikTok/Reels/Shorts 9:16"},
         {"code": "smart_crop", "label": "Phân tích ảnh / Smart Crop", "desc": "Xác định trọng tâm ảnh và tiêu điểm"},
+        {"code": "image_gen", "label": "Tạo ảnh minh họa (Image Gen)", "desc": "Sinh ảnh minh họa cho bài viết qua AI"},
+        {"code": "media_describe", "label": "Mô tả ảnh & OCR", "desc": "Đọc văn bản và mô tả chi tiết hình ảnh"},
+        {"code": "video_summary", "label": "Tóm tắt & phân cảnh Video", "desc": "Trích xuất mốc sự kiện và tóm tắt video"},
     ]
 
+    keys_data = []
+    for k in keys:
+        p_info = providers.get(k.provider, providers.get("custom", {"name": k.provider, "icon": "🤖"}))
+        raw_key = ""
+        try:
+            from app.services.security_crypto import decrypt_secret
+            raw_key = decrypt_secret(k.api_key_encrypted)
+        except Exception:
+            pass
+        masked = f"{raw_key[:7]}...{raw_key[-4:]}" if len(raw_key) > 11 else "••••••••••••"
+        keys_data.append({
+            "obj": k,
+            "meta": {
+                "icon": p_info.get("icon", "🤖"),
+                "name": p_info.get("name", k.provider.title())
+            },
+            "masked_key": masked
+        })
+
     routes_rows = db.query(AiTaskRoute).all()
-    routes = {r.purpose: {"provider": r.provider, "model": r.model} for r in routes_rows}
-    if not routes:
-        routes = {
-            "rewrite": {"provider": "gemini", "model": "gemini-1.5-flash"},
-            "verify": {"provider": "gemini", "model": "gemini-1.5-pro"},
-            "auto_video": {"provider": "gemini", "model": "gemini-1.5-flash"},
-            "smart_crop": {"provider": "gemini", "model": "gemini-1.5-flash"},
-        }
+    routes = {}
+    import json
+    for r in routes_rows:
+        pk_id = None
+        slot1 = None
+        if r.custom_system_instruction:
+            try:
+                meta = json.loads(r.custom_system_instruction)
+                pk_id = meta.get("primary_key_id")
+                if meta.get("backup_key_id"):
+                    slot1 = {
+                        "ai_key_id": meta.get("backup_key_id"),
+                        "model": meta.get("backup_model", ""),
+                        "provider": meta.get("backup_provider", "")
+                    }
+            except Exception:
+                pass
+        if not pk_id:
+            matched_key = db.query(AiApiKey).filter_by(provider=r.provider).first()
+            pk_id = matched_key.id if matched_key else None
+        slot0 = {"ai_key_id": pk_id, "model": r.model, "provider": r.provider}
+        routes[r.task_code] = [slot0, slot1] if slot1 else [slot0]
 
     from app.services.flow_service import get_flow_accounts, get_flow_config
 
@@ -80,6 +178,8 @@ def ai_config_page(
         "request": request,
         "current_user": user,
         "ai_keys": keys,
+        "keys_data": keys_data,
+        "tasks": tasks,
         "total_keys": len(keys),
         "active_keys": len(active_keys),
         "total_calls": 0,
@@ -227,17 +327,65 @@ def ai_key_toggle(key_id: int, user: User = Depends(require_admin), db: Session 
 
 
 @router.post("/settings/ai-routes/save")
-def ai_routes_save(request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    # Simple redirect back
+async def ai_routes_save(request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    form_data = await request.form()
+    task_codes = ["rewrite", "verify", "auto_video", "smart_crop", "image_gen", "media_describe", "video_summary"]
+    import json
+    for code in task_codes:
+        key_id_raw0 = form_data.get(f"{code}__key0")
+        model_raw0 = form_data.get(f"{code}__model0")
+        key_id_raw1 = form_data.get(f"{code}__key1")
+        model_raw1 = form_data.get(f"{code}__model1")
+
+        route = db.query(AiTaskRoute).filter_by(task_code=code).first()
+        if not key_id_raw0:
+            if route:
+                db.delete(route)
+            continue
+
+        try:
+            kid0 = int(key_id_raw0)
+            k0 = db.query(AiApiKey).filter_by(id=kid0).first()
+            if k0:
+                prov0 = k0.provider
+                mod0 = str(model_raw0).strip() if model_raw0 else (k0.model or "default")
+
+                meta: Dict[str, Any] = {"primary_key_id": kid0}
+                if key_id_raw1:
+                    try:
+                        kid1 = int(key_id_raw1)
+                        k1 = db.query(AiApiKey).filter_by(id=kid1).first()
+                        if k1:
+                            meta["backup_key_id"] = kid1
+                            meta["backup_provider"] = k1.provider
+                            meta["backup_model"] = str(model_raw1).strip() if model_raw1 else (k1.model or "default")
+                    except Exception:
+                        pass
+
+                instruction = json.dumps(meta, ensure_ascii=False)
+                if not route:
+                    route = AiTaskRoute(task_code=code, provider=prov0, model=mod0, custom_system_instruction=instruction)
+                    db.add(route)
+                else:
+                    route.provider = prov0
+                    route.model = mod0
+                    route.custom_system_instruction = instruction
+        except Exception as e:
+            logger.warning(f"Error saving route for {code}: {e}")
+    try:
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Commit error in ai_routes_save: {e}")
     return RedirectResponse(url="/settings/ai", status_code=303)
 
 
 @router.post("/settings/auto-video/save")
 @router.post("/auto-video/save")
 def auto_video_save(
-    enabled: bool = Form(False),
+    enabled: bool = Form(True),
     only_with_media: bool = Form(False),
-    max_per_hour: int = Form(4),
+    max_per_hour: int = Form(60),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
@@ -292,9 +440,12 @@ def publish_target_toggle(target_id: int, user: User = Depends(require_admin), d
 def get_ai_models(body: Optional[Dict[str, Any]] = Body(None)):
     all_models = {
         "gemini": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp"],
-        "openai": ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"],
-        "anthropic": ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"],
-        "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+        "openai": ["gpt-4o", "gpt-4o-mini", "o1", "o1-mini", "o3-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
+        "anthropic": ["claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
+        "deepseek": ["deepseek-chat", "deepseek-reasoner", "deepseek-r1"],
+        "openrouter": ["anthropic/claude-3.5-sonnet", "openai/gpt-4o", "deepseek/deepseek-r1", "meta-llama/llama-3.3-70b-instruct"],
+        "groq": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+        "ollama": ["llama3.2", "qwen2.5", "deepseek-r1:8b", "mistral"],
     }
     provider = (body or {}).get("provider", "")
     models_list = all_models.get(provider, [])
@@ -316,7 +467,7 @@ async def ai_key_test_direct(
     user: User = Depends(require_admin)
 ):
     try:
-        res = await complete("Xin chào, hãy trả lời ngắn gọn: OK", provider=provider, api_key=api_key)
+        res = await complete(provider=provider, api_key=api_key, prompt="Xin chào, hãy trả lời ngắn gọn: OK")
         return {"ok": True, "success": True, "response": res, "message": "Thành công"}
     except Exception as e:
         return {"ok": False, "success": False, "error": str(e), "message": str(e)}
@@ -336,7 +487,7 @@ async def ai_key_test_by_id(
     try:
         t0 = time.time()
         raw_key = decrypt_secret(k.api_key_encrypted)
-        res = await complete("Xin chào, hãy trả lời ngắn gọn: OK", provider=k.provider, api_key=raw_key)
+        res = await complete(provider=k.provider, api_key=raw_key, prompt="Xin chào, hãy trả lời ngắn gọn: OK")
         latency = int((time.time() - t0) * 1000)
         return {"ok": True, "success": True, "response": res, "latency_ms": latency, "message": "Thành công"}
     except Exception as e:

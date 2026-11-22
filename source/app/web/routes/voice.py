@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.config import settings
 from app.models import User, VoiceProfile, VoiceJob
 from app.web.templating import templates
 from app.web.auth import get_current_user
@@ -48,10 +49,11 @@ def voice_studio_view(
             "voices": voices,
             "default_voice": default_voice_for("vi"),
             "video_languages": video_languages,
-            "ref_min": 3,
-            "ref_max": 15,
-            "max_chars": 5000,
-            "retention_days": 30,
+            "ref_min": getattr(settings, "VOICE_REF_MIN_SECONDS", 3),
+            "ref_max": getattr(settings, "VOICE_REF_MAX_SECONDS", 30),
+            "max_chars": getattr(settings, "VOICE_MAX_TEXT_CHARS", 10000),
+            "retention_days": getattr(settings, "VOICE_OUTPUT_RETENTION_DAYS", 30),
+            "max_upload_mb": getattr(settings, "VOICE_REF_MAX_UPLOAD_MB", 100),
             "profiles": [voice_studio.profile_dict(p) for p in profiles],
             "sample_script": "Chào mừng bạn đến với hệ thống xuất bản tin tức đa nền tảng iNew.",
             "engine": engine_stat["engine"],

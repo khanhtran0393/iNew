@@ -187,13 +187,41 @@ def engine_status() -> Dict[str, Any]:
 
 def list_preset_voices() -> List[Dict[str, Any]]:
     presets = [
+        # Tiếng Việt
         {"key": "edge:vi-VN-HoaiMyNeural", "label": "Hoài My (Edge, Nữ Bắc, Truyền cảm)", "engine": "edge", "lang": "vi"},
         {"key": "edge:vi-VN-NamMinhNeural", "label": "Nam Minh (Edge, Nam Bắc, Thời sự)", "engine": "edge", "lang": "vi"},
-        {"key": "edge:en-US-JennyNeural", "label": "Jenny (Edge, English US)", "engine": "edge", "lang": "en"},
-        {"key": "edge:en-US-GuyNeural", "label": "Guy (Edge, English US)", "engine": "edge", "lang": "en"},
-        {"key": "edge:ko-KR-SunHiNeural", "label": "Sun-Hi (Edge, Korean)", "engine": "edge", "lang": "ko"},
-        {"key": "edge:ja-JP-NanamiNeural", "label": "Nanami (Edge, Japanese)", "engine": "edge", "lang": "ja"},
-        {"key": "edge:zh-CN-XiaoxiaoNeural", "label": "Xiaoxiao (Edge, Chinese Mandarin)", "engine": "edge", "lang": "zh"},
+        # English
+        {"key": "edge:en-US-AvaNeural", "label": "Ava (Edge, US Nữ, Tin tức)", "engine": "edge", "lang": "en"},
+        {"key": "edge:en-US-AndrewNeural", "label": "Andrew (Edge, US Nam, Phát thanh)", "engine": "edge", "lang": "en"},
+        {"key": "edge:en-US-JennyNeural", "label": "Jenny (Edge, US Nữ)", "engine": "edge", "lang": "en"},
+        {"key": "edge:en-US-GuyNeural", "label": "Guy (Edge, US Nam)", "engine": "edge", "lang": "en"},
+        {"key": "edge:en-GB-SoniaNeural", "label": "Sonia (Edge, UK Nữ Quý phái)", "engine": "edge", "lang": "en"},
+        {"key": "edge:en-GB-RyanNeural", "label": "Ryan (Edge, UK Nam BBC)", "engine": "edge", "lang": "en"},
+        # Korean
+        {"key": "edge:ko-KR-SunHiNeural", "label": "Sun-Hi (Edge, Korean Nữ)", "engine": "edge", "lang": "ko"},
+        {"key": "edge:ko-KR-InJoonNeural", "label": "InJoon (Edge, Korean Nam)", "engine": "edge", "lang": "ko"},
+        # Japanese
+        {"key": "edge:ja-JP-NanamiNeural", "label": "Nanami (Edge, Japanese Nữ)", "engine": "edge", "lang": "ja"},
+        {"key": "edge:ja-JP-KeitaNeural", "label": "Keita (Edge, Japanese Nam)", "engine": "edge", "lang": "ja"},
+        # Chinese
+        {"key": "edge:zh-CN-XiaoxiaoNeural", "label": "Xiaoxiao (Edge, Chinese Nữ)", "engine": "edge", "lang": "zh"},
+        {"key": "edge:zh-CN-YunxiNeural", "label": "Yunxi (Edge, Chinese Nam)", "engine": "edge", "lang": "zh"},
+        {"key": "edge:zh-CN-YunyangNeural", "label": "Yunyang (Edge, Tin tức chuyên nghiệp)", "engine": "edge", "lang": "zh"},
+        # Thai
+        {"key": "edge:th-TH-PremwadeeNeural", "label": "Premwadee (Edge, Thai Nữ)", "engine": "edge", "lang": "th"},
+        {"key": "edge:th-TH-NiwatNeural", "label": "Niwat (Edge, Thai Nam)", "engine": "edge", "lang": "th"},
+        # Indonesian
+        {"key": "edge:id-ID-GadisNeural", "label": "Gadis (Edge, Indonesia Nữ)", "engine": "edge", "lang": "id"},
+        {"key": "edge:id-ID-ArdiNeural", "label": "Ardi (Edge, Indonesia Nam)", "engine": "edge", "lang": "id"},
+        # French
+        {"key": "edge:fr-FR-DeniseNeural", "label": "Denise (Edge, Pháp Nữ)", "engine": "edge", "lang": "fr"},
+        {"key": "edge:fr-FR-HenriNeural", "label": "Henri (Edge, Pháp Nam)", "engine": "edge", "lang": "fr"},
+        # German
+        {"key": "edge:de-DE-KatjaNeural", "label": "Katja (Edge, Đức Nữ)", "engine": "edge", "lang": "de"},
+        {"key": "edge:de-DE-ConradNeural", "label": "Conrad (Edge, Đức Nam)", "engine": "edge", "lang": "de"},
+        # Spanish
+        {"key": "edge:es-ES-ElviraNeural", "label": "Elvira (Edge, Tây Ban Nha Nữ)", "engine": "edge", "lang": "es"},
+        {"key": "edge:es-ES-AlvaroNeural", "label": "Alvaro (Edge, Tây Ban Nha Nam)", "engine": "edge", "lang": "es"},
     ]
     if vieneu_installed():
         presets.extend([

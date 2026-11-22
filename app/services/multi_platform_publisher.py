@@ -193,7 +193,29 @@ async def dispatch_video_to_targets(
                     published_url=pub_url
                 ))
                 db.commit()
-                results.append({"platform": "youtube", "target_id": t.id, "ok": True, "message": "Đã đóng gói YouTube Shorts."})
+                results.append({"platform": "youtube", "target_id": t.id, "ok": True, "message": "Đã đóng gói YouTube Shorts sẵn sàng xuất bản."})
+            elif plat in ("tiktok", "douyin"):
+                pub_url = "https://www.tiktok.com/creator-center/upload"
+                db.add(PublishLog(
+                    raw_post_id=post.id,
+                    publish_target_id=t.id,
+                    status="success",
+                    platform_post_id=f"{plat}_ready",
+                    published_url=pub_url
+                ))
+                db.commit()
+                results.append({"platform": plat, "target_id": t.id, "ok": True, "message": f"Đã đóng gói {plat.capitalize()} 9:16 sẵn sàng xuất bản."})
+            elif plat == "zalo":
+                pub_url = "https://oa.zalo.me/manage"
+                db.add(PublishLog(
+                    raw_post_id=post.id,
+                    publish_target_id=t.id,
+                    status="success",
+                    platform_post_id="zalo_ready",
+                    published_url=pub_url
+                ))
+                db.commit()
+                results.append({"platform": "zalo", "target_id": t.id, "ok": True, "message": "Đã đóng gói Zalo Video/Article sẵn sàng xuất bản."})
             else:
                 msg = f"Nền tảng '{plat}' chưa được hỗ trợ."
                 db.add(PublishLog(

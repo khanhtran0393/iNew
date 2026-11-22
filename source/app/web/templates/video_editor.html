@@ -79,11 +79,17 @@
             <section data-panel="frame" class="space-y-3 text-xs">
                 <div>
                     <p class="font-semibold text-[#3C3C43] mb-1.5">Khổ video</p>
-                    <div class="grid grid-cols-4 gap-1.5">
+                    <div class="grid grid-cols-4 gap-1.5 mb-1.5">
                         <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="9:16">9:16<span class="block text-[9px] font-normal text-[#8A8A8E]">Dọc</span></button>
                         <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="16:9">16:9<span class="block text-[9px] font-normal text-[#8A8A8E]">Ngang</span></button>
                         <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="1:1">1:1<span class="block text-[9px] font-normal text-[#8A8A8E]">Vuông</span></button>
                         <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="4:5">4:5<span class="block text-[9px] font-normal text-[#8A8A8E]">Facebook</span></button>
+                    </div>
+                    <div class="grid grid-cols-4 gap-1.5">
+                        <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="9:16_4k">9:16 4K<span class="block text-[9px] font-normal text-[#8A8A8E]">UHD Dọc</span></button>
+                        <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="16:9_4k">16:9 4K<span class="block text-[9px] font-normal text-[#8A8A8E]">UHD Ngang</span></button>
+                        <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="1:1_2k">1:1 2K<span class="block text-[9px] font-normal text-[#8A8A8E]">Vuông 2K</span></button>
+                        <button type="button" class="studio-chip px-1 py-1.5 rounded-lg border border-[#D9D9DE] bg-white font-bold" data-aspect="21:9">21:9<span class="block text-[9px] font-normal text-[#8A8A8E]">Điện ảnh</span></button>
                     </div>
                 </div>
                 <div>
@@ -172,14 +178,17 @@
                         <button type="button" id="btn-ai-suggest" class="flex-1 px-2 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-semibold">✨ AI gợi ý mô tả từ bài</button>
                         <select id="ai-aspect" class="px-1.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-[11px]">
                             <option value="frame">Theo khổ video</option>
-                            <option value="1:1">Vuông</option>
-                            <option value="16:9">Ngang</option>
-                            <option value="9:16">Dọc</option>
+                            <option value="9:16">Dọc 9:16</option>
+                            <option value="16:9">Ngang 16:9</option>
+                            <option value="1:1">Vuông 1:1</option>
+                            <option value="4:5">Dọc 4:5</option>
+                            <option value="3:4">Đứng 3:4</option>
+                            <option value="4:3">Chuẩn 4:3</option>
                         </select>
                     </div>
                     <button type="button" id="btn-ai-image" class="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold disabled:opacity-50">🎨 Tạo ảnh</button>
                     <p id="ai-status" class="text-[11px] text-[#3C3C43]"></p>
-                    <p class="text-[10px] text-[#8A8A8E] leading-relaxed">Cần key Gemini hoặc OpenAI đã bật thanh toán, khoảng 900 đồng một ảnh. Ảnh AI đặt lên video kèm nhãn "Ảnh minh hoạ AI"; xoá nhãn nếu không cần.</p>
+                    <p class="text-[10px] text-[#8A8A8E] leading-relaxed">Hỗ trợ Google Gemini, OpenAI, Pollinations AI (FLUX.1 miễn phí), OpenRouter hoặc Custom AI. Ảnh đặt lên video kèm nhãn minh họa AI (có thể tắt).</p>
                 </div>
             </section>
 

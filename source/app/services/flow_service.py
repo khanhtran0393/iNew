@@ -56,7 +56,7 @@ MODEL_MAP_FLOW = {
 }
 
 
-def get_flow_config() -> Dict[str, Any]:
+def get_flow_config(db: Any = None) -> Dict[str, Any]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if not FLOW_CONFIG_FILE.exists():
         FLOW_CONFIG_FILE.write_text(json.dumps(DEFAULT_CONFIG, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -556,7 +556,7 @@
                         {% for item in keys_data %}
                         {% set k = item.obj %}
                         {% set pm = providers.get(k.provider or 'gemini', providers['custom']) %}
-                        {% if t.code != 'media_video' or pm.video %}{% if not t.code.startswith('media_') or pm.vision %}{% if t.code != 'image_gen' or (k.provider or 'gemini') in ('gemini', 'openai') %}
+                        {% if t.code != 'media_video' or pm.video %}{% if not t.code.startswith('media_') or pm.vision %}{% if t.code != 'image_gen' or (k.provider or 'gemini') in ('gemini', 'openai', 'pollinations', 'openrouter', 'custom') %}
                         <option value="{{ k.id }}" {{ 'selected' if r and r.ai_key_id == k.id else '' }}>{{ k.name }} ({{ pm.name }}){{ '' if k.is_active else ' – đang tắt' }}</option>
                         {% endif %}{% endif %}{% endif %}
                         {% endfor %}
@@ -804,8 +804,8 @@
                 <div class="p-4 rounded-xl bg-[#F2F2F7] border transition {{ 'border-emerald-200 bg-emerald-50' if t.is_active else 'border-[#ECECEE] opacity-60' }} flex flex-col justify-between space-y-3">
                     <div>
                         <div class="flex items-center justify-between">
-                            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ 'bg-blue-50 text-blue-700 border border-blue-700/60' if t.platform == 'telegram' else ('bg-rose-50 text-rose-700 border border-rose-700/60' if t.platform == 'youtube' else 'bg-indigo-50 text-indigo-700 border border-indigo-700/60') }}">
-                                {% if t.platform == 'telegram' %}📢 Telegram{% elif t.platform == 'youtube' %}🔴 YouTube{% elif t.platform == 'facebook' %}🔵 Facebook{% else %}🌐 Khác{% endif %}
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ 'bg-blue-50 text-blue-700 border border-blue-700/60' if t.platform == 'telegram' else ('bg-rose-50 text-rose-700 border border-rose-700/60' if t.platform == 'youtube' else ('bg-pink-50 text-pink-700 border border-pink-700/60' if t.platform in ('tiktok', 'douyin') else ('bg-sky-50 text-sky-700 border border-sky-700/60' if t.platform == 'zalo' else 'bg-indigo-50 text-indigo-700 border border-indigo-700/60'))) }}">
+                                {% if t.platform == 'telegram' %}📢 Telegram{% elif t.platform == 'youtube' %}🔴 YouTube{% elif t.platform == 'facebook' %}🔵 Facebook{% elif t.platform == 'tiktok' %}🎵 TikTok{% elif t.platform == 'douyin' %}🎶 Douyin{% elif t.platform == 'zalo' %}💬 Zalo{% else %}🌐 Khác{% endif %}
                             </span>
                             <span class="text-[10px] font-semibold {{ 'text-emerald-700' if t.is_active else 'text-[#AEAEB2]' }}">
                                 {{ '● Đang bật' if t.is_active else '○ Đang tắt' }}
@@ -861,6 +861,9 @@
                             <option value="telegram" selected>📢 Kênh / Nhóm Telegram</option>
                             <option value="youtube">🔴 Kênh YouTube Shorts</option>
                             <option value="facebook">🔵 Trang Facebook (Fanpage)</option>
+                            <option value="tiktok">🎵 Kênh TikTok Video 9:16</option>
+                            <option value="douyin">🎶 Kênh Douyin Video</option>
+                            <option value="zalo">💬 Zalo OA / Kênh Zalo</option>
                         </select>
                     </div>
 
@@ -966,10 +969,14 @@ async function loadModels() {
         if (!models.length) {
             // Default models per provider
             const defaults = {
-                'gemini': ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-1.5-flash', 'gemini-1.5-pro'],
-                'openai': ['gpt-4o-mini', 'gpt-4o', 'gpt-3.5-turbo'],
-                'anthropic': ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
-                'deepseek': ['deepseek-chat', 'deepseek-reasoner']
+                'gemini': ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash-exp', 'gemini-1.5-flash', 'gemini-1.5-pro'],
+                'openai': ['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini', 'o3-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'],
+                'anthropic': ['claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
+                'deepseek': ['deepseek-chat', 'deepseek-reasoner', 'deepseek-r1'],
+                'openrouter': ['anthropic/claude-3.5-sonnet', 'openai/gpt-4o', 'deepseek/deepseek-r1', 'meta-llama/llama-3.3-70b-instruct'],
+                'groq': ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768'],
+                'pollinations': ['black-forest-labs/FLUX.1-schnell', 'black-forest-labs/FLUX.1-dev', 'openai'],
+                'ollama': ['llama3.2', 'qwen2.5', 'deepseek-r1:8b', 'mistral']
             };
             models = defaults[provider] || ['gemini-2.5-flash', 'gemini-1.5-flash'];
         }
@@ -1142,6 +1149,16 @@ function updateTargetHelp() {
         inputId.placeholder = '109283746501928';
         lblToken.innerText = 'Page Access Token *';
         help.innerHTML = 'Với Facebook: Nhập Page ID và Page Access Token (có quyền <code>pages_manage_posts</code> và <code>pages_read_engagement</code>).';
+    } else if (p === 'tiktok' || p === 'douyin') {
+        lblId.innerText = 'TikTok/Douyin Account Handle / Creator ID *';
+        inputId.placeholder = '@creator_account';
+        lblToken.innerText = 'Creator Access Token (Tùy chọn)';
+        help.innerHTML = 'Với TikTok/Douyin: Hệ thống tự động đóng gói kịch bản, âm thanh và video 9:16 chuẩn hóa để xuất bản nhanh qua Creator Studio.';
+    } else if (p === 'zalo') {
+        lblId.innerText = 'Zalo OA ID / Kênh Zalo *';
+        inputId.placeholder = '123456789012345678';
+        lblToken.innerText = 'Zalo OA Access Token / Secret Key';
+        help.innerHTML = 'Với Zalo: Nhập Official Account ID và Access Token từ Zalo for Developers (quyền gửi tin bài qua Open API).';
     }
 }
 

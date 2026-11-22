@@ -21,8 +21,8 @@ logger = logging.getLogger("ak_news.web_news")
 
 VN_TZ = timezone(timedelta(hours=7))
 INTERVAL_SECONDS = 300
-MAX_NEW_PER_RUN = 10
-DELAY_BETWEEN_ARTICLES = 1.0
+MAX_NEW_PER_RUN = 50
+DELAY_BETWEEN_ARTICLES = 0.5
 
 _NOT_ARTICLE = re.compile(r"/tag/|/tags/|/category/|/chuyen-muc/|/video/|/audio/|/interactive/|/lien-he", re.I)
 _PUBLISHED_META = re.compile(

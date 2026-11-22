@@ -30,7 +30,7 @@ UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 )
 CHECK_INTERVAL = 120
-FIRST_RUN_LIMIT = 15
+FIRST_RUN_LIMIT = 50
 
 
 def parse_preview_page(html: str, channel_username: str) -> List[Dict[str, Any]]:
