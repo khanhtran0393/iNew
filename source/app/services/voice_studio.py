@@ -313,7 +313,7 @@ def _generate_fallback_audio(output_path: Path, duration: float = 4.0) -> bool:
             "-q:a", "9", "-acodec", "libmp3lame",
             str(output_path)
         ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=15.0)
         return True
     except Exception as e:
         logger.error(f"Fallback audio error: {e}")
@@ -537,3 +537,26 @@ def job_dict(j: VoiceJob) -> Dict[str, Any]:
         "error_message": j.error_message,
         "created_at": j.created_at.isoformat() if j.created_at else None,
     }
+
+
+def recover_pending_voice_jobs() -> int:
+    """Recover any orphaned voice jobs in 'pending' or 'processing' status after system restart."""
+    from app.database import SessionLocal
+    from app.services.tasks import spawn
+
+    db = SessionLocal()
+    recovered = 0
+    try:
+        orphaned = db.query(VoiceJob).filter(VoiceJob.status.in_(["pending", "processing"])).all()
+        for j in orphaned:
+            j.status = "pending"
+            db.commit()
+            spawn(_run_job(j.id))
+            recovered += 1
+        if recovered:
+            logger.info(f"Recovered and resumed {recovered} orphaned voice synthesis jobs.")
+    except Exception as e:
+        logger.warning(f"Voice job recovery skipped: {e}")
+    finally:
+        db.close()
+    return recovered

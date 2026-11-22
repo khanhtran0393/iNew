@@ -70,6 +70,12 @@ async def lifespan(app: FastAPI):
     from app.services.runtime_config import apply_saved_config
     apply_saved_config()
 
+    try:
+        from app.services.voice_studio import recover_pending_voice_jobs
+        recover_pending_voice_jobs()
+    except Exception as e:
+        logger.warning(f"Could not run voice job recovery: {e}")
+
     # Core background tasks
     _background_tasks.append(asyncio.create_task(outbox_worker_loop()))
     _background_tasks.append(asyncio.create_task(rss_sync_worker_loop()))

@@ -141,7 +141,7 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
                     file_size_bytes=0
                 ))
             db.commit()
-            queue_post_notifications(post, title, [src.id])
+            queue_post_notifications(post, text=title)
             new_count += 1
         except Exception as e:
             logger.info(f"Skip article {link}: {e}")

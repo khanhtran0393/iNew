@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer, String, Text, UniqueConstraint
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
+from sqlalchemy.ext.hybrid import hybrid_property
 from app.database import Base
 
 
@@ -32,6 +33,8 @@ class WorkflowStatus(str, Enum):
     COMPLETED = "completed"
     SKIPPED = "skipped"
     ARCHIVED = "archived"
+    REJECTED = "rejected"
+    PENDING = "pending"
 
 
 class RoleSlug(str, Enum):
@@ -239,13 +242,17 @@ class RawPost(Base):
         kwargs.pop("is_source_deleted", None)
         super().__init__(*args, **kwargs)
 
-    @property
+    @hybrid_property
     def has_media(self) -> bool:
         return bool(self.media_items and len(self.media_items) > 0)
 
     @has_media.setter
     def has_media(self, val: bool):
         pass
+
+    @has_media.expression
+    def has_media(cls):
+        return cls.media_items.any()
 
     @property
     def media_count(self) -> int:
@@ -255,13 +262,17 @@ class RawPost(Base):
     def media_count(self, val: int):
         pass
 
-    @property
+    @hybrid_property
     def is_source_deleted(self) -> bool:
-        return bool(self.source_channel and getattr(self.source_channel, "is_deleted", False))
+        return bool(self.source_channel and getattr(self.source_channel, "is_deleted", False)) or bool(self.deleted_at is not None)
 
     @is_source_deleted.setter
     def is_source_deleted(self, val: bool):
         pass
+
+    @is_source_deleted.expression
+    def is_source_deleted(cls):
+        return cls.deleted_at.isnot(None)
 
     @property
     def topic_id(self) -> Optional[int]:

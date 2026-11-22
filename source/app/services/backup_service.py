@@ -152,7 +152,9 @@ async def backup_worker_loop(interval_hours: int = BACKUP_INTERVAL_HOURS):
     logger.info(f"Database backup worker started (every {interval_hours}h).")
     while True:
         try:
-            backup_sqlite_now()
+            await asyncio.to_thread(backup_sqlite_now)
+        except asyncio.CancelledError:
+            break
         except Exception as e:
             logger.error(f"Scheduled backup failed: {e}")
         await asyncio.sleep(interval_hours * 3600)

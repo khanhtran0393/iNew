@@ -53,11 +53,10 @@ async def search_web_images(query: str, engine: str = "bing", max_results: int =
         engine = "bing"
     
     config = SEARCH_ENGINES[engine]
-    encoded_query = urllib.parse.quote(query)
     
     params = {}
     for k, v in config["params"].items():
-        params[k] = v.replace("{query}", encoded_query)
+        params[k] = v.replace("{query}", query.strip())
     
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:

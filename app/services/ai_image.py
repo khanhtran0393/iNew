@@ -45,7 +45,10 @@ def _refusal(text: str) -> bool:
 
 
 async def _gemini(client: httpx.AsyncClient, api_key: str, model: str, prompt: str, aspect: str) -> bytes:
-    url = f"{GEMINI_ROOT}/v1beta/models/{model}:generateContent"
+    root = GEMINI_ROOT.rstrip("/")
+    if not root.endswith("/v1beta"):
+        root = f"{root}/v1beta"
+    url = f"{root}/models/{model}:generateContent?key={api_key}"
     headers = {
         "x-goog-api-key": api_key,
         "Api-Revision": GEMINI_API_REVISION

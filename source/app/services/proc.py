@@ -52,6 +52,7 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     kwargs.setdefault("encoding", "utf-8")
     kwargs.setdefault("errors", "replace")
     kwargs.setdefault("capture_output", True)
+    kwargs.setdefault("timeout", 180)
 
     try:
         return subprocess.run(cmd, **kwargs)
@@ -60,8 +61,8 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
         raise RuntimeError(blocked_message(tool_name, e)) from e
 
 
-async def run_process_async(cmd: List[str], **kwargs) -> Tuple[int, str, str]:
-    """Execute asynchronous subprocess with hidden console window."""
+async def run_process_async(cmd: List[str], timeout: Optional[float] = 300.0, **kwargs) -> Tuple[int, str, str]:
+    """Execute asynchronous subprocess with hidden console window and timeout guard."""
     flags = kwargs.pop("creationflags", 0)
     if sys.platform == "win32":
         flags |= CREATE_NO_WINDOW
@@ -74,7 +75,20 @@ async def run_process_async(cmd: List[str], **kwargs) -> Tuple[int, str, str]:
             creationflags=flags,
             **kwargs
         )
-        stdout_bytes, stderr_bytes = await proc.communicate()
+        try:
+            if timeout and timeout > 0:
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            else:
+                stdout_bytes, stderr_bytes = await proc.communicate()
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            tool_name = Path(cmd[0]).name if cmd else "Process"
+            return -1, "", f"{tool_name} timed out after {timeout} seconds."
+
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         return proc.returncode, stdout, stderr

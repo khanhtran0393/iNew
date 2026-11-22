@@ -60,8 +60,9 @@ def pick_auto_video_candidates(db: Session, only_with_media: bool = True, limit:
     q = db.query(RawPost.id).filter(
         RawPost.created_at >= since,
         RawPost.status != RawPostStatus.DUPLICATE,
+        RawPost.status != RawPostStatus.REJECTED,
         RawPost.workflow_status != WorkflowStatus.REJECTED,
-        RawPost.is_source_deleted.is_(False)
+        RawPost.deleted_at.is_(None)
     )
     if already:
         q = q.filter(RawPost.id.notin_(already))

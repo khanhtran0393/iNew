@@ -22,11 +22,11 @@ def parse_feed_items(xml_content: str):
     items = []
     try:
         root = ET.fromstring(xml_content)
-        # Handle RSS 2.0
+        # 1. Handle RSS 2.0 (<item>)
         for item in root.findall(".//item"):
             title = item.findtext("title") or ""
             link = item.findtext("link") or ""
-            description = item.findtext("description") or ""
+            description = item.findtext("description") or item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or ""
             pub_date = item.findtext("pubDate") or ""
             items.append({
                 "title": clean_html(title),
@@ -34,6 +34,39 @@ def parse_feed_items(xml_content: str):
                 "description": clean_html(description),
                 "pub_date": pub_date
             })
+
+        # 2. Handle Atom feeds (<entry>)
+        if not items:
+            for entry in (root.findall(".//{http://www.w3.org/2005/Atom}entry") or root.findall(".//entry")):
+                title = entry.findtext("{http://www.w3.org/2005/Atom}title") or entry.findtext("title") or ""
+                link = ""
+                for l_el in (entry.findall("{http://www.w3.org/2005/Atom}link") or entry.findall("link")):
+                    if l_el.get("rel", "alternate") == "alternate" and l_el.get("href"):
+                        link = l_el.get("href", "")
+                        break
+                    elif l_el.get("href") and not link:
+                        link = l_el.get("href", "")
+                summary = (
+                    entry.findtext("{http://www.w3.org/2005/Atom}summary")
+                    or entry.findtext("{http://www.w3.org/2005/Atom}content")
+                    or entry.findtext("summary")
+                    or entry.findtext("content")
+                    or ""
+                )
+                pub_date = (
+                    entry.findtext("{http://www.w3.org/2005/Atom}published")
+                    or entry.findtext("{http://www.w3.org/2005/Atom}updated")
+                    or entry.findtext("published")
+                    or entry.findtext("updated")
+                    or ""
+                )
+                if title or link:
+                    items.append({
+                        "title": clean_html(title),
+                        "link": link.strip(),
+                        "description": clean_html(summary),
+                        "pub_date": pub_date
+                    })
     except Exception as e:
         logger.error(f"Error parsing RSS XML: {e}")
     return items
