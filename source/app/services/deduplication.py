@@ -1,38 +1,85 @@
-"""Fuzzy and exact deduplication for incoming articles and news."""
-
 import re
 import hashlib
-from difflib import SequenceMatcher
-from typing import Tuple, Optional
-from sqlalchemy.orm import Session
-from app.models import RawPost, RawPostStatus
+from typing import Tuple, Optional, NamedTuple
+from rapidfuzz import fuzz
+from app.database import SessionLocal
+from app.models import RawPost
 from app.config import settings
 
 
-def normalize_text(text: str) -> str:
-    t = re.sub(r"https?://\S+", "", text or "")
-    t = re.sub(r"\s+", " ", t)
-    return t.strip().lower()
+class DeduplicationResult(NamedTuple):
+    is_duplicate: bool
+    original_post_id: Optional[int] = None
+
+    def __bool__(self) -> bool:
+        return bool(self.is_duplicate)
+
+
+def normalize_post_text(text: str) -> str:
+    if not text:
+        return ""
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"[#@][\w_]+", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip().lower()
 
 
 def compute_text_hash(text: str) -> str:
-    norm = normalize_text(text)
+    norm = normalize_post_text(text)
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
-def check_duplicate(db: Session, text: str) -> Tuple[bool, Optional[int], float]:
-    h = compute_text_hash(text)
-    exact = db.query(RawPost).filter(RawPost.text_hash == h).first()
-    if exact:
-        return True, exact.id, 1.0
+def check_deduplication(*args, **kwargs) -> Tuple[bool, Optional[int]]:
+    """Flexible deduplication check supporting both signatures:
+    1. check_deduplication(text, current_post_id=None)
+    2. check_deduplication(db, text, current_post_id_or_topic=None)
+    """
+    db_passed = None
+    text = ""
+    current_post_id = kwargs.get("current_post_id")
 
-    # Fuzzy check
-    norm = normalize_text(text)
-    if len(norm) > 50:
-        recent = db.query(RawPost).order_by(RawPost.id.desc()).limit(100).all()
-        for r in recent:
-            if r.normalized_text and len(r.normalized_text) > 50:
-                ratio = SequenceMatcher(None, norm[:300], r.normalized_text[:300]).ratio()
+    if args:
+        if isinstance(args[0], str):
+            text = args[0]
+            if len(args) > 1 and isinstance(args[1], int):
+                current_post_id = args[1]
+        else:
+            db_passed = args[0]
+            if len(args) > 1 and isinstance(args[1], str):
+                text = args[1]
+            if len(args) > 2 and isinstance(args[2], int):
+                current_post_id = args[2]
+
+    if not text:
+        text = kwargs.get("text", "")
+
+    if not text:
+        return DeduplicationResult(False, None)
+
+    h = compute_text_hash(text)
+    db = db_passed if db_passed is not None else SessionLocal()
+    close_db = (db_passed is None)
+    try:
+        exact = db.query(RawPost).filter(RawPost.text_hash == h).first()
+        if exact and exact.id != current_post_id:
+            return DeduplicationResult(True, exact.id)
+
+        norm = normalize_post_text(text)
+        if len(norm) > 50 and settings.ENABLE_SEMANTIC_DEDUP:
+            recent_posts = (
+                db.query(RawPost.id, RawPost.original_text)
+                .order_by(RawPost.created_at.desc())
+                .limit(200)
+                .all()
+            )
+            for pid, rtext in recent_posts:
+                if pid == current_post_id or not rtext:
+                    continue
+                rnorm = normalize_post_text(rtext)
+                ratio = fuzz.ratio(norm, rnorm)
                 if ratio >= settings.DEDUP_FUZZY_THRESHOLD:
-                    return True, r.id, round(ratio, 2)
-    return False, None, 0.0
+                    return DeduplicationResult(True, pid)
+        return DeduplicationResult(False, None)
+    finally:
+        if close_db:
+            db.close()

@@ -1,92 +1,89 @@
-"""Web session authentication and role-based access control."""
-
-import time
-import hmac
+import json
+import base64
 import hashlib
 from typing import Optional, List
 from fastapi import Request, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.config import settings
-from app.database import get_db
-from app.models import User, Role
-
-COOKIE_NAME = "ak_news_session"
-_login_failures = {}
+from app.database import get_db, SessionLocal
+from app.models import User, RoleSlug
+from app.init_db import hash_password, verify_password
 
 
 def create_session_token(user_id: int) -> str:
-    timestamp = int(time.time())
-    payload = f"{user_id}:{timestamp}"
-    sig = hmac.new(settings.SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{payload}:{sig}"
+    payload = json.dumps({"uid": user_id}).encode("utf-8")
+    sig = hashlib.sha256(payload + settings.SECRET_KEY.encode("utf-8")).hexdigest()
+    return f"{base64.urlsafe_b64encode(payload).decode('utf-8')}.{sig}"
 
 
 def verify_session_token(token: str) -> Optional[int]:
-    if not token or ":" not in token:
+    if not token or "." not in token:
         return None
     try:
-        parts = token.split(":")
-        if len(parts) != 3:
+        p_b64, sig = token.split(".", 1)
+        payload = base64.urlsafe_b64decode(p_b64.encode("utf-8"))
+        expected_sig = hashlib.sha256(payload + settings.SECRET_KEY.encode("utf-8")).hexdigest()
+        if sig != expected_sig:
             return None
-        user_id_str, ts_str, sig = parts
-        payload = f"{user_id_str}:{ts_str}"
-        expected_sig = hmac.new(settings.SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, expected_sig):
-            return None
-        return int(user_id_str)
+        data = json.loads(payload.decode("utf-8"))
+        return data.get("uid")
     except Exception:
         return None
 
 
 def get_current_user_optional(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
-    token = request.cookies.get(COOKIE_NAME)
-    if not token:
+    token = request.cookies.get("inew_session")
+    uid = verify_session_token(token)
+    if not uid:
         return None
-    user_id = verify_session_token(token)
-    if not user_id:
-        return None
-    return db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    return db.query(User).filter(User.id == uid, User.is_active == True).first()
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = get_current_user_optional(request, db)
     if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Chưa đăng nhập. Vui lòng đăng nhập để tiếp tục.")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Vui lòng đăng nhập")
     return user
 
 
 def require_roles(allowed_slugs: List[str]):
-    def role_checker(user: User = Depends(get_current_user)) -> User:
-        if user.role and user.role.slug in allowed_slugs:
-            return user
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bạn không có quyền truy cập vào chức năng này.")
-    return role_checker
+    def checker(user: User = Depends(get_current_user)) -> User:
+        slug = ""
+        if hasattr(user, "role") and user.role:
+            slug = getattr(user.role, "slug", "") or str(user.role)
+        if slug not in allowed_slugs:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Không có quyền truy cập")
+        return user
+    return checker
 
 
-require_admin = require_roles(["admin"])
-require_lead = require_roles(["admin", "lead"])
-require_editor = require_roles(["admin", "lead", "editor"])
-require_staff = require_roles(["admin", "lead", "editor", "monitor"])
+def require_editor(user: User = Depends(get_current_user)) -> User:
+    slug = ""
+    if hasattr(user, "role") and user.role:
+        slug = getattr(user.role, "slug", "") or str(user.role)
+    if slug not in ("admin", "lead", "editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Không có quyền biên tập")
+    return user
+
+
+def require_admin(user: User = Depends(get_current_user)) -> User:
+    slug = ""
+    if hasattr(user, "role") and user.role:
+        slug = getattr(user.role, "slug", "") or str(user.role)
+    if slug != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Yêu cầu quyền Quản trị viên (Admin)")
+    return user
 
 
 def user_is_admin(user: User) -> bool:
-    return bool(user.role and user.role.slug == "admin")
+    if not user:
+        return False
+    slug = ""
+    if hasattr(user, "role") and user.role:
+        slug = getattr(user.role, "slug", "") or str(user.role)
+    return slug == "admin"
 
 
-def user_can_edit(user: User) -> bool:
-    return bool(user.role and user.role.slug in ("admin", "lead", "editor"))
-
-
-def login_is_locked(key: str) -> bool:
-    now = time.time()
-    attempts = [t for t in _login_failures.get(key, []) if now - t < settings.LOGIN_LOCKOUT_MINUTES * 60]
-    _login_failures[key] = attempts
-    return len(attempts) >= settings.LOGIN_MAX_FAILURES
-
-
-def record_login_failure(key: str):
-    _login_failures.setdefault(key, []).append(time.time())
-
-
-def clear_login_failures(key: str):
-    _login_failures.pop(key, None)
+def set_session_cookie(response, user):
+    token = create_session_token(user.id)
+    response.set_cookie("inew_session", token, httponly=True, max_age=86400 * 7)

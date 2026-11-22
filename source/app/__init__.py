@@ -1,2 +1,2 @@
-"""iNew Application Package."""
-__version__ = "1.0.5"
+"""iNew News Aggregation and Multi-Platform Publishing System."""
+__version__ = "1.0.0"

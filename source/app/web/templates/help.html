@@ -59,12 +59,13 @@
                 <li>Mở mục <b>Bản quyền</b> (biểu tượng chìa khóa 🔑).</li>
                 <li>Bấm <b>Nhận key miễn phí qua Telegram</b>. Telegram sẽ mở bot <b>@Kichhoatkey_bot</b>, mã máy của bạn đã được gắn sẵn.</li>
                 <li>Trong Telegram, bấm <b>Start</b> (Bắt đầu).</li>
-                <li>Sau vài giây, bot gửi cho bạn một chuỗi mã bản quyền.</li>
+                <li>Bot báo đã nhận yêu cầu. Tác giả xem và duyệt từng yêu cầu; được duyệt, bot gửi cho bạn một chuỗi mã bản quyền (có thể phải chờ một lúc).</li>
                 <li>Quay lại trang Bản quyền, dán chuỗi đó vào ô <b>Dán mã bản quyền</b>, rồi bấm <b>Cài đặt mã bản quyền</b>.</li>
             </ol>
             <p class="font-semibold text-[#1C1C1E]">Cách gửi tay</p>
             <p>Nếu nút trên không mở được Telegram, bạn chép dòng <b>Mã máy</b> trên trang Bản quyền, tự mở bot <b>@Kichhoatkey_bot</b> và gửi mã đó cho bot. Các bước còn lại giống như trên.</p>
             <div class="rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-sm p-3">💡 Cài lại iNew trên <b>cùng một máy</b> mà vẫn giữ nguyên thư mục dữ liệu thì mã máy không đổi, mã bản quyền cũ vẫn dùng được. Nếu xoá thư mục dữ liệu hoặc chuyển sang máy khác, bạn cần xin mã mới.</div>
+            <div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-700 text-sm p-3">⚠️ Từ bản <b>1.0.6</b>, iNew dùng <b>mã bản quyền mới</b>. Mã cấp trước đó chỉ chạy được bản 1.0.5 trở về trước. Cài 1.0.6 đè lên bản cũ thì dữ liệu vẫn giữ nguyên, bạn chỉ cần xin mã mới theo các bước trên một lần.</div>
         </div>
     </section>
 
@@ -193,15 +194,18 @@
             </ul>
 
             <p class="font-semibold text-[#1C1C1E]">Xưởng Video</p>
-            <p>Xưởng Video là nơi tinh chỉnh video của một bài. Nên mở từ trang bài (nút <b>Xưởng Dựng Video</b>) hoặc từ nút <b>✂️ Sửa</b> trong Kho video. Nếu mở thẳng từ thanh bên, Xưởng sẽ lấy tin mới nhất trong hệ thống.</p>
+            <p>Xưởng Video (iNew Video Studio) là nơi sửa video của một bài theo kiểu CapCut: mọi chữ, khối màu và ảnh là một <b>lớp</b> kéo thả được trên khung hình. Nên mở từ trang bài (nút <b>Xưởng Dựng Video</b>) hoặc từ nút <b>✂️ Sửa</b> trong Kho video. Nếu mở thẳng từ thanh bên, Xưởng sẽ lấy tin mới nhất trong hệ thống.</p>
             <ol class="list-decimal pl-5 space-y-1.5">
-                <li><b>Cắt thời lượng</b>: nhập mốc <b>Bắt đầu</b> và <b>Kết thúc</b> (giây), hoặc bấm nút lấy mốc đang phát.</li>
-                <li><b>Định dạng &amp; nhận diện khung hình</b>: chọn tỉ lệ 9:16, 16:9 hoặc 1:1 và tông màu.</li>
-                <li><b>Tiêu đề &amp; nội dung đồ hoạ</b>: chọn <b>🌐 Ngôn ngữ video</b>, bấm <b>✨ AI viết lời</b> để AI viết tít và lời bình bằng thứ tiếng đó, rồi sửa banner tít trên, tên nguồn tin, tiêu đề chính, dòng nhắc chân trang nếu cần.</li>
-                <li><b>Giọng đọc lồng tiếng &amp; hoà âm</b>: chọn giọng, tốc độ đọc, sửa văn bản lời bình, chỉnh âm lượng giọng AI và âm thanh video gốc (đặt 0% để tắt hẳn tiếng gốc).</li>
-                <li><b>MC ảo &amp; khớp khẩu hình</b> (không bắt buộc): chọn MC ảo từ ảnh hoặc khớp miệng video có sẵn, chọn bố cục (góc phải, góc trái, phân đôi), bấm <b>Tạo Cử Động Khẩu Hình MC</b> rồi <b>Lồng MC Vào Bản Tin Này</b>.</li>
-                <li>Bấm <b>🎬 Xuất Video Mới (Render)</b> và chờ iNew dựng xong.</li>
+                <li><b>🖼️ Khung</b>: chọn khổ 9:16, 16:9, 1:1 hoặc 4:5. Chọn hình nền (video, ảnh của bài, một ảnh tự chọn, hoặc màu trơn) và cách đặt (nền mờ, lấp đầy, viền màu). Phóng to hình nền bằng thanh trượt; bật <b>✋ Kéo hình nền</b> để dời. Cắt đoạn video nền bằng ô <b>Từ giây / Đến giây</b>.</li>
+                <li><b>🔤 Chữ &amp; khối</b>: bấm một kiểu chữ (tiêu đề lớn, phụ đề có nền, nhãn nổi bật, dải tít dưới...) hoặc một khối màu để thêm vào khung, rồi kéo đến chỗ cần đặt. Bấm vào lớp để sửa ở cột <b>Thuộc tính</b> bên phải: nội dung, phông chữ (có dấu tiếng Việt), cỡ chữ, màu, viền chữ, đổ bóng, nền sau chữ, độ trong suốt. Bấm đúp vào chữ trên khung để sửa ngay tại chỗ.</li>
+                <li><b>🏞️ Ảnh · AI</b>: bấm ảnh của bài hoặc ảnh tải lên để đặt lên khung (bo góc, viền ở cột Thuộc tính); nút <b>Nền</b> trên ảnh để dùng làm hình nền. <b>🎨 Tạo ảnh bằng AI</b>: gõ mô tả (hoặc bấm <b>✨ AI gợi ý mô tả từ bài</b>) rồi bấm <b>Tạo ảnh</b>. Tạo ảnh cần key Gemini hoặc OpenAI đã bật thanh toán (khoảng 900 đồng một ảnh); ảnh AI được gắn nhãn "Ảnh minh hoạ AI".</li>
+                <li><b>⏱️ Dòng thời gian</b> (dưới khung): mỗi lớp là một thanh màu. Kéo thanh để đổi lúc hiện, kéo hai đầu thanh để đổi độ dài; hoặc nhập giây ở mục <b>Thời gian hiện</b>.</li>
+                <li><b>🧩 Mẫu</b>: áp một bố cục có sẵn (Đỏ, Xanh, Vàng, Đen, Gọn), hoặc bấm <b>Lưu thành mẫu</b> để cả tòa soạn dùng lại bố cục vừa làm cho bài khác. Tít, nguồn tin và tiêu đề tự đổi theo bài.</li>
+                <li><b>🎙️ Lời bình</b>: chọn <b>🌐 Ngôn ngữ video</b>, bấm <b>✨ AI viết lời</b> để AI viết tiêu đề và lời bình; chọn giọng, tốc độ đọc, âm lượng giọng và tiếng gốc (0% để tắt). Bấm <b>🎧 Tạo giọng đọc để nghe thử</b> rồi <b>▶ Phát</b> để xem cả hình và tiếng.</li>
+                <li><b>🧑‍💼 MC ảo</b> (không bắt buộc): chọn MC, bấm <b>Tạo cử động khẩu hình MC</b>, sau khi xuất video thì bấm <b>Lồng MC vào video vừa xuất</b>.</li>
+                <li>Bấm <b>🎬 Xuất video</b>. Video xuất ra giống hệt khung xem trước. Lần sau mở lại bài, Xưởng giữ nguyên bản đang sửa (bấm <b>💾 Lưu nháp</b> để lưu giữa chừng).</li>
             </ol>
+            <p class="text-sm text-[#8A8A8E]">Phím tắt: Space phát hoặc dừng, Delete xoá lớp, Ctrl+Z hoàn tác, Ctrl+Y làm lại, Ctrl+D nhân bản, phím mũi tên dịch lớp (giữ Shift để dịch xa hơn).</p>
 
             <p class="font-semibold text-[#1C1C1E]">Video cho người xem nước ngoài</p>
             <p>iNew làm được video bằng tiếng Việt, Anh, Hàn, Nhật, Trung, Thái và Indonesia. Chọn ngôn ngữ ở ô cạnh nút <b>1-CLICK TẠO VIDEO</b> trên trang bài, hoặc ở mục <b>Ngôn ngữ video</b> trong Xưởng Video. iNew sẽ:</p>
@@ -311,7 +315,7 @@
                 <li>Bấm <b>⚡ Kiểm Tra Ngay</b> để chắc chắn key hoạt động, rồi lưu tài khoản.</li>
             </ol>
             <ul class="list-disc pl-5 space-y-1.5">
-                <li>Bảng <b>Phân việc cho AI</b> cho phép chọn AI chính và AI dự phòng cho từng việc. Để <b>Tự động</b> thì iNew tự chọn. Đọc video hiện chỉ Google Gemini làm được.</li>
+                <li>Bảng <b>Phân việc cho AI</b> cho phép chọn AI chính và AI dự phòng cho từng việc. Để <b>Tự động</b> thì iNew tự chọn. Đọc video hiện chỉ Google Gemini làm được. Việc <b>Tạo ảnh minh hoạ</b> (ở Xưởng Video) cần key Gemini hoặc OpenAI đã bật thanh toán: gói miễn phí của các hãng không tạo được ảnh.</li>
                 <li>Mỗi tài khoản có nút <b>Thử Kết Nối</b>, nút tạm dừng và nút xoá.</li>
                 <li>Khung <b>Lượt dùng AI hôm nay</b> cho biết mỗi người đã dùng bao nhiêu lượt. iNew giới hạn số lượt mỗi ngày cho từng người và cho cả tòa soạn.</li>
             </ul>

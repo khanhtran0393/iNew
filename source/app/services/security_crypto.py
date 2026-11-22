@@ -1,21 +1,27 @@
-"""Cryptographic hashing and token security helpers."""
-
-import hashlib
-import hmac
 import base64
+import hashlib
+from cryptography.fernet import Fernet
 from app.config import settings
 
 
-def hash_text(text: str) -> str:
-    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
+def _get_fernet_key() -> bytes:
+    key_material = (settings.SECRET_KEY or settings.DEFAULT_SECRET_KEY).encode("utf-8")
+    digest = hashlib.sha256(key_material).digest()
+    return base64.urlsafe_b64encode(digest)
 
 
-def b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+def encrypt_secret(plain_text: str) -> str:
+    if not plain_text:
+        return ""
+    f = Fernet(_get_fernet_key())
+    return f.encrypt(plain_text.encode("utf-8")).decode("utf-8")
 
 
-def b64url_decode(s: str) -> bytes:
-    pad = len(s) % 4
-    if pad:
-        s += "=" * (4 - pad)
-    return base64.urlsafe_b64decode(s.encode("ascii"))
+def decrypt_secret(cipher_text: str) -> str:
+    if not cipher_text:
+        return ""
+    try:
+        f = Fernet(_get_fernet_key())
+        return f.decrypt(cipher_text.encode("utf-8")).decode("utf-8")
+    except Exception:
+        return cipher_text

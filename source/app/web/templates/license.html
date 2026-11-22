@@ -27,7 +27,14 @@
         {% endif %}
         {% else %}
         <div class="flex items-center gap-2 text-rose-700 font-semibold"><span class="text-xl">🔒</span> {{ state.message }}</div>
+        {% if state.reason == 'old_key' %}
+        <div class="mt-3 p-3 rounded-xl border border-amber-200 bg-amber-50 text-sm leading-relaxed text-amber-700 space-y-1">
+            <p>Từ bản <b>1.0.6</b>, iNew dùng <b>key kích hoạt mới</b>. Key cũ chỉ chạy được bản 1.0.5 trở về trước.</p>
+            <p>Dữ liệu của bạn vẫn còn nguyên. Bạn xin key mới theo các bước bên dưới, kích hoạt xong là dùng tiếp như cũ.</p>
+        </div>
+        {% else %}
         <p class="mt-2 text-sm text-[#8A8A8E]">Hãy kích hoạt để bắt đầu sử dụng iNew. Việc này chỉ làm một lần trên mỗi máy.</p>
+        {% endif %}
         {% endif %}
     </div>
 
@@ -43,7 +50,7 @@
 
         <ol class="list-decimal pl-5 space-y-1 text-sm text-[#3C3C43]">
             <li>Bấm <b>Nhận key miễn phí qua Telegram</b>. Telegram mở bot iNew, mã máy đã được gửi kèm sẵn, bạn chỉ cần bấm <b>Start / Bắt đầu</b>.</li>
-            <li>Tác giả duyệt yêu cầu, bot gửi key cho bạn ngay trong Telegram.</li>
+            <li>Tác giả xem và duyệt từng yêu cầu. Được duyệt, bot gửi key cho bạn ngay trong Telegram (có thể phải chờ một lúc).</li>
             <li>Dán key vào ô bên dưới rồi bấm <b>Cài đặt mã bản quyền</b>.</li>
         </ol>
 

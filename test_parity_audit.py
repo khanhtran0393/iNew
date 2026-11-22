@@ -40,8 +40,20 @@ def run_parity_audit():
         "run_app.bat",
         "start_app.py",
         "run_rebuilt_app.bat",
-        "iNew_Rebuilt.exe",
-        ".env.example"
+        ".env.example",
+        "requirements.txt",
+        "source/README.md",
+        "source/requirements.txt",
+        "source/run_app.bat",
+        "source/start_app.py",
+        "source/.env.example",
+        "source/app/launcher.py",
+        "source/app/main.py",
+        "source/app/resources.py",
+        "source/app/services/studio_store.py",
+        "source/app/services/web_image_search.py",
+        "source/app/web/routes/studio.py",
+        "dist/iNew/iNew.exe",
     ]
     
     all_exist = True
@@ -53,8 +65,14 @@ def run_parity_audit():
         else:
             print(f"  [✓] Đầy đủ: {p}")
             
-    if all_exist:
-        print("  => KẾT QUẢ: 100% tệp và mô-đun cốt lõi đã khôi phục hoàn chỉnh.")
+    assert all_exist, "Thiếu tệp cốt lõi trong cấu trúc tái tạo!"
+
+    # 1.1 Anti-Dummy Stub Size Sanity Check (Mandatory REA v73 Standard)
+    dist_exe = "dist/iNew/iNew.exe"
+    exe_size = os.path.getsize(dist_exe)
+    print(f"  [✓] Thẩm định dung lượng bản thực thi độc lập ({dist_exe}): {exe_size:,} bytes")
+    assert exe_size >= 10 * 1024 * 1024, f"Vi phạm kỷ luật thép: Executable < 10 MB (Phát hiện dummy stub): {exe_size} bytes"
+    print("  => KẾT QUẢ: 100% tệp và mô-đun cốt lõi đã khôi phục hoàn chỉnh, vượt qua Size Sanity Check.")
 
     # 2. Database Parity
     print("\n[*] 2. ĐỐI CHỨNG CƠ SỞ DỮ LIỆU SQLITE:")

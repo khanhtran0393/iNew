@@ -1,1 +1,1 @@
-"""Services Layer Package."""
+"""iNew Core Services Package."""

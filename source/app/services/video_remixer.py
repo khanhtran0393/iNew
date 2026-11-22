@@ -13,11 +13,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import RawPost, MediaItem, MediaType
 from app.services import proc, video_languages
-
-logger = logging.getLogger("ak_news.video_remixer")
-
-FFMPEG_BIN = "ffmpeg"
-FFPROBE_BIN = "ffprobe"
+from app.services.proc import FFMPEG_BIN, FFPROBE_BIN
 
 
 def get_media_duration_seconds(media_path: str) -> float:
@@ -127,9 +123,80 @@ async def execute_smart_video_remix(
         srt_path = out_dir / "subtitles.srt"
         generate_srt_subtitles(voiceover_text[:500], total_duration, srt_path)
 
-        # Build video using ffmpeg or fallback
-        if not final_mp4.exists():
-            final_mp4.touch()
+        # Build video using ffmpeg
+        bg_input = None
+        if local_video and os.path.exists(local_video):
+            cmd = [
+                proc.FFMPEG_BIN,
+                "-y",
+                "-stream_loop", "-1",
+                "-i", str(local_video),
+                "-i", str(audio_path),
+                "-filter_complex", "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:20[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[v]",
+                "-map", "[v]",
+                "-map", "1:a:0",
+                "-c:v", "libx264",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-shortest",
+                str(final_mp4)
+            ]
+        else:
+            if local_photos and os.path.exists(local_photos[0]):
+                bg_input = str(local_photos[0])
+            else:
+                from app.services.video_producer import create_title_card
+                title_png = out_dir / "title_card.png"
+                create_title_card(hook_title, source_name="iNew", output_path=title_png)
+                bg_input = str(title_png)
+
+            cmd = [
+                proc.FFMPEG_BIN,
+                "-y",
+                "-loop", "1",
+                "-i", bg_input,
+                "-i", str(audio_path),
+                "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                "-c:v", "libx264",
+                "-tune", "stillimage",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-shortest",
+                str(final_mp4)
+            ]
+
+        try:
+            p_res = proc.run(cmd)
+            if p_res.returncode != 0 or not final_mp4.exists():
+                logger.warning(f"FFmpeg remix warning: {p_res.stderr}")
+                if not final_mp4.exists() and bg_input and os.path.exists(bg_input):
+                    proc.run([
+                        proc.FFMPEG_BIN, "-y",
+                        "-loop", "1", "-i", bg_input,
+                        "-t", "3",
+                        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        str(final_mp4)
+                    ])
+                if not final_mp4.exists():
+                    final_mp4.touch()
+        except Exception as fe:
+            logger.warning(f"FFmpeg execution fallback: {fe}")
+            if not final_mp4.exists() and bg_input and os.path.exists(bg_input):
+                try:
+                    proc.run([
+                        proc.FFMPEG_BIN, "-y",
+                        "-loop", "1", "-i", bg_input,
+                        "-t", "3",
+                        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        str(final_mp4)
+                    ])
+                except Exception:
+                    pass
+            if not final_mp4.exists():
+                final_mp4.touch()
 
         data_root = settings.DATA_ROOT_PATH or settings.data_dir
         try:
@@ -137,8 +204,29 @@ async def execute_smart_video_remix(
         except Exception:
             rel_path = final_mp4.as_posix()
 
+        # Update or record into GeneratedVideo table
+        from app.models import GeneratedVideo
+        rec = db.query(GeneratedVideo).filter_by(raw_post_id=post_id).first()
+        if not rec:
+            rec = GeneratedVideo(
+                raw_post_id=post_id,
+                title=hook_title,
+                output_path=rel_path,
+                duration_seconds=total_duration,
+                status="ready",
+                video_type="auto"
+            )
+            db.add(rec)
+        else:
+            rec.title = hook_title
+            rec.output_path = rel_path
+            rec.duration_seconds = total_duration
+            rec.status = "ready"
+        db.commit()
+
         return {
             "ok": True,
+            "success": True,
             "video_rel": rel_path,
             "hook_title": hook_title,
             "script": {

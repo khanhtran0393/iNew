@@ -78,7 +78,9 @@ def parse_article(html_text: str, url: str) -> Dict[str, Any]:
 
 
 async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel) -> Tuple[int, int]:
-    page_url = src.source_identifier
+    page_url = src.url or src.rss_url or ""
+    if not page_url:
+        return 0, 0
     site = site_key(urlparse(page_url).hostname or "")
     try:
         resp = await client.get(page_url, headers=BROWSER_HEADERS, timeout=30.0, follow_redirects=True)
@@ -108,7 +110,7 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
             title = art.get("title") or ""
             content = f"{title}\n\n{text}"
             norm = normalize_post_text(content)
-            is_dup, _ = check_deduplication(db, norm, src.topic_id)
+            is_dup, _ = check_deduplication(norm)
             if is_dup:
                 dup_count += 1
                 continue
@@ -116,18 +118,14 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
             thash = compute_text_hash(norm)
             mid = stable_message_id(link)
             post = RawPost(
-                source_id=src.id,
-                telegram_message_id=mid,
+                source_channel_id=src.id,
+                channel_message_id=mid,
                 source_url=link,
+                title=title,
                 original_text=content,
-                normalized_text=norm,
                 text_hash=thash,
-                has_media=bool(art.get("image")),
-                media_count=1 if art.get("image") else 0,
-                status=RawPostStatus.READY,
-                workflow_status=WorkflowStatus.NEW,
-                published_at_source=_utcnow(),
-                ingest_method="web_page",
+                status=RawPostStatus.NEW.value,
+                workflow_status=WorkflowStatus.CLAIMED.value,
                 article_text=text,
                 article_status="ok",
                 article_fetched_at=_utcnow()
@@ -138,11 +136,9 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
             if art.get("image"):
                 db.add(MediaItem(
                     raw_post_id=post.id,
-                    telegram_message_id=mid,
-                    media_type=MediaType.PHOTO,
-                    remote_url=art["image"],
+                    media_type=MediaType.PHOTO.value,
                     file_path=art["image"],
-                    file_size=0
+                    file_size_bytes=0
                 ))
             db.commit()
             queue_post_notifications(post, title, [src.id])
@@ -156,10 +152,10 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
     return new_count, dup_count
 
 
-def sync_web_sources(source_id: Optional[int] = None) -> Dict[str, int]:
+async def sync_web_sources_async(source_id: Optional[int] = None) -> Dict[str, int]:
     db = SessionLocal()
     try:
-        q = db.query(SourceChannel).filter(SourceChannel.source_type == "web", SourceChannel.enabled.is_(True))
+        q = db.query(SourceChannel).filter(SourceChannel.source_type == "web", SourceChannel.is_active == True)
         if source_id:
             q = q.filter(SourceChannel.id == source_id)
         sources = q.all()
@@ -168,32 +164,39 @@ def sync_web_sources(source_id: Optional[int] = None) -> Dict[str, int]:
 
         total_new = 0
         total_dup = 0
-
-        async def _run():
-            nonlocal total_new, total_dup
-            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-                for s in sources:
-                    n, d = await collect_source(client, db, s)
-                    total_new += n
-                    total_dup += d
-
-        try:
-            asyncio.run(_run())
-        except RuntimeError:
-            loop = asyncio.get_event_loop()
-            loop.run_until_complete(_run())
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            for s in sources:
+                n, d = await collect_source(client, db, s)
+                total_new += n
+                total_dup += d
 
         return {"new": total_new, "duplicate": total_dup}
     finally:
         db.close()
 
 
+def sync_web_sources(source_id: Optional[int] = None) -> Dict[str, int]:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(lambda: asyncio.run(sync_web_sources_async(source_id))).result()
+    else:
+        return asyncio.run(sync_web_sources_async(source_id))
+
+
 async def web_news_worker_loop():
     logger.info("Newspaper page collector (sites without RSS) started.")
     while True:
         try:
-            res = sync_web_sources()
+            res = await sync_web_sources_async()
             logger.info(f"Web news sync: +{res['new']} new, {res['duplicate']} duplicates")
+        except asyncio.CancelledError:
+            break
         except Exception as e:
             logger.error(f"Web news worker error: {e}")
         await asyncio.sleep(INTERVAL_SECONDS)

@@ -1,61 +1,106 @@
-"""RSS News ingestion from mainstream Vietnamese newspapers."""
-
 import re
+import logging
+from datetime import datetime, timezone
+import xml.etree.ElementTree as ET
+import httpx
 from app.database import SessionLocal
-from app.models import SourceChannel, RawPost, RawPostStatus, _utcnow
-from app.services.deduplication import check_duplicate, compute_text_hash, normalize_text
+from app.models import SourceChannel, RawPost, RawPostStatus, WorkflowStatus
+from app.services.deduplication import check_deduplication, compute_text_hash
 
-VIETNAMESE_NEWS_FEEDS = [
-    ("VnExpress - Thời sự", "https://vnexpress.net/rss/thoi-su.rss"),
-    ("Tuổi Trẻ - Tin mới", "https://tuoitre.vn/rss/tin-moi-nhat.rss"),
-    ("Thanh Niên - Thời sự", "https://thanhnien.vn/rss/thoi-su.rss"),
-    ("Dân Trí - Xã hội", "https://dantri.com.vn/rss/xa-hoi.rss"),
-]
+logger = logging.getLogger("inew.rss")
 
 
 def clean_html(raw_html: str) -> str:
-    clean = re.sub(r"<[^>]+>", "", raw_html or "")
-    return re.sub(r"\s+", " ", clean).strip()
+    if not raw_html:
+        return ""
+    clean = re.sub(r"<[^>]+>", " ", raw_html)
+    clean = re.sub(r"\s+", " ", clean)
+    return clean.strip()
 
 
-def sync_all_vietnamese_news_feeds(limit_per_feed: int = 15) -> dict:
+def parse_feed_items(xml_content: str):
+    items = []
     try:
-        import feedparser
-    except ImportError:
-        return {"total_new": 0, "total_duplicate": 0}
+        root = ET.fromstring(xml_content)
+        # Handle RSS 2.0
+        for item in root.findall(".//item"):
+            title = item.findtext("title") or ""
+            link = item.findtext("link") or ""
+            description = item.findtext("description") or ""
+            pub_date = item.findtext("pubDate") or ""
+            items.append({
+                "title": clean_html(title),
+                "link": link.strip(),
+                "description": clean_html(description),
+                "pub_date": pub_date
+            })
+    except Exception as e:
+        logger.error(f"Error parsing RSS XML: {e}")
+    return items
+
+
+def fetch_and_ingest_rss(source: SourceChannel) -> int:
+    if not source.rss_url:
+        return 0
+    new_count = 0
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            resp = client.get(source.rss_url)
+            if resp.status_code != 200:
+                logger.warning(f"Failed to fetch RSS {source.title}: HTTP {resp.status_code}")
+                return 0
+            items = parse_feed_items(resp.text)
+    except Exception as e:
+        logger.error(f"Error fetching RSS {source.rss_url}: {e}")
+        return 0
 
     db = SessionLocal()
-    total_new = 0
-    total_dup = 0
     try:
-        for title, rss_url in VIETNAMESE_NEWS_FEEDS:
-            src = db.query(SourceChannel).filter(SourceChannel.rss_url == rss_url).first()
-            if not src:
-                src = SourceChannel(title=title, source_type="rss", rss_url=rss_url, created_at=_utcnow())
-                db.add(src)
-                db.commit()
-                db.refresh(src)
+        for it in items:
+            title = it["title"]
+            desc = it["description"]
+            text_content = f"{title}\n\n{desc}".strip()
+            if not text_content:
+                continue
 
-            feed = feedparser.parse(rss_url)
-            for entry in feed.entries[:limit_per_feed]:
-                text = f"{entry.get('title', '')}\n\n{clean_html(entry.get('summary', ''))}"
-                is_dup, dup_id, score = check_duplicate(db, text)
-                if not is_dup:
-                    post = RawPost(
-                        source_id=src.id,
-                        source_url=entry.get("link", ""),
-                        original_text=text,
-                        normalized_text=normalize_text(text),
-                        text_hash=compute_text_hash(text),
-                        ingest_method="rss",
-                        status=RawPostStatus.READY.value,
-                        created_at=_utcnow()
-                    )
-                    db.add(post)
-                    total_new += 1
-                else:
-                    total_dup += 1
-            db.commit()
+            # Check duplicate
+            is_dup, _ = check_deduplication(text_content)
+            if is_dup:
+                continue
+
+            h = compute_text_hash(text_content)
+            post = RawPost(
+                source_channel_id=source.id,
+                source_url=it["link"],
+                title=title,
+                original_text=text_content,
+                text_hash=h,
+                status=RawPostStatus.NEW.value,
+                workflow_status=WorkflowStatus.CLAIMED.value,
+                created_at=datetime.now(timezone.utc)
+            )
+            db.add(post)
+            new_count += 1
+        db.commit()
     finally:
         db.close()
-    return {"total_new": total_new, "total_duplicate": total_dup}
+    return new_count
+
+
+def sync_all_rss_sources() -> int:
+    db = SessionLocal()
+    try:
+        sources = db.query(SourceChannel).filter_by(source_type="rss", is_active=True).all()
+        total_new = 0
+        for s in sources:
+            total_new += fetch_and_ingest_rss(s)
+        return total_new
+    finally:
+        db.close()
+
+
+def stable_message_id(url: str, guid: str = "") -> int:
+    import hashlib
+    key = (guid or url or "").strip()
+    h = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return int(h[:8], 16) & 0x7FFFFFFF

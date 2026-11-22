@@ -1,30 +1,51 @@
-"""Source channel management and moderation."""
+import logging
+from typing import Optional, Dict, Any
+from sqlalchemy.orm import Session
 
-from typing import Optional, List
 from app.database import SessionLocal
-from app.models import SourceChannel, _utcnow
+from app.models import SourceChannel
+
+logger = logging.getLogger("ak_news.source_admin")
 
 
-def list_sources(include_deleted: bool = False) -> List[SourceChannel]:
-    db = SessionLocal()
+def remove_source(source_id: int) -> bool:
+    db: Session = SessionLocal()
     try:
-        q = db.query(SourceChannel)
-        if not include_deleted:
-            q = q.filter(SourceChannel.is_deleted == False)
-        return q.order_by(SourceChannel.created_at.desc()).all()
-    finally:
-        db.close()
-
-
-def soft_delete_source(source_id: int) -> bool:
-    db = SessionLocal()
-    try:
-        src = db.query(SourceChannel).filter(SourceChannel.id == source_id).first()
-        if src:
-            src.is_deleted = True
-            src.deleted_at = _utcnow()
+        sc = db.query(SourceChannel).filter(SourceChannel.id == source_id).first()
+        if sc:
+            sc.is_active = False
             db.commit()
+            logger.info(f"Source channel #{source_id} deactivated.")
             return True
         return False
     finally:
         db.close()
+
+
+def restore_if_deleted(db: Session, source_id: int) -> bool:
+    sc = db.query(SourceChannel).filter(SourceChannel.id == source_id).first()
+    if sc and not sc.is_active:
+        sc.is_active = True
+        db.commit()
+        logger.info(f"Source channel #{source_id} ({sc.title}) restored to active state.")
+        return True
+    return False
+
+
+def toggle_source(db: Session, source_id: int) -> Optional[bool]:
+    sc = db.query(SourceChannel).filter(SourceChannel.id == source_id).first()
+    if sc:
+        sc.is_active = not sc.is_active
+        db.commit()
+        logger.info(f"Source channel #{source_id} toggled to is_active={sc.is_active}")
+        return sc.is_active
+    return None
+
+
+def set_source_priority(db: Session, source_id: int, priority: str) -> bool:
+    sc = db.query(SourceChannel).filter(SourceChannel.id == source_id).first()
+    if sc:
+        sc.priority = priority.upper()
+        db.commit()
+        return True
+    return False

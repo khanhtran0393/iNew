@@ -39,6 +39,12 @@ license_state.json
 *_probe*.py
 _probe*.py
 temp_*.py
+_tmp*
+_chunks*
+_dbg*
+_flow*
+_fresh_*
+_shots*
 
 # Vendor libraries dumped in workspace root (installed via requirements.txt/.venv)
 /aiogram/

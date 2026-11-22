@@ -1,1 +1,1 @@
-"""Web Layer Package."""
+"""iNew Web Package."""

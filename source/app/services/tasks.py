@@ -1,23 +1,29 @@
-"""Background async task queues and job dispatcher."""
-
 import asyncio
-from typing import Callable, Any
-
-_task_queue = asyncio.Queue()
-
-
-async def enqueue_task(func: Callable, *args, **kwargs):
-    await _task_queue.put((func, args, kwargs))
+import threading
+from typing import Coroutine, Optional
 
 
-async def task_worker_loop():
-    while True:
+def spawn(coro: Coroutine) -> Optional[asyncio.Task]:
+    """Safely spawn a fire-and-forget background asyncio task from any context (async or sync thread)."""
+    try:
+        loop = asyncio.get_running_loop()
+        return loop.create_task(coro)
+    except RuntimeError:
         try:
-            func, args, kwargs = await _task_queue.get()
-            if asyncio.iscoroutinefunction(func):
-                await func(*args, **kwargs)
-            else:
-                func(*args, **kwargs)
-            _task_queue.task_done()
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                return asyncio.run_coroutine_threadsafe(coro, loop)
         except Exception:
-            await asyncio.sleep(1)
+            pass
+
+        def _runner():
+            new_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(new_loop)
+            try:
+                new_loop.run_until_complete(coro)
+            finally:
+                new_loop.close()
+
+        t = threading.Thread(target=_runner, daemon=True)
+        t.start()
+        return None
