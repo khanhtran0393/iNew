@@ -278,7 +278,7 @@
         <div class="flex items-center justify-between border-b border-violet-100 pb-3">
             <div class="flex items-center space-x-2">
                 <span class="text-2xl">🎬</span>
-                <h3 class="text-base font-bold text-violet-900">Ghép Ảnh Flow Với Kịch Bản &amp; Audio Thành Video</h3>
+                <h3 class="text-base font-bold text-violet-900">Ghép Ảnh AI Với Kịch Bản &amp; Audio Thành Video</h3>
             </div>
             <button type="button" onclick="closeCreateVideoModal()" class="text-lg text-[#8A8A8E] hover:text-[#1C1C1E]">✕</button>
         </div>
@@ -710,7 +710,9 @@ async function submitCreateVideo() {
                 script_text: script,
                 voice: voice,
                 aspect_ratio: aspect,
-                post_id: postId
+                post_id: postId,
+                engine: document.getElementById('sel-engine')?.value || 'flow',
+                model: document.getElementById('sel-model')?.value || ''
             })
         });
         const data = await resp.json();

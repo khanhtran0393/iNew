@@ -27,7 +27,6 @@ CFT_EXE_PATH = AI_STUDIO_DIR / "cft" / "chrome-win64" / "chrome.exe"
 
 DEFAULT_CONFIG = {
     "engine": "flow",
-    "refMode": "all",
     "model": "GEM_PIX_2",
     "aspect": "16:9",
     "quality": "orig",

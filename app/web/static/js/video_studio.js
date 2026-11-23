@@ -1099,11 +1099,13 @@
         if (!prompt) { $('ai-status').textContent = 'Hãy mô tả ảnh cần tạo, hoặc bấm "AI gợi ý mô tả từ bài".'; return; }
         const btn = $('btn-ai-image');
         btn.disabled = true;
+        const engine = $('ai-engine')?.value || 'flow';
+        const model = $('ai-model')?.value || 'GEM_PIX_2';
+        const engineNames = { flow: 'Google Flow', kira: 'Kira AI', xkiro: 'xKiro API', pollinations: 'Pollinations', gemini: 'Google Gemini', openai: 'OpenAI DALL-E' };
+        const engineLabel = engineNames[engine] || engine;
         const t0 = Date.now();
-        const timer = setInterval(() => { $('ai-status').textContent = `⏳ AI đang vẽ ảnh qua Google Flow... ${Math.round((Date.now() - t0) / 1000)} giây`; }, 500);
+        const timer = setInterval(() => { $('ai-status').textContent = `⏳ AI đang vẽ ảnh qua ${engineLabel}... ${Math.round((Date.now() - t0) / 1000)} giây`; }, 500);
         try {
-            const engine = $('ai-engine')?.value || 'flow';
-            const model = $('ai-model')?.value || 'GEM_PIX_2';
             const data = await api('/api/studio/ai-image', { post_id: POST_ID, prompt, aspect: aiAspect(), engine, model });
             S.assets.unshift(data.asset);
             renderAssets();
@@ -1589,6 +1591,51 @@
         $('upload-input').addEventListener('change', (e) => { const files = [...e.target.files]; e.target.value = ''; if (files.length) uploadFiles(files); });
         $('btn-ai-suggest').addEventListener('click', aiSuggest);
         $('btn-ai-image').addEventListener('click', aiImage);
+
+        const updateAiModels = () => {
+            const eng = $('ai-engine')?.value || 'flow';
+            const modelSelect = $('ai-model');
+            if (!modelSelect) return;
+            const modelsByEngine = {
+                flow: [
+                    { value: 'GEM_PIX_2', text: 'Nano Banana Pro (GEM_PIX_2)' },
+                    { value: 'NARWHAL', text: 'Nano Banana 2 (NARWHAL)' }
+                ],
+                kira: [
+                    { value: 'hy-image-v3.5-free', text: 'HY Image v3.5 Free' },
+                    { value: 'kira-3.0-image', text: 'Kira 3.0 Image' },
+                    { value: 'gemini-3-pro-image-preview', text: 'Gemini 3 Pro Image Preview' }
+                ],
+                xkiro: [
+                    { value: 'sensenova/sensenova-u1.5-lite', text: 'SenseNova u1.5 Lite' },
+                    { value: 'openai/gpt-image-2.5', text: 'GPT Image 2.5' }
+                ],
+                pollinations: [
+                    { value: 'black-forest-labs/FLUX.1-schnell', text: 'FLUX.1 Schnell' },
+                    { value: 'black-forest-labs/FLUX.1-dev', text: 'FLUX.1 Dev' }
+                ],
+                gemini: [
+                    { value: 'gemini-nano-banana-2.1', text: 'Gemini Nano Banana 2.1' },
+                    { value: 'gemini-3.1-flash-lite-image', text: 'Gemini 3.1 Flash Lite Image' },
+                    { value: 'gemini-3.1-flash-image', text: 'Gemini 3.1 Flash Image' }
+                ],
+                openai: [
+                    { value: 'gpt-image-2', text: 'GPT Image 2' },
+                    { value: 'gpt-image-1.5', text: 'GPT Image 1.5' },
+                    { value: 'dall-e-3', text: 'DALL-E 3' }
+                ]
+            };
+            const list = modelsByEngine[eng] || [{ value: 'default', text: 'Default Model' }];
+            modelSelect.innerHTML = list.map(m => `<option value="${m.value}">${m.text}</option>`).join('');
+            const btn = $('btn-ai-image');
+            if (btn) {
+                const names = { flow: 'Google Flow', kira: 'Kira AI', xkiro: 'xKiro API', pollinations: 'Pollinations', gemini: 'Gemini', openai: 'OpenAI' };
+                btn.textContent = `🎨 Tạo ảnh bằng ${names[eng] || eng.toUpperCase()}`;
+            }
+        };
+        $('ai-engine')?.addEventListener('change', updateAiModels);
+        updateAiModels();
+
         $('btn-refresh-studio-images')?.addEventListener('click', loadStudioImages);
         setTimeout(loadStudioImages, 800);
 

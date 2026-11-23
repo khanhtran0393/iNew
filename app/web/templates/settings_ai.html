@@ -285,9 +285,9 @@
             </span>
         </div>
 
-        <!-- Hàng 1: Nguồn tạo ảnh & Chế độ ref -->
+        <!-- Hàng 1: Nguồn tạo ảnh -->
         <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-            <div class="md:col-span-3">
+            <div class="md:col-span-6">
                 <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
                     Nguồn Tạo Ảnh
                 </label>
@@ -299,21 +299,6 @@
                     <option value="xkiro" {{ 'selected' if flow_cfg.get('engine') == 'xkiro' else '' }}>xKiro API (cloud)</option>
                     <option value="kira" {{ 'selected' if flow_cfg.get('engine') == 'kira' else '' }}>Kira AI — kiraai.vn (cloud)</option>
                 </select>
-            </div>
-
-            <div class="md:col-span-4">
-                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
-                    Chế Độ Ref
-                </label>
-                <select id="cfg-ref-mode" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
-                    <option value="all" {{ 'selected' if flow_cfg.get('refMode') == 'all' else '' }}>Mọi dòng dính tất cả ref</option>
-                    <option value="seq" {{ 'selected' if flow_cfg.get('refMode') == 'seq' else '' }}>Từng dòng 1 ref (theo thứ tự)</option>
-                    <option value="none" {{ 'selected' if flow_cfg.get('refMode') == 'none' else '' }}>Không dùng ref</option>
-                </select>
-            </div>
-
-            <div class="md:col-span-5 text-[11px] text-[#8A8A8E] leading-relaxed p-2 rounded-lg bg-emerald-50/50 border border-emerald-100">
-                💡 Gõ <code class="px-1.5 py-0.5 rounded bg-white border border-[#D9D9DE] text-[#1C1C1E] font-mono text-[10px]">[tên-ref]</code> hoặc <code class="px-1.5 py-0.5 rounded bg-white border border-[#D9D9DE] text-[#1C1C1E] font-mono text-[10px]">@tên-ref</code> trong dòng prompt → dòng đó chỉ đính ref khớp (ghi đè chế độ ref, trừ "Không dùng ref").
             </div>
         </div>
 
@@ -1341,7 +1326,6 @@ async function saveFlowConfigSettings() {
     btn.innerHTML = '⏳ Đang lưu...';
     const payload = {
         engine: document.getElementById('cfg-image-engine')?.value || 'flow',
-        refMode: document.getElementById('cfg-ref-mode')?.value || 'all',
         model: document.getElementById('cfg-flow-model')?.value || 'GEM_PIX_2',
         aspect: document.getElementById('cfg-aspect-ratio')?.value || '16:9',
         quality: document.getElementById('cfg-quality')?.value || 'orig',
@@ -1468,9 +1452,6 @@ function applyFlowConfig(cfg) {
 
     const eng = document.getElementById('cfg-image-engine');
     if (eng && cfg.engine) eng.value = cfg.engine;
-
-    const ref = document.getElementById('cfg-ref-mode');
-    if (ref && cfg.refMode) ref.value = cfg.refMode;
 
     const mod = document.getElementById('cfg-flow-model');
     if (mod && cfg.model) mod.value = cfg.model;

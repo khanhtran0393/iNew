@@ -14,7 +14,9 @@ from app.models import User, RawPost
 from app.web.templating import templates
 from app.web.auth import get_current_user, require_editor
 from app.services.flow_service import get_flow_config
-from app.services.ai_image import generate, ASPECTS
+from app.services import ai_image
+from app.services.ai_image import ASPECTS
+from app.services.video_producer import assemble_flow_video
 
 logger = logging.getLogger("ak_news.image_studio")
 
@@ -94,16 +96,7 @@ async def image_studio_generate_single(
     out_file = OUTPUTS_STUDIO_DIR / filename
 
     try:
-        if engine == "flow":
-            from app.services.flow_service import generate_flow_image
-            data = await generate_flow_image(prompt, aspect=aspect, model=model or None)
-        elif engine == "pollinations":
-            from app.services.ai_image import _pollinations
-            from app.services.llm_providers import http_client
-            async with http_client() as client:
-                data = await _pollinations(client, "", model or "black-forest-labs/FLUX.1-schnell", prompt, aspect)
-        else:
-            data = await generate(prompt, aspect=aspect, engine=engine, model=model or None)
+        data = await ai_image.generate(prompt, aspect=aspect, engine=engine, model=model or None)
         out_file.write_bytes(data)
 
         return JSONResponse({
@@ -202,8 +195,6 @@ async def image_studio_create_video(
     Tạo video hoàn chỉnh từ ảnh của Image Studio kết hợp với Audio Kịch Bản Đọc & Tít.
     Triển khai Interface Contract 4 trong PROJECT.md.
     """
-    from app.services.video_producer import assemble_flow_video
-
     images = payload.get("images") or []
     if isinstance(images, str):
         images = [images]
@@ -233,6 +224,11 @@ async def image_studio_create_video(
     post_id = payload.get("post_id")
     aspect_ratio = payload.get("aspect_ratio") or "9:16"
     voice = payload.get("voice") or "edge:vi-VN-HoaiMyNeural"
+    engine = payload.get("engine")
+    model = payload.get("model")
+    prompts = payload.get("prompts")
+    if not prompts and payload.get("prompt"):
+        prompts = [payload.get("prompt")]
 
     try:
         res = await assemble_flow_video(
@@ -241,7 +237,10 @@ async def image_studio_create_video(
             script_text=script_text,
             voice=voice,
             aspect_ratio=aspect_ratio,
-            post_id=post_id
+            post_id=post_id,
+            engine=engine,
+            model=model,
+            prompts=prompts
         )
         return JSONResponse({
             "ok": res.get("success", False),

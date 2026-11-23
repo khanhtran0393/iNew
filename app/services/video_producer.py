@@ -672,12 +672,15 @@ async def assemble_flow_video(
     script_text: str = "",
     voice: str = "edge:vi-VN-HoaiMyNeural",
     aspect_ratio: str = "9:16",
-    post_id: Optional[int] = None
+    post_id: Optional[int] = None,
+    engine: Optional[str] = None,
+    model: Optional[str] = None,
+    prompts: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
-    Quy trình tích hợp ghép ảnh Flow với Audio Kịch Bản Đọc & Tít thành Video hoàn chỉnh.
-    Tự động liên kết các tệp ảnh tạo từ Google Flow với kịch bản đọc và tít mẫu,
-    chạy qua pipeline dựng video FFmpeg Ken Burns và trả kết quả chuẩn hóa cho Web UI & API.
+    Quy trình tích hợp ghép ảnh Flow / AI Multi-provider với Audio Kịch Bản Đọc & Tít thành Video hoàn chỉnh.
+    Tự động liên kết các tệp ảnh tạo từ các AI provider (Google Flow, Kira, xKiro, Pollinations, Gemini, OpenAI)
+    với kịch bản đọc và tít mẫu, chạy qua pipeline dựng video FFmpeg Ken Burns và trả kết quả chuẩn hóa cho Web UI & API.
     """
     import time
     from urllib.parse import quote
@@ -704,6 +707,23 @@ async def assemble_flow_video(
             resolved_images.append(str((Path("data") / img).resolve()))
         else:
             resolved_images.append(str(img))
+
+    # Nếu chưa có ảnh nhưng có danh sách prompts, sinh ảnh bằng provider đã chọn
+    if prompts and not resolved_images:
+        from app.services.ai_image import generate
+        out_dir = Path("data/outputs/image_studio")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for idx, prompt_text in enumerate(prompts):
+            if not prompt_text:
+                continue
+            try:
+                img_bytes = await generate(prompt_text, aspect=aspect_ratio, engine=engine, model=model)
+                img_name = f"video_gen_{int(time.time())}_{idx}.png"
+                img_path = out_dir / img_name
+                img_path.write_bytes(img_bytes)
+                resolved_images.append(str(img_path.resolve()))
+            except Exception as e:
+                logger.warning(f"Error generating image for prompt '{prompt_text}' with engine={engine}: {e}")
 
     # Xác định bài viết mẫu hoặc khởi tạo post_id hiệu dụng
     effective_id = post_id

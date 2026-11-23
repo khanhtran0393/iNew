@@ -16,8 +16,11 @@ from app.services.security_crypto import decrypt_secret
 logger = logging.getLogger("ak_news.ai_image")
 
 TASK = "image_gen"
-IMAGE_PROVIDERS = ("gemini", "openai", "pollinations", "openrouter", "custom")
+IMAGE_PROVIDERS = ("flow", "kira", "xkiro", "gemini", "openai", "pollinations", "openrouter", "custom")
 DEFAULT_MODELS = {
+    "flow": ["GEM_PIX_2", "NARWHAL"],
+    "kira": ["hy-image-v3.5-free", "kira-3.0-image", "gemini-3-pro-image-preview"],
+    "xkiro": ["sensenova/sensenova-u1.5-lite", "openai/gpt-image-2.5"],
     "gemini": ["gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-image"],
     "openai": ["gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"],
     "pollinations": ["black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"],
@@ -116,8 +119,14 @@ async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
 
     data = resp.json()
     items = data.get("data", [])
-    if items and items[0].get("b64_json"):
-        return base64.b64decode(items[0]["b64_json"])
+    if items:
+        if items[0].get("b64_json"):
+            return base64.b64decode(items[0]["b64_json"])
+        if items[0].get("url"):
+            img_url = items[0]["url"]
+            img_resp = await client.get(img_url, timeout=TIMEOUT_S)
+            if img_resp.status_code == 200:
+                return img_resp.content
     raise LLMError("OpenAI không trả về ảnh.")
 
 
@@ -181,37 +190,145 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
     raise LLMError(f"Pollinations error {resp.status_code}: Không tải được ảnh.")
 
 
-async def generate_standard(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = None) -> bytes:
-    """Standard image generation across configured providers (Gemini, OpenAI, Pollinations)."""
-    candidates = resolve_candidates(TASK, topic_id=topic_id)
-    if not candidates:
-        # Fallback to general AI keys
-        if settings.GEMINI_API_KEY:
-            candidates.append({
-                "key_id": 0,
-                "provider": "gemini",
-                "api_key": settings.GEMINI_API_KEY,
-                "models": DEFAULT_MODELS["gemini"],
-                "base_url": ""
-            })
-        elif settings.OPENAI_API_KEY:
-            candidates.append({
-                "key_id": 0,
-                "provider": "openai",
-                "api_key": settings.OPENAI_API_KEY,
-                "models": DEFAULT_MODELS["openai"],
-                "base_url": ""
-            })
-        # Always include Pollinations as free resilient fallback
+async def generate_standard(
+    prompt: str,
+    aspect: str = "9:16",
+    topic_id: Optional[int] = None,
+    engine: Optional[str] = None,
+    model: Optional[str] = None
+) -> bytes:
+    """Standard image generation across configured providers (Kira, xKiro, Gemini, OpenAI, Pollinations)."""
+    target_engine = (engine or "").lower().strip()
+
+    flow_cfg = {}
+    try:
+        from app.services.flow_service import get_flow_config
+        flow_cfg = get_flow_config()
+    except Exception:
+        flow_cfg = {}
+
+    candidates = []
+
+    if target_engine == "kira":
+        kira_key = (
+            flow_cfg.get("kira_api_key")
+            or os.environ.get("KIRA_API_KEY")
+            or getattr(settings, "KIRA_API_KEY", "")
+        )
+        if not kira_key:
+            db_cands = resolve_candidates(TASK, topic_id=topic_id)
+            for c in db_cands:
+                if c.get("provider") == "kira" and c.get("api_key"):
+                    kira_key = c.get("api_key")
+                    break
+        if not kira_key:
+            raise ImageAIError("Chưa có API Key cho Kira AI (kiraai.vn). Vui lòng cấu hình trong Cài đặt AI.")
+        candidates.append({
+            "key_id": 0,
+            "provider": "kira",
+            "api_key": kira_key,
+            "models": [model] if model else DEFAULT_MODELS["kira"],
+            "base_url": "https://api.kiraai.vn/v1"
+        })
+
+    elif target_engine == "xkiro":
+        xkiro_key = (
+            flow_cfg.get("xkiro_api_key")
+            or os.environ.get("XKIRO_API_KEY")
+            or getattr(settings, "XKIRO_API_KEY", "")
+        )
+        if not xkiro_key:
+            db_cands = resolve_candidates(TASK, topic_id=topic_id)
+            for c in db_cands:
+                if c.get("provider") == "xkiro" and c.get("api_key"):
+                    xkiro_key = c.get("api_key")
+                    break
+        if not xkiro_key:
+            raise ImageAIError("Chưa có API Key cho xKiro (api.xkiro.com). Vui lòng cấu hình trong Cài đặt AI.")
+        candidates.append({
+            "key_id": 0,
+            "provider": "xkiro",
+            "api_key": xkiro_key,
+            "models": [model] if model else DEFAULT_MODELS["xkiro"],
+            "base_url": "https://api.xkiro.com/v1"
+        })
+
+    elif target_engine == "pollinations":
         candidates.append({
             "key_id": 0,
             "provider": "pollinations",
             "api_key": settings.POLLINATIONS_API_KEY or "free",
-            "models": DEFAULT_MODELS["pollinations"],
+            "models": [model] if model else DEFAULT_MODELS["pollinations"],
             "base_url": "https://api.pollinations.ai/v1"
         })
 
+    elif target_engine in ("gemini", "openai", "openrouter", "custom"):
+        db_cands = resolve_candidates(TASK, topic_id=topic_id)
+        matching = [c for c in db_cands if c.get("provider") == target_engine]
+        if matching:
+            for c in matching:
+                cand_copy = dict(c)
+                if model:
+                    cand_copy["models"] = [model]
+                candidates.append(cand_copy)
+        else:
+            if target_engine == "gemini" and settings.GEMINI_API_KEY:
+                candidates.append({
+                    "key_id": 0,
+                    "provider": "gemini",
+                    "api_key": settings.GEMINI_API_KEY,
+                    "models": [model] if model else DEFAULT_MODELS["gemini"],
+                    "base_url": ""
+                })
+            elif target_engine == "openai" and settings.OPENAI_API_KEY:
+                candidates.append({
+                    "key_id": 0,
+                    "provider": "openai",
+                    "api_key": settings.OPENAI_API_KEY,
+                    "models": [model] if model else DEFAULT_MODELS["openai"],
+                    "base_url": ""
+                })
+            elif target_engine in ("openrouter", "custom"):
+                candidates.append({
+                    "key_id": 0,
+                    "provider": target_engine,
+                    "api_key": settings.OPENAI_API_KEY or "default",
+                    "models": [model] if model else DEFAULT_MODELS.get(target_engine, ["default"]),
+                    "base_url": "https://openrouter.ai/api/v1" if target_engine == "openrouter" else ""
+                })
+
+    if not candidates and not target_engine:
+        candidates = resolve_candidates(TASK, topic_id=topic_id)
+        if not candidates:
+            # Fallback to general AI keys
+            if settings.GEMINI_API_KEY:
+                candidates.append({
+                    "key_id": 0,
+                    "provider": "gemini",
+                    "api_key": settings.GEMINI_API_KEY,
+                    "models": [model] if model else DEFAULT_MODELS["gemini"],
+                    "base_url": ""
+                })
+            elif settings.OPENAI_API_KEY:
+                candidates.append({
+                    "key_id": 0,
+                    "provider": "openai",
+                    "api_key": settings.OPENAI_API_KEY,
+                    "models": [model] if model else DEFAULT_MODELS["openai"],
+                    "base_url": ""
+                })
+            # Always include Pollinations as free resilient fallback
+            candidates.append({
+                "key_id": 0,
+                "provider": "pollinations",
+                "api_key": settings.POLLINATIONS_API_KEY or "free",
+                "models": [model] if model else DEFAULT_MODELS["pollinations"],
+                "base_url": "https://api.pollinations.ai/v1"
+            })
+
     if not candidates:
+        if target_engine:
+            raise ImageAIError(f"Chưa có tài khoản hoặc API Key cho nhà cung cấp ảnh '{target_engine}'. Admin vào mục Đấu nối AI để thêm.")
         raise ImageAIError("Chưa có tài khoản Google Gemini, OpenAI hoặc Pollinations.ai để tạo ảnh. Admin vào mục Đấu nối AI để thêm.")
 
     errors = []
@@ -222,23 +339,31 @@ async def generate_standard(prompt: str, aspect: str = "9:16", topic_id: Optiona
             base_url = cand.get("base_url", "")
             key_id = cand.get("key_id", 0)
             models = cand.get("models") or DEFAULT_MODELS.get(provider, [])
+            if model and not cand.get("models"):
+                models = [model]
 
             for m in models:
                 try:
-                    logger.info(f"Image model {m} on key #{key_id}")
+                    logger.info(f"Image model {m} on key #{key_id} (provider={provider})")
                     if provider == "gemini":
                         data = await _gemini(client, api_key, m, prompt, aspect)
-                    elif provider in ("openai", "openrouter", "custom"):
+                    elif provider in ("openai", "openrouter", "custom", "kira", "xkiro"):
                         b_url = base_url
-                        if provider == "openrouter" and not b_url:
+                        if provider == "kira" and not b_url:
+                            b_url = "https://api.kiraai.vn/v1"
+                        elif provider == "xkiro" and not b_url:
+                            b_url = "https://api.xkiro.com/v1"
+                        elif provider == "openrouter" and not b_url:
                             b_url = "https://openrouter.ai/api/v1"
                         data = await _openai(client, api_key, m, prompt, aspect, b_url)
                     elif provider == "pollinations":
                         data = await _pollinations(client, api_key, m, prompt, aspect, base_url)
+                    else:
+                        continue
                     record_key_usage(key_id, success=True)
                     return data
                 except Exception as e:
-                    errors.append(f"{m}: {e}")
+                    errors.append(f"{provider}/{m}: {e}")
                     record_key_usage(key_id, success=False)
                     continue
 
@@ -272,10 +397,14 @@ async def generate(
                     return await generate_flow_image(prompt, aspect=aspect, model=target_model)
                 except Exception as fe:
                     logger.warning(f"Google Flow image generation error: {fe}, falling back to standard providers...")
+            elif engine == "flow":
+                raise ImageAIError("Chưa có tài khoản Google Flow nào được kích hoạt để tạo ảnh.")
+    except ImageAIError:
+        raise
     except Exception as e:
         logger.debug(f"Flow engine check: {e}")
 
-    return await generate_standard(prompt, aspect=aspect, topic_id=topic_id)
+    return await generate_standard(prompt, aspect=aspect, topic_id=topic_id, engine=engine, model=model)
 
 
 async def generate_image(
