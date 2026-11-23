@@ -94,13 +94,16 @@ async def image_studio_generate_single(
     out_file = OUTPUTS_STUDIO_DIR / filename
 
     try:
-        if engine == "pollinations":
+        if engine == "flow":
+            from app.services.flow_service import generate_flow_image
+            data = await generate_flow_image(prompt, aspect=aspect, model=model or None)
+        elif engine == "pollinations":
             from app.services.ai_image import _pollinations
             from app.services.llm_providers import http_client
             async with http_client() as client:
                 data = await _pollinations(client, "", model or "black-forest-labs/FLUX.1-schnell", prompt, aspect)
         else:
-            data = await generate(prompt, aspect=aspect)
+            data = await generate(prompt, aspect=aspect, engine=engine, model=model or None)
         out_file.write_bytes(data)
 
         return JSONResponse({
@@ -187,3 +190,69 @@ def image_studio_pull_post_prompts(
         "title": post.title or f"Bài #{post.id}",
         "prompts": prompts
     })
+
+
+@router.post("/api/image-studio/create-video")
+async def image_studio_create_video(
+    payload: Dict[str, Any] = Body(...),
+    user: User = Depends(require_editor),
+    db: Session = Depends(get_db)
+):
+    """
+    Tạo video hoàn chỉnh từ ảnh của Image Studio kết hợp với Audio Kịch Bản Đọc & Tít.
+    Triển khai Interface Contract 4 trong PROJECT.md.
+    """
+    from app.services.video_producer import assemble_flow_video
+
+    images = payload.get("images") or []
+    if isinstance(images, str):
+        images = [images]
+    if not images and payload.get("image"):
+        images = [payload.get("image")]
+    if not images and payload.get("filename"):
+        images = [payload.get("filename")]
+
+    normalized_images: List[str] = []
+    for img in images:
+        p = Path(img)
+        if not p.is_file():
+            cand = OUTPUTS_STUDIO_DIR / img
+            if cand.is_file():
+                normalized_images.append(str(cand))
+            else:
+                cand2 = Path("data") / img
+                if cand2.is_file():
+                    normalized_images.append(str(cand2))
+                else:
+                    normalized_images.append(str(img))
+        else:
+            normalized_images.append(str(p))
+
+    title = payload.get("title") or ""
+    script_text = payload.get("script_text") or ""
+    post_id = payload.get("post_id")
+    aspect_ratio = payload.get("aspect_ratio") or "9:16"
+    voice = payload.get("voice") or "edge:vi-VN-HoaiMyNeural"
+
+    try:
+        res = await assemble_flow_video(
+            image_paths=normalized_images,
+            title=title,
+            script_text=script_text,
+            voice=voice,
+            aspect_ratio=aspect_ratio,
+            post_id=post_id
+        )
+        return JSONResponse({
+            "ok": res.get("success", False),
+            "success": res.get("success", False),
+            "video_id": res.get("video_id"),
+            "file_path": res.get("file_path", ""),
+            "video_url": res.get("video_url", ""),
+            "download_url": res.get("download_url", ""),
+            "duration": res.get("duration", 0.0),
+            "scenes_count": res.get("scenes_count", len(normalized_images))
+        })
+    except Exception as e:
+        logger.error(f"Image studio create-video error: {e}")
+        return JSONResponse({"ok": False, "success": False, "error": str(e)}, status_code=500)

@@ -224,7 +224,12 @@
                                     <span>{{ img.created_at }}</span>
                                 </div>
                                 <div class="flex items-center justify-between pt-1 border-t border-[#ECECEE]">
-                                    <a href="{{ img.download_url }}" class="text-[10px] text-cyan-700 hover:underline font-semibold">⬇ Tải về</a>
+                                    <div class="flex items-center space-x-2">
+                                        <a href="{{ img.download_url }}" class="text-[10px] text-cyan-700 hover:underline font-semibold">⬇ Tải</a>
+                                        <button type="button" onclick="openCreateVideoModal('{{ img.filename }}')" class="text-[10px] text-violet-700 hover:underline font-bold flex items-center space-x-0.5">
+                                            <span>🎬 Tạo Video</span>
+                                        </button>
+                                    </div>
                                     <button type="button" onclick="deleteStudioImage('{{ img.filename }}', 'card-img-{{ loop.index }}')" class="text-[10px] text-rose-600 hover:underline">Xóa</button>
                                 </div>
                             </div>
@@ -263,6 +268,95 @@
                 </div>
             </div>
             {% endfor %}
+        </div>
+    </div>
+</div>
+
+<!-- Modal 3: Ghép Video Từ Ảnh Image Studio (R2 & R3) -->
+<div id="modal-create-video" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-2xl border border-violet-200 max-h-[90vh] overflow-y-auto custom-scroll">
+        <div class="flex items-center justify-between border-b border-violet-100 pb-3">
+            <div class="flex items-center space-x-2">
+                <span class="text-2xl">🎬</span>
+                <h3 class="text-base font-bold text-violet-900">Ghép Ảnh Flow Với Kịch Bản &amp; Audio Thành Video</h3>
+            </div>
+            <button type="button" onclick="closeCreateVideoModal()" class="text-lg text-[#8A8A8E] hover:text-[#1C1C1E]">✕</button>
+        </div>
+
+        <input type="hidden" id="video-selected-image" value="">
+
+        <!-- Selected image preview banner -->
+        <div class="flex items-center space-x-3 p-2.5 rounded-xl bg-violet-50 border border-violet-200">
+            <img id="video-img-preview" src="" alt="preview" class="w-12 h-16 object-cover rounded-lg border border-violet-300">
+            <div class="text-xs">
+                <p class="font-bold text-violet-900" id="video-img-name">Ảnh đã chọn</p>
+                <p class="text-[11px] text-violet-600">Được dùng làm phân cảnh chính cho video Ken Burns chuyển động</p>
+            </div>
+        </div>
+
+        <!-- Chọn bài viết mẫu -->
+        <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+                <label class="block font-bold text-xs text-[#3C3C43]">📰 Chọn bài viết lấy Tít &amp; Lời bình</label>
+                <span class="text-[10px] text-violet-600 font-semibold cursor-pointer" onclick="useSamplePost5646()">⚡ Nạp Post #5646 mẫu</span>
+            </div>
+            <select id="video-post-select" onchange="onVideoPostSelectChange()" class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs">
+                <option value="">-- Tùy chỉnh (Tự nhập tít và lời bình) --</option>
+                {% for p in recent_posts %}
+                <option value="{{ p.id }}" data-title="{{ p.title or '' }}">{{ p.id }} · {{ p.title or 'Chưa có tiêu đề' }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <!-- Tiêu đề / Tít -->
+        <div class="space-y-1">
+            <label class="block font-bold text-xs text-[#3C3C43]">📌 Tiêu đề video (Title Card)</label>
+            <input type="text" id="video-title-input" placeholder="Ví dụ: Chỉ một router lỗi làm tê liệt toàn bộ kiểm soát không lưu Mỹ" class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold">
+        </div>
+
+        <!-- Lời bình phát thanh / Kịch bản đọc -->
+        <div class="space-y-1">
+            <label class="block font-bold text-xs text-[#3C3C43]">🎙️ Kịch bản đọc (Lời bình giọng đọc TTS)</label>
+            <textarea id="video-script-input" rows="4" placeholder="Nhập lời bình hoặc chọn bài viết mẫu để tự động điền lời bình sạch..." class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs leading-relaxed custom-scroll"></textarea>
+        </div>
+
+        <!-- Cấu hình giọng đọc & Khổ video -->
+        <div class="grid grid-cols-2 gap-3">
+            <div>
+                <label class="block font-bold text-xs text-[#3C3C43] mb-1">Giọng đọc</label>
+                <select id="video-voice-select" class="w-full p-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs">
+                    <option value="edge:vi-VN-HoaiMyNeural" selected>Hoài My (Nữ Bắc truyền cảm)</option>
+                    <option value="edge:vi-VN-NamMinhNeural">Nam Minh (Nam Bắc thời sự)</option>
+                    <option value="edge:en-US-AvaNeural">Ava (English US)</option>
+                </select>
+            </div>
+            <div>
+                <label class="block font-bold text-xs text-[#3C3C43] mb-1">Khổ video</label>
+                <select id="video-aspect-select" class="w-full p-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs">
+                    <option value="9:16" selected>Dọc 9:16 (Shorts / Reels / TikTok)</option>
+                    <option value="16:9">Ngang 16:9 (YouTube / TV)</option>
+                    <option value="1:1">Vuông 1:1</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Status & Result Area -->
+        <div id="video-create-status" class="hidden p-3 rounded-xl text-xs font-semibold"></div>
+        <div id="video-create-result" class="hidden space-y-2 p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+            <p class="font-bold text-emerald-800 text-xs">🎉 Video hoàn chỉnh đã được dựng thành công!</p>
+            <video id="video-result-player" controls class="w-full rounded-lg max-h-60 bg-black"></video>
+            <div class="flex items-center justify-between pt-1">
+                <span id="video-result-duration" class="text-[11px] text-emerald-700 font-mono"></span>
+                <a id="video-result-download" href="#" target="_blank" download class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs">⬇ Tải video MP4</a>
+            </div>
+        </div>
+
+        <!-- Actions -->
+        <div class="pt-2 border-t border-[#ECECEE] flex items-center justify-end space-x-2">
+            <button type="button" onclick="closeCreateVideoModal()" class="px-4 py-2 rounded-xl border border-[#D9D9DE] text-xs font-semibold hover:bg-[#F2F2F7]">Đóng</button>
+            <button type="button" id="btn-submit-create-video" onclick="submitCreateVideo()" class="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-md">
+                🚀 Bắt Đầu Ghép Video
+            </button>
         </div>
     </div>
 </div>
@@ -529,6 +623,119 @@ async function deleteStudioImage(filename, cardId) {
     }
 }
 
+function openCreateVideoModal(filename) {
+    document.getElementById('video-selected-image').value = filename;
+    document.getElementById('video-img-name').textContent = filename;
+    document.getElementById('video-img-preview').src = `/outputs/image_studio/${filename}`;
+    document.getElementById('video-create-status').className = 'hidden';
+    document.getElementById('video-create-result').classList.add('hidden');
+    useSamplePost5646();
+    document.getElementById('modal-create-video').classList.remove('hidden');
+}
+
+function closeCreateVideoModal() {
+    document.getElementById('modal-create-video').classList.add('hidden');
+}
+
+async function useSamplePost5646() {
+    const sel = document.getElementById('video-post-select');
+    let found = false;
+    for (let opt of sel.options) {
+        if (opt.value === '5646') {
+            sel.value = '5646';
+            found = true;
+            break;
+        }
+    }
+    if (found) {
+        await onVideoPostSelectChange();
+    } else {
+        document.getElementById('video-title-input').value = 'Chỉ một router lỗi làm tê liệt toàn bộ kiểm soát không lưu Mỹ';
+        document.getElementById('video-script-input').value = 'Một sự cố hy hữu tại trung tâm điều hành bay đã khiến toàn bộ hệ thống kiểm soát không lưu Mỹ tê liệt hoàn toàn trong nhiều giờ. Nguyên nhân ban đầu được xác định là do một bộ định tuyến mạng gặp lỗi phần cứng nghiêm trọng, gây mất kết nối đồng loạt hàng trăm chuyến bay trên bầu trời.';
+    }
+}
+
+async function onVideoPostSelectChange() {
+    const sel = document.getElementById('video-post-select');
+    const postId = sel.value;
+    if (!postId) return;
+    const opt = sel.options[sel.selectedIndex];
+    if (opt && opt.dataset.title) {
+        document.getElementById('video-title-input').value = opt.dataset.title;
+    }
+    try {
+        const resp = await fetch(`/api/posts/${postId}`);
+        if (resp.ok) {
+            const data = await resp.json();
+            const p = data.post || data;
+            if (p.title) document.getElementById('video-title-input').value = p.title;
+            const script = p.edited_text || p.resolved_text || p.cleaned_text || p.title || '';
+            if (script) document.getElementById('video-script-input').value = script;
+        }
+    } catch (e) {
+        console.warn('Load post detail error:', e);
+    }
+}
+
+async function submitCreateVideo() {
+    const filename = document.getElementById('video-selected-image').value;
+    const title = document.getElementById('video-title-input').value.trim();
+    const script = document.getElementById('video-script-input').value.trim();
+    const voice = document.getElementById('video-voice-select').value;
+    const aspect = document.getElementById('video-aspect-select').value;
+    const postId = parseInt(document.getElementById('video-post-select').value) || null;
+
+    if (!filename) {
+        alert('Chưa chọn ảnh để ghép video!');
+        return;
+    }
+
+    const btn = document.getElementById('btn-submit-create-video');
+    const statusBox = document.getElementById('video-create-status');
+    const resultBox = document.getElementById('video-create-result');
+
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang ghép video...';
+    statusBox.className = 'p-3 rounded-xl text-xs font-semibold bg-violet-50 text-violet-800 border border-violet-200 block';
+    statusBox.textContent = '⏳ Đang tổng hợp audio TTS, tạo thẻ tiêu đề và dựng video FFmpeg Ken Burns... Quá trình có thể mất khoảng 10–25 giây.';
+    resultBox.classList.add('hidden');
+
+    try {
+        const resp = await fetch('/api/image-studio/create-video', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                images: [filename],
+                title: title,
+                script_text: script,
+                voice: voice,
+                aspect_ratio: aspect,
+                post_id: postId
+            })
+        });
+        const data = await resp.json();
+        if (data.ok && data.success) {
+            statusBox.className = 'p-3 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 block';
+            statusBox.textContent = `✅ Dựng video thành công! Thời lượng: ${data.duration}s.`;
+            resultBox.classList.remove('hidden');
+            const player = document.getElementById('video-result-player');
+            player.src = data.video_url;
+            player.load();
+            document.getElementById('video-result-duration').textContent = `Thời lượng: ${data.duration} giây · ${data.scenes_count || 1} phân cảnh`;
+            document.getElementById('video-result-download').href = data.download_url || data.video_url;
+        } else {
+            statusBox.className = 'p-3 rounded-xl text-xs font-semibold bg-rose-50 text-rose-800 border border-rose-200 block';
+            statusBox.textContent = `❌ Lỗi dựng video: ${data.error || 'Thất bại không xác định'}`;
+        }
+    } catch (e) {
+        statusBox.className = 'p-3 rounded-xl text-xs font-semibold bg-rose-50 text-rose-800 border border-rose-200 block';
+        statusBox.textContent = `❌ Lỗi mạng: ${e}`;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '🚀 Bắt Đầu Ghép Video';
+    }
+}
+
 async function loadRecentGallery() {
     try {
         const res = await fetch('/api/image-studio/recent-images');
@@ -558,7 +765,12 @@ async function loadRecentGallery() {
                             <span>${img.created_at}</span>
                         </div>
                         <div class="flex items-center justify-between pt-1 border-t border-[#ECECEE]">
-                            <a href="${img.download_url}" class="text-[10px] text-cyan-700 hover:underline font-semibold">⬇ Tải về</a>
+                            <div class="flex items-center space-x-2">
+                                <a href="${img.download_url}" class="text-[10px] text-cyan-700 hover:underline font-semibold">⬇ Tải</a>
+                                <button type="button" onclick="openCreateVideoModal('${img.filename}')" class="text-[10px] text-violet-700 hover:underline font-bold flex items-center space-x-0.5">
+                                    <span>🎬 Tạo Video</span>
+                                </button>
+                            </div>
                             <button type="button" onclick="deleteStudioImage('${img.filename}', 'card-img-${idx}')" class="text-[10px] text-rose-600 hover:underline">Xóa</button>
                         </div>
                     </div>

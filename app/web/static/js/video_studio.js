@@ -1100,18 +1100,57 @@
         const btn = $('btn-ai-image');
         btn.disabled = true;
         const t0 = Date.now();
-        const timer = setInterval(() => { $('ai-status').textContent = `⏳ AI đang vẽ ảnh... ${Math.round((Date.now() - t0) / 1000)} giây`; }, 500);
+        const timer = setInterval(() => { $('ai-status').textContent = `⏳ AI đang vẽ ảnh qua Google Flow... ${Math.round((Date.now() - t0) / 1000)} giây`; }, 500);
         try {
-            const data = await api('/api/studio/ai-image', { post_id: POST_ID, prompt, aspect: aiAspect() });
+            const engine = $('ai-engine')?.value || 'flow';
+            const model = $('ai-model')?.value || 'GEM_PIX_2';
+            const data = await api('/api/studio/ai-image', { post_id: POST_ID, prompt, aspect: aiAspect(), engine, model });
             S.assets.unshift(data.asset);
             renderAssets();
             await addImageLayer(data.asset, { ai: true });
-            $('ai-status').textContent = `✅ Đã tạo ảnh (${data.model}) và đặt lên khung. Ảnh được lưu ở "Ảnh đã thêm".`;
+            $('ai-status').textContent = `✅ Đã tạo ảnh (${data.model || engine}) và đặt lên khung. Ảnh được lưu ở "Ảnh đã thêm".`;
         } catch (e) {
             $('ai-status').textContent = `❌ ${e.message}`;
         } finally {
             clearInterval(timer);
             btn.disabled = false;
+        }
+    }
+
+    async function loadStudioImages() {
+        const grid = $('studio-images-grid');
+        if (!grid) return;
+        grid.innerHTML = '<p class="col-span-3 text-center text-[10px] text-[#8A8A8E] py-2">⏳ Đang tải thư viện Flow...</p>';
+        try {
+            const res = await fetch('/api/image-studio/recent-images');
+            const data = await res.json();
+            if (data.ok && data.images && data.images.length > 0) {
+                grid.innerHTML = data.images.slice(0, 15).map(img => `
+                    <div class="relative group rounded-md overflow-hidden bg-black/10 aspect-[9/16] cursor-pointer border border-violet-200 hover:border-violet-500" title="${esc(img.filename)}">
+                        <img src="${img.url}" class="w-full h-full object-cover" loading="lazy">
+                        <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-1 transition p-1">
+                            <button type="button" class="btn-use-studio-img px-1.5 py-0.5 rounded bg-violet-600 text-[9px] text-white font-bold" data-url="${img.url}" data-name="${esc(img.filename)}">＋ Khung</button>
+                            <button type="button" class="btn-bg-studio-img px-1.5 py-0.5 rounded bg-black/80 text-[9px] text-white" data-url="${img.url}">Nền</button>
+                        </div>
+                    </div>
+                `).join('');
+                grid.querySelectorAll('.btn-use-studio-img').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        addImageLayer(btn.dataset.url, { name: btn.dataset.name });
+                    });
+                });
+                grid.querySelectorAll('.btn-bg-studio-img').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        setBackgroundImage(btn.dataset.url);
+                    });
+                });
+            } else {
+                grid.innerHTML = '<p class="col-span-3 text-center text-[10px] text-[#8A8A8E] py-2">Chưa có ảnh Flow nào.</p>';
+            }
+        } catch (e) {
+            grid.innerHTML = `<p class="col-span-3 text-center text-[10px] text-red-500 py-2">Lỗi: ${e.message}</p>`;
         }
     }
 
@@ -1550,6 +1589,8 @@
         $('upload-input').addEventListener('change', (e) => { const files = [...e.target.files]; e.target.value = ''; if (files.length) uploadFiles(files); });
         $('btn-ai-suggest').addEventListener('click', aiSuggest);
         $('btn-ai-image').addEventListener('click', aiImage);
+        $('btn-refresh-studio-images')?.addEventListener('click', loadStudioImages);
+        setTimeout(loadStudioImages, 800);
 
         // templates
         $('builtin-templates').addEventListener('click', onTemplateClick);

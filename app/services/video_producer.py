@@ -664,3 +664,106 @@ async def produce_full_video_pipeline(
             "voiceover": clean_speech,
         }
     }
+
+
+async def assemble_flow_video(
+    image_paths: List[str],
+    title: str = "",
+    script_text: str = "",
+    voice: str = "edge:vi-VN-HoaiMyNeural",
+    aspect_ratio: str = "9:16",
+    post_id: Optional[int] = None
+) -> Dict[str, Any]:
+    """
+    Quy trình tích hợp ghép ảnh Flow với Audio Kịch Bản Đọc & Tít thành Video hoàn chỉnh.
+    Tự động liên kết các tệp ảnh tạo từ Google Flow với kịch bản đọc và tít mẫu,
+    chạy qua pipeline dựng video FFmpeg Ken Burns và trả kết quả chuẩn hóa cho Web UI & API.
+    """
+    import time
+    from urllib.parse import quote
+    from app.database import SessionLocal
+    from app.models import RawPost
+
+    if isinstance(image_paths, str):
+        image_paths = [image_paths]
+
+    # Chuẩn hóa đường dẫn tệp ảnh
+    resolved_images: List[str] = []
+    data_root = settings.DATA_ROOT_PATH or settings.data_dir
+    for img in (image_paths or []):
+        if not img:
+            continue
+        p = Path(img)
+        if p.is_file():
+            resolved_images.append(str(p.resolve()))
+        elif (Path("d:/iNew") / img).is_file():
+            resolved_images.append(str((Path("d:/iNew") / img).resolve()))
+        elif (data_root / img).is_file():
+            resolved_images.append(str((data_root / img).resolve()))
+        elif (Path("data") / img).is_file():
+            resolved_images.append(str((Path("data") / img).resolve()))
+        else:
+            resolved_images.append(str(img))
+
+    # Xác định bài viết mẫu hoặc khởi tạo post_id hiệu dụng
+    effective_id = post_id
+    db_title = ""
+    db_script = ""
+    db = SessionLocal()
+    try:
+        if effective_id is not None:
+            p_rec = db.query(RawPost).filter_by(id=effective_id).first()
+            if p_rec:
+                db_title = p_rec.title or ""
+                db_script = p_rec.edited_text or p_rec.resolved_text or p_rec.title or ""
+        else:
+            # Ưu tiên lấy post mẫu #5646 (Khủng hoảng Không lưu Mỹ) nếu có
+            p_5646 = db.query(RawPost).filter_by(id=5646).first()
+            if p_5646:
+                effective_id = 5646
+                db_title = p_5646.title or ""
+                db_script = p_5646.edited_text or p_5646.resolved_text or ""
+            else:
+                last_p = db.query(RawPost).order_by(RawPost.id.desc()).first()
+                if last_p:
+                    effective_id = last_p.id
+                    db_title = last_p.title or ""
+                    db_script = last_p.edited_text or last_p.resolved_text or ""
+                else:
+                    effective_id = int(time.time() % 1000000)
+    finally:
+        db.close()
+
+    eff_title = (title or "").strip() or db_title or "Bản tin thời sự iNew"
+    eff_script = (script_text or "").strip() or db_script or eff_title
+
+    logger.info(f"Assembling Flow video: post_id={effective_id}, images={len(resolved_images)}, title='{eff_title[:40]}'")
+
+    res = await produce_full_video_pipeline(
+        post_id=effective_id,
+        script_text=eff_script,
+        hook_title=eff_title,
+        media_paths=resolved_images,
+        scene_images=resolved_images,
+        voice=voice,
+        aspect_ratio=aspect_ratio,
+        burn_subtitles=True
+    )
+
+    final_fp = res.get("file_path", "")
+    video_url = f"/media/download?path={quote(str(final_fp))}" if final_fp else ""
+
+    return {
+        "ok": res.get("success", False),
+        "success": res.get("success", False),
+        "video_id": res.get("video_id"),
+        "post_id": effective_id,
+        "file_path": str(final_fp),
+        "video_url": video_url,
+        "download_url": video_url,
+        "duration": res.get("duration_seconds", 0.0),
+        "scenes_count": res.get("scene_count", len(resolved_images)),
+        "audio_path": res.get("audio_path", ""),
+        "title_card": res.get("title_card", ""),
+        "subtitles_srt": res.get("subtitles_srt", "")
+    }

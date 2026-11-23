@@ -93,11 +93,12 @@ class VideoRequest(BaseModel):
     voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
     speed: Optional[float] = 1.0
     language: Optional[str] = "vi"
-    voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
     aspect_ratio: Optional[str] = "9:16"
     script_length: Optional[str] = "shorts_60s"
     custom_minutes: Optional[float] = 1.0
     headline_style: Optional[str] = "sensational"
+    image_engine: Optional[str] = "flow"
+    flow_model: Optional[str] = None
 
 
 class EditorVoiceoverRequest(BaseModel):
@@ -110,6 +111,8 @@ class EditorVoiceoverRequest(BaseModel):
 class CustomVideoRenderRequest(BaseModel):
     post_id: Optional[int] = None
     layers: Optional[List[Dict[str, Any]]] = None
+    media_paths: Optional[List[str]] = None
+    image_paths: Optional[List[str]] = None
     framing: Optional[str] = "fit"
     aspect_ratio: Optional[str] = "9:16"
     header_text: Optional[str] = "BẢN TIN NÓNG 24H"
@@ -571,13 +574,16 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
     out_dir = Path("data/outputs") / f"post_{post.id}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    img_engine = getattr(req, "image_engine", "flow") or "flow"
+    img_model = getattr(req, "flow_model", None)
+
     scene_images: List[str] = []
     generated_media_records = []
     for sc in scenes:
         sid = sc.get("scene_id", 1)
         prompt = sc.get("ai_prompt") or sc.get("scene_description") or post.title or "News report"
         out_file = out_dir / f"scene_{post.id}_{sid}_{int(datetime.now().timestamp())}.png"
-        ok = await generate_image(prompt, out_file, aspect=ratio)
+        ok = await generate_image(prompt, out_file, aspect=ratio, engine=img_engine, model=img_model)
         if ok and out_file.exists():
             media = RawPostMedia(
                 raw_post_id=post.id,
@@ -673,10 +679,24 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / f"custom_video_{int(datetime.now().timestamp())}.mp4"
 
+    extracted_images: List[str] = []
+    if req.media_paths:
+        extracted_images.extend(req.media_paths)
+    if req.image_paths:
+        extracted_images.extend(req.image_paths)
+    if req.layers:
+        for lay in req.layers:
+            src = lay.get("src") or lay.get("image_url") or lay.get("path")
+            if src and isinstance(src, str):
+                extracted_images.append(src)
+
     # Use video producer to generate layered video
     if req.post_id:
         res = await produce_full_video_pipeline(
             post_id=req.post_id,
+            hook_title=req.headline_text or req.header_text or "",
+            media_paths=extracted_images if extracted_images else None,
+            scene_images=extracted_images if extracted_images else None,
             theme=req.theme or "red",
             voice=req.voice or "edge:vi-VN-HoaiMyNeural",
             language=req.language or "vi",
@@ -801,6 +821,7 @@ def open_in_finder_endpoint(req: PostIdRequest, user: User = Depends(get_current
         raise HTTPException(status_code=500, detail=f"Không thể mở thư mục trên máy chủ: {e}")
 
 
+@router.get("/api/media/download")
 @router.get("/media/download")
 def download_media_file(
     path: str = Query(...),

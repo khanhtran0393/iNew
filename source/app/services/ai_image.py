@@ -245,23 +245,31 @@ async def generate_standard(prompt: str, aspect: str = "9:16", topic_id: Optiona
     raise ImageAIError(f"Không tạo được ảnh: {' | '.join(errors[-3:])}")
 
 
-async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = None) -> bytes:
+async def generate(
+    prompt: str,
+    aspect: str = "9:16",
+    topic_id: Optional[int] = None,
+    engine: Optional[str] = None,
+    model: Optional[str] = None
+) -> bytes:
     prompt = prompt.strip()
     if not prompt:
         raise ImageAIError("Hãy mô tả ảnh cần tạo.")
     if aspect not in ASPECTS:
         aspect = "9:16"
 
-    # Ưu tiên tạo ảnh bằng Google Flow nếu đã bật trong cấu hình
+    # Ưu tiên tạo ảnh bằng Google Flow nếu được chỉ định hoặc đã bật trong cấu hình
     try:
         from app.services.flow_service import get_flow_config, get_flow_accounts, generate_flow_image
         fcfg = get_flow_config()
-        if fcfg.get("engine") == "flow":
+        target_engine = (engine or fcfg.get("engine") or "").lower()
+        if target_engine == "flow":
             faccs = [a for a in get_flow_accounts() if a.get("enabled", True) and a.get("useImage", True)]
             if faccs:
+                target_model = model or fcfg.get("model") or "GEM_PIX_2"
                 try:
-                    logger.info("Generating image via Google Flow pipeline...")
-                    return await generate_flow_image(prompt, aspect=aspect, model=fcfg.get("model"))
+                    logger.info(f"Generating image via Google Flow pipeline (model={target_model})...")
+                    return await generate_flow_image(prompt, aspect=aspect, model=target_model)
                 except Exception as fe:
                     logger.warning(f"Google Flow image generation error: {fe}, falling back to standard providers...")
     except Exception as e:
@@ -270,10 +278,16 @@ async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = 
     return await generate_standard(prompt, aspect=aspect, topic_id=topic_id)
 
 
-async def generate_image(prompt: str, output_path: Any, aspect: str = "9:16") -> bool:
+async def generate_image(
+    prompt: str,
+    output_path: Any,
+    aspect: str = "9:16",
+    engine: Optional[str] = None,
+    model: Optional[str] = None
+) -> bool:
     """Generate image and save to disk. Returns True on success."""
     try:
-        data = await generate(prompt, aspect=aspect)
+        data = await generate(prompt, aspect=aspect, engine=engine, model=model)
         out_p = Path(output_path)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(data)

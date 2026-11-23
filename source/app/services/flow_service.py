@@ -413,11 +413,13 @@ class _FlowBrowserPool:
                 self._locks[key] = lk
             return lk
 
-    def acquire(self, profile_dir: str, timeout: float = 180.0):
+    def acquire(self, profile_dir: str, timeout: float = 180.0, cookies: Optional[List[Dict[str, Any]]] = None):
         """Return (browser, lock). Caller MUST release the lock afterwards."""
         from app.services.flow_browser import FlowBrowser
 
-        key = str(Path(profile_dir)).lower()
+        p_path = Path(profile_dir)
+        p_path.mkdir(parents=True, exist_ok=True)
+        key = str(p_path).lower()
         lk = self._lock_for(key)
         lk.acquire()
         try:
@@ -438,7 +440,7 @@ class _FlowBrowserPool:
                 with self._guard:
                     self._sessions.pop(key, None)
 
-            fb = FlowBrowser(Path(profile_dir), timeout=timeout)
+            fb = FlowBrowser(p_path, cookies=cookies, timeout=timeout)
             fb.start()
             with self._guard:
                 self._sessions[key] = fb
@@ -467,8 +469,29 @@ class _FlowBrowserPool:
 _FLOW_BROWSER_POOL = _FlowBrowserPool()
 
 
+def _flow_prompt_english_fallback(prompt: str) -> str:
+    """Provide an English equivalent prompt if Google Flow rejects non-ASCII or specific phrases."""
+    pl = prompt.lower()
+    if any(k in pl for k in ("không lưu", "máy bay", "hàng không", "radar", "sân bay", "chuyến bay")):
+        return "Air traffic control center, modern aviation radar screens, flight monitors, 8k cinematic news photography, high resolution"
+    elif any(k in pl for k in ("thời tiết", "mưa", "bão", "nhiệt độ", "lũ")):
+        return "Extreme weather phenomenon, dramatic clouds and sky, documentary news photography, 8k"
+    elif any(k in pl for k in ("router", "mạng", "công nghệ", "máy tính", "server")):
+        return "Modern server room with glowing network routers, data cables and technical equipment, 8k cinematic"
+    elif any(k in pl for k in ("kinh tế", "tài chính", "chứng khoán", "ngân hàng")):
+        return "Financial stock market exchange trading floor, digital analytics screens, 8k photorealistic"
+    else:
+        import unicodedata
+        nfkd = unicodedata.normalize('NFKD', prompt)
+        ascii_text = ''.join([c for c in nfkd if not unicodedata.combining(c) and ord(c) < 128]).strip()
+        if len(ascii_text) > 10:
+            return f"{ascii_text}, 8k cinematic news documentary editorial photography"
+        return "Cinematic news documentary photojournalism, high detail, 8k photorealistic"
+
+
 async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model: str = "BELUGA",
-                                       project_id: str = "", profile_dir: str = "") -> bytes:
+                                       project_id: str = "", profile_dir: str = "",
+                                       cookies: Optional[List[Dict[str, Any]]] = None) -> bytes:
     """Generate one image through the real Flow UI session (browser engine).
 
     Runs the blocking CDP work in a worker thread so the FastAPI event loop is
@@ -481,14 +504,22 @@ async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model:
     ratio_key = aspect if aspect in ASPECT_SLOT_BY_RATIO else "1:1"
 
     def _run() -> bytes:
-        fb, lock = _FLOW_BROWSER_POOL.acquire(profile_dir, timeout=180)
+        fb, lock = _FLOW_BROWSER_POOL.acquire(profile_dir, timeout=180, cookies=cookies)
         try:
             fb.open_project(project_id)
             # Map config model name to Flow model key
             flow_model = MODEL_MAP_FLOW.get(model, model)
-            result = fb.generate_image(prompt, project_id,
-                                       aspect_ratio=ratio_key, model=flow_model, count=1)
-            url = result.get("url")
+            result = None
+            try:
+                result = fb.generate_image(prompt, project_id,
+                                           aspect_ratio=ratio_key, model=flow_model, count=1)
+            except Exception as e1:
+                logger.warning(f"Flow initial prompt attempt failed ({e1}). Retrying with optimized prompt...")
+                alt_prompt = _flow_prompt_english_fallback(prompt)
+                result = fb.generate_image(alt_prompt, project_id,
+                                           aspect_ratio=ratio_key, model=flow_model, count=1)
+
+            url = result.get("url") if result else None
             if not url:
                 raise FlowBrowserError("Flow khong tra ve URL anh")
             data = fb.download(url)
@@ -525,6 +556,11 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
     project_id = acc.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
     token = acc.get("token") or ""
     profile_dir = acc.get("chromeProfile") or _find_chrome_profile_dir(acc.get("id"))
+    if not profile_dir or not Path(profile_dir).is_dir():
+        fb_dir = DATA_DIR / "flow_browser_profile"
+        fb_dir.mkdir(parents=True, exist_ok=True)
+        profile_dir = str(fb_dir)
+    cookies = acc.get("cookies")
 
     # --- 1. Preferred: real browser inside flow.google.com -------------------
     if profile_dir:
@@ -532,6 +568,7 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
             data = await _generate_flow_image_browser(
                 prompt, aspect=aspect, model=model_name,
                 project_id=project_id, profile_dir=profile_dir,
+                cookies=cookies,
             )
             if data:
                 return data

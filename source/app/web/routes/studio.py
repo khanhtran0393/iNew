@@ -28,6 +28,8 @@ class AiImageRequest(BaseModel):
     post_id: int
     prompt: str
     aspect: str = "9:16"
+    engine: Optional[str] = "flow"
+    model: Optional[str] = None
 
 
 class SuggestRequest(BaseModel):
@@ -83,9 +85,9 @@ async def generate_ai_image(
         return _error("Không tìm thấy bài viết.")
 
     try:
-        data = await ai_image.generate(req.prompt, req.aspect, topic_id=post.topic_id)
+        data = await ai_image.generate(req.prompt, req.aspect, topic_id=post.topic_id, engine=req.engine, model=req.model)
         asset = studio_store.save_image(req.post_id, data)
-        return {"success": True, "asset": asset}
+        return {"success": True, "asset": asset, "model": req.model or req.engine or "Flow"}
     except Exception as e:
         logger.error(f"AI image gen error: {e}")
         return _error(str(e))
