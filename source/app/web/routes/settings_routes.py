@@ -190,30 +190,88 @@ def ai_config_page(
         "auto_video_config": auto_video_cfg,
         "publish_targets": publish_targets,
         "flow_accounts": flow_accs,
+        "flow_accs": flow_accs,
         "flow_config": flow_cfg,
     })
 
 
 # --- FLOW & IMAGE CONFIG ENDPOINTS ---
+async def _extract_request_payload(req: Request) -> Dict[str, Any]:
+    content_type = req.headers.get("content-type", "")
+    if "application/json" in content_type:
+        try:
+            return await req.json()
+        except Exception:
+            return {}
+    try:
+        form = await req.form()
+        return dict(form)
+    except Exception:
+        try:
+            return await req.json()
+        except Exception:
+            return {}
+
+
 @router.get("/api/flow/accounts")
+@router.get("/api/settings/flow/accounts")
+@router.get("/flow/accounts")
 def api_flow_accounts():
     from app.services.flow_service import get_flow_accounts, get_flow_config
     return {"ok": True, "accounts": get_flow_accounts(), "config": get_flow_config()}
 
 
+@router.post("/api/flow/accounts/add")
+@router.post("/api/settings/flow/accounts/add")
+@router.post("/flow/accounts/add")
+@router.post("/api/flow/accounts")
+@router.post("/api/settings/flow/accounts")
+@router.post("/flow/accounts")
+async def api_flow_add_account(req: Request):
+    from app.services.flow_service import add_flow_account
+    body = await _extract_request_payload(req)
+    email = body.get("email") or ""
+    token = body.get("token") or ""
+    cookie_str = body.get("cookies") or body.get("cookie") or ""
+    proxy = body.get("proxy") or ""
+    tier = body.get("tier") or "PAYGATE_TIER_ONE"
+    project_id = body.get("projectId") or body.get("project_id") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
+    use_image = str(body.get("useImage", body.get("use_image", True))).lower() not in ("false", "0", "off")
+    use_video = str(body.get("useVideo", body.get("use_video", True))).lower() not in ("false", "0", "off")
+    enabled = str(body.get("enabled", True)).lower() not in ("false", "0", "off")
+
+    res = add_flow_account(
+        email=email,
+        token=token,
+        cookie_str=cookie_str,
+        proxy=proxy,
+        tier=tier,
+        project_id=project_id,
+        use_image=use_image,
+        use_video=use_video,
+        enabled=enabled,
+    )
+    return res
+
+
 @router.post("/api/flow/accounts/cookie")
+@router.post("/api/settings/flow/accounts/cookie")
+@router.post("/flow/accounts/cookie")
 async def api_flow_add_cookie(req: Request):
     from app.services.flow_service import add_account_by_cookie
-    body = await req.json()
+    body = await _extract_request_payload(req)
     cookie_str = body.get("cookies") or body.get("cookie") or ""
-    res = add_account_by_cookie(cookie_str)
+    email = body.get("email") or ""
+    res = add_account_by_cookie(cookie_str, email=email)
     return res
 
 
 @router.post("/api/flow/accounts/toggle")
+@router.post("/api/settings/flow/accounts/toggle")
+@router.post("/flow/accounts/toggle")
 async def api_flow_toggle(req: Request):
     from app.services.flow_service import toggle_account_setting
-    body = await req.json()
+    body = await _extract_request_payload(req)
     acc_id = int(body.get("id", 0))
     field = body.get("field", "enabled")
     val = bool(body.get("value", True))
@@ -222,18 +280,22 @@ async def api_flow_toggle(req: Request):
 
 
 @router.post("/api/flow/accounts/toggle-all")
+@router.post("/api/settings/flow/accounts/toggle-all")
+@router.post("/flow/accounts/toggle-all")
 async def api_flow_toggle_all(req: Request):
     from app.services.flow_service import set_all_enabled
-    body = await req.json()
+    body = await _extract_request_payload(req)
     enabled = bool(body.get("enabled", True))
     set_all_enabled(enabled)
     return {"ok": True}
 
 
 @router.post("/api/flow/accounts/proxy")
+@router.post("/api/settings/flow/accounts/proxy")
+@router.post("/flow/accounts/proxy")
 async def api_flow_proxy(req: Request):
     from app.services.flow_service import set_account_proxy
-    body = await req.json()
+    body = await _extract_request_payload(req)
     acc_id = int(body.get("id", 0))
     proxy_str = str(body.get("proxy", ""))
     ok = set_account_proxy(acc_id, proxy_str)
@@ -241,21 +303,27 @@ async def api_flow_proxy(req: Request):
 
 
 @router.post("/api/flow/accounts/delete")
+@router.post("/api/settings/flow/accounts/delete")
+@router.post("/flow/accounts/delete")
 async def api_flow_delete(req: Request):
     from app.services.flow_service import delete_account
-    body = await req.json()
+    body = await _extract_request_payload(req)
     acc_id = int(body.get("id", 0))
     ok = delete_account(acc_id)
     return {"ok": ok}
 
 
 @router.post("/api/flow/accounts/refresh")
+@router.post("/api/settings/flow/accounts/refresh")
+@router.post("/flow/accounts/refresh")
 async def api_flow_refresh():
     from app.services.flow_service import get_flow_accounts
     return {"ok": True, "accounts": get_flow_accounts(), "message": "Đã làm mới thông tin tài khoản."}
 
 
 @router.post("/api/flow/login-browser")
+@router.post("/api/settings/flow/login-browser")
+@router.post("/flow/login-browser")
 def api_flow_login_browser():
     from app.services.flow_service import open_browser_login
     return open_browser_login()
@@ -348,17 +416,20 @@ async def settings_flow_test_key(req: Request):
 @router.post("/settings/ai-config/create")
 def ai_key_create(
     provider: str = Form(...),
-    label: str = Form(...),
+    label: Optional[str] = Form(None),
+    name: Optional[str] = Form(None),
     api_key: str = Form(...),
     base_url: Optional[str] = Form(None),
     model: Optional[str] = Form(None),
+    purpose: Optional[str] = Form(None),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     from app.services.security_crypto import encrypt_secret
+    final_label = (label or name or f"{provider} Key").strip()
     k = AiApiKey(
         provider=provider.strip(),
-        label=label.strip(),
+        label=final_label,
         api_key_encrypted=encrypt_secret(api_key.strip()),
         base_url=(base_url or "").strip() or None,
         model=(model or "").strip() or None,

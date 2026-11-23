@@ -181,7 +181,9 @@ async def license_gate(request: Request, call_next):
     # Exempt endpoints
     exempt_prefixes = (
         "/license", "/static", "/outputs", "/auth/login", "/auth/logout",
-        "/setup", "/health", "/docs", "/openapi.json", "/api/flow"
+        "/auth", "/login", "/logout",
+        "/setup", "/health", "/docs", "/openapi.json",
+        "/api/flow", "/flow", "/api/settings/flow"
     )
     if any(path.startswith(p) for p in exempt_prefixes):
         return await call_next(request)
@@ -197,6 +199,13 @@ async def license_gate(request: Request, call_next):
 @app.exception_handler(HTTPException)
 async def http_exception_redirect_handler(request: Request, exc: HTTPException):
     if exc.status_code in (401, 403):
+        path = request.url.path
+        accept = request.headers.get("accept", "")
+        if path.startswith(("/api/", "/flow/")) or "application/json" in accept or "application/json" in request.headers.get("content-type", ""):
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"ok": False, "error": exc.detail, "detail": exc.detail}
+            )
         return RedirectResponse(url="/auth/login", status_code=303)
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 

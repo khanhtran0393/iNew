@@ -55,11 +55,47 @@ MODEL_MAP_FLOW = {
 }
 
 
+def _get_sync_data_dirs() -> List[Path]:
+    dirs = [DATA_DIR]
+    p = Path(__file__).resolve()
+    root = None
+    for parent in p.parents:
+        if (parent / "app").is_dir() and (parent / "data").is_dir():
+            root = parent
+            break
+    if not root:
+        root = p.parent.parent.parent
+
+    for candidate in [
+        root / "app" / "data",
+        root / "source" / "app" / "data",
+        root / "data"
+    ]:
+        try:
+            cand_res = candidate.resolve()
+            if not any(d.resolve() == cand_res for d in dirs):
+                dirs.append(candidate)
+        except Exception:
+            dirs.append(candidate)
+    return dirs
+
+
 def get_flow_config(db: Any = None) -> Dict[str, Any]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if not FLOW_CONFIG_FILE.exists():
-        FLOW_CONFIG_FILE.write_text(json.dumps(DEFAULT_CONFIG, indent=2, ensure_ascii=False), encoding="utf-8")
-        return dict(DEFAULT_CONFIG)
+        # Check sync directories fallback
+        for d in _get_sync_data_dirs():
+            root_cfg = d / "flow_config.json"
+            if root_cfg.is_file():
+                try:
+                    data = json.loads(root_cfg.read_text(encoding="utf-8"))
+                    save_flow_config(data)
+                    return data
+                except Exception:
+                    pass
+        cfg = dict(DEFAULT_CONFIG)
+        save_flow_config(cfg)
+        return cfg
     try:
         data = json.loads(FLOW_CONFIG_FILE.read_text(encoding="utf-8"))
         cfg = dict(DEFAULT_CONFIG)
@@ -71,10 +107,15 @@ def get_flow_config(db: Any = None) -> Dict[str, Any]:
 
 
 def save_flow_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     current = get_flow_config()
     current.update(cfg)
-    FLOW_CONFIG_FILE.write_text(json.dumps(current, indent=2, ensure_ascii=False), encoding="utf-8")
+    content = json.dumps(current, indent=2, ensure_ascii=False)
+    for d in _get_sync_data_dirs():
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "flow_config.json").write_text(content, encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Failed to sync flow_config.json to {d}: {e}")
     return current
 
 
@@ -164,6 +205,19 @@ def _import_from_ai_video_studio() -> List[Dict[str, Any]]:
 def get_flow_accounts() -> List[Dict[str, Any]]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if not FLOW_ACCOUNTS_FILE.exists():
+        # Fallback check any sync directory
+        for d in _get_sync_data_dirs():
+            cand = d / "flow_accounts.json"
+            if cand.is_file():
+                try:
+                    data = json.loads(cand.read_text(encoding="utf-8"))
+                    accs = data.get("accounts", [])
+                    if accs:
+                        save_flow_accounts(accs)
+                        return accs
+                except Exception:
+                    pass
+
         accs = _import_from_ai_video_studio()
         if not accs:
             # Seed a default account for demonstration matching user profile
@@ -181,6 +235,7 @@ def get_flow_accounts() -> List[Dict[str, Any]]:
                 "proxy": "",
                 "projectId": "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
                 "token": "",
+                "cookies": [],
                 "status": "HOẠT ĐỘNG"
             }]
         save_flow_accounts(accs)
@@ -190,6 +245,18 @@ def get_flow_accounts() -> List[Dict[str, Any]]:
         data = json.loads(FLOW_ACCOUNTS_FILE.read_text(encoding="utf-8"))
         accs = data.get("accounts", [])
         if not accs:
+            for d in _get_sync_data_dirs():
+                cand = d / "flow_accounts.json"
+                if cand.is_file():
+                    try:
+                        rdata = json.loads(cand.read_text(encoding="utf-8"))
+                        raccs = rdata.get("accounts", [])
+                        if raccs:
+                            save_flow_accounts(raccs)
+                            return raccs
+                    except Exception:
+                        pass
+
             accs = _import_from_ai_video_studio()
             if accs:
                 save_flow_accounts(accs)
@@ -200,86 +267,248 @@ def get_flow_accounts() -> List[Dict[str, Any]]:
 
 
 def save_flow_accounts(accounts: List[Dict[str, Any]]):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "nextId": max([a.get("id", 0) for a in accounts], default=0) + 1,
         "accounts": accounts,
         "updatedAt": int(time.time() * 1000)
     }
-    FLOW_ACCOUNTS_FILE.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    content = json.dumps(payload, indent=2, ensure_ascii=False)
+    for d in _get_sync_data_dirs():
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "flow_accounts.json").write_text(content, encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Failed to sync flow_accounts.json to {d}: {e}")
 
 
 def parse_cookie_input(cookie_text: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    """Parse JSON array from Cookie Exporter or name=value; string. Returns (cookies, extracted_email)"""
-    s = cookie_text.strip()
+    """Parse JSON array/dict from Cookie Exporter, Netscape format, cURL header, or name=value; string. Returns (cookies, extracted_email)"""
+    import re
+    import urllib.parse
+    s = (cookie_text or "").strip()
     if not s:
         return [], None
     email = None
     cookies = []
+
+    # Strip markdown codeblocks
+    if s.startswith("```") and s.endswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    # Strip surrounding quotes
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        s = s[1:-1].strip()
+
+    email_re = re.compile(r'[\w\.-]+@[\w\.-]+\.[a-zA-Z]{2,}')
+
+    # 1. Try parsing JSON format
     try:
-        arr = json.loads(s)
-        if isinstance(arr, list):
+        data = json.loads(s)
+        arr = None
+        if isinstance(data, list):
+            arr = data
+        elif isinstance(data, dict):
+            if "cookies" in data and isinstance(data["cookies"], list):
+                arr = data["cookies"]
+            elif "name" in data and "value" in data:
+                arr = [data]
+            else:
+                arr = [{"name": str(k), "value": str(v)} for k, v in data.items() if not isinstance(v, (dict, list))]
+        if arr:
             for c in arr:
                 if isinstance(c, dict) and "name" in c and "value" in c:
-                    cookies.append(c)
-                    if c["name"] in ("ACCOUNT_CHOOSER", "SMSV", "COMPASS") and "@" in str(c.get("value", "")):
-                        import re
-                        m = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', c["value"])
-                        if m: email = m.group(0)
-            return cookies, email
+                    name = str(c.get("name", "")).strip()
+                    val = str(c.get("value", "")).strip()
+                    if not name:
+                        continue
+                    cookies.append({
+                        "name": name,
+                        "value": val,
+                        "domain": c.get("domain", ".google.com"),
+                        "path": c.get("path", "/")
+                    })
+                    if not email:
+                        unq = urllib.parse.unquote(val)
+                        m = email_re.search(unq)
+                        if m and not m.group(0).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                            email = m.group(0)
+            if cookies:
+                return cookies, email
     except Exception:
         pass
 
-    # Fallback to key=value pairs
-    for pair in s.split(";"):
+    # 2. Try Netscape format (tab-separated)
+    for line in s.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7:
+            domain, flag, path, secure, expiry, name, val = parts[:7]
+            name = name.strip()
+            val = val.strip()
+            if name:
+                cookies.append({
+                    "name": name,
+                    "value": val,
+                    "domain": domain.strip() or ".google.com",
+                    "path": path.strip() or "/"
+                })
+                if not email:
+                    unq = urllib.parse.unquote(val)
+                    m = email_re.search(unq)
+                    if m and not m.group(0).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                        email = m.group(0)
+    if cookies:
+        return cookies, email
+
+    # 3. Check for cURL or HTTP headers containing Cookie header
+    curl_cookies = re.findall(r"-H\s+['\"][Cc]ookie:\s*([^'\"]+)['\"]", s, flags=re.IGNORECASE)
+    if not curl_cookies:
+        curl_cookies = re.findall(r"^[\s\t]*[Cc]ookie:\s*(.+)$", s, flags=re.MULTILINE | re.IGNORECASE)
+    s_cookies = "; ".join(curl_cookies) if curl_cookies else s
+
+    # 4. Fallback to key=value pairs separated by semicolon or newline
+    tokens = re.split(r"[;\n]+", s_cookies)
+    reserved_cookie_directives = {
+        "path", "domain", "expires", "max-age", "samesite", "httponly",
+        "secure", "priority", "partitioned", "version", "size"
+    }
+    for pair in tokens:
+        pair = pair.strip()
+        pair = re.sub(r'^(?:-H\s+)?[\'"]?[Cc]ookie:\s*', '', pair, flags=re.IGNORECASE).strip()
+        pair = pair.strip('\'"')
         if "=" in pair:
             k, v = pair.split("=", 1)
-            cookies.append({"name": k.strip(), "value": v.strip(), "domain": ".google.com", "path": "/"})
-            if "@" in v:
-                import re
-                m = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', v)
-                if m: email = m.group(0)
+            k = k.strip().strip('\'"')
+            if k.lower().startswith("cookie:"):
+                k = k[7:].strip()
+            v = v.strip().strip('\'"')
+            if not k or k.lower() in reserved_cookie_directives:
+                continue
+            cookies.append({
+                "name": k,
+                "value": v,
+                "domain": ".google.com",
+                "path": "/"
+            })
+            if not email:
+                unq = urllib.parse.unquote(v)
+                m = email_re.search(unq)
+                if m and not m.group(0).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                    email = m.group(0)
+
+    # Search email in the whole input string if not captured yet
+    if not email:
+        unq_s = urllib.parse.unquote(s)
+        m = email_re.search(unq_s)
+        if m and not m.group(0).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            email = m.group(0)
+
     return cookies, email
 
 
-def add_account_by_cookie(cookie_str: str) -> Dict[str, Any]:
-    cookies, detected_email = parse_cookie_input(cookie_str)
-    if not cookies:
-        return {"ok": False, "error": "Cookie rỗng hoặc không đúng định dạng. Hãy copy chuỗi cookie từ labs.google/fx."}
+def add_flow_account(
+    email: Optional[str] = None,
+    token: Optional[str] = None,
+    cookie_str: Optional[str] = None,
+    proxy: Optional[str] = None,
+    tier: Optional[str] = "PAYGATE_TIER_ONE",
+    tier_display: Optional[str] = "Pro",
+    project_id: Optional[str] = "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
+    use_image: bool = True,
+    use_video: bool = True,
+    enabled: bool = True,
+) -> Dict[str, Any]:
+    """Add or update a Google Flow account with full credentials support and intelligent deduplication."""
+    import re
+    cookies = []
+    detected_email = None
+    if cookie_str:
+        cookies, detected_email = parse_cookie_input(cookie_str)
+        if not token and ("ya29." in cookie_str):
+            m = re.search(r'ya29\.[a-zA-Z0-9_\-]+', cookie_str)
+            if m:
+                token = m.group(0)
 
     accounts = get_flow_accounts()
-    new_id = max([a.get("id", 0) for a in accounts], default=0) + 1
-    email = detected_email or f"flow_user_{new_id}@gmail.com"
+    final_email = (email or "").strip() or detected_email
 
-    # Check if account with same email already exists
-    existing = next((a for a in accounts if a.get("email") == email), None)
+    # Match existing account:
+    # 1. By email
+    existing = None
+    if final_email:
+        existing = next((a for a in accounts if a.get("email") == final_email), None)
+
+    # 2. By key Google cookies (SID, __Secure-1PSID, etc.) if email didn't match
+    if not existing and cookies:
+        sig_keys = {"__Secure-1PSID", "__Secure-3PSID", "SID", "HSID", "SSID"}
+        incoming_sigs = {c["name"]: c["value"] for c in cookies if c.get("name") in sig_keys and c.get("value")}
+        if incoming_sigs:
+            for a in accounts:
+                a_cookies = {c.get("name"): c.get("value") for c in a.get("cookies", []) if isinstance(c, dict)}
+                if any(incoming_sigs.get(k) == a_cookies.get(k) for k in sig_keys if k in incoming_sigs and k in a_cookies):
+                    existing = a
+                    final_email = a.get("email") or final_email
+                    break
+
+    if not final_email:
+        new_id = max([a.get("id", 0) for a in accounts], default=0) + 1
+        final_email = f"flow_user_{new_id}@gmail.com"
+
+    t_raw = tier or "PAYGATE_TIER_ONE"
+    t_disp = tier_display or ("Pro" if "ONE" in str(t_raw).upper() or "PRO" in str(t_raw).upper() else ("Free" if t_raw else "—"))
+
     if existing:
+        if cookies:
+            existing["cookies"] = cookies
+        if token:
+            existing["token"] = token.strip()
+        if proxy is not None and str(proxy).strip():
+            existing["proxy"] = proxy.strip()
+        existing["tier"] = t_raw
+        existing["tierDisplay"] = t_disp
+        if project_id:
+            existing["projectId"] = project_id.strip()
+        existing["useImage"] = bool(use_image)
+        existing["useVideo"] = bool(use_video)
+        existing["enabled"] = bool(enabled)
         existing["status"] = "HOẠT ĐỘNG"
-        existing["enabled"] = True
-        existing["cookies"] = cookies
         save_flow_accounts(accounts)
-        return {"ok": True, "id": existing["id"], "email": email, "updated": True}
+        return {"ok": True, "id": existing["id"], "email": existing.get("email", final_email), "account": existing, "updated": True}
 
+    new_id = max([a.get("id", 0) for a in accounts], default=0) + 1
     new_acc = {
         "id": new_id,
-        "email": email,
-        "tier": "PAYGATE_TIER_ONE",
-        "tierDisplay": "Pro",
+        "email": final_email,
+        "tier": t_raw,
+        "tierDisplay": t_disp,
         "credits": 1050,
         "cookieExpiry": None,
         "tokenExpiry": None,
-        "enabled": True,
-        "useImage": True,
-        "useVideo": True,
-        "proxy": "",
-        "projectId": "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
-        "token": "",
+        "enabled": bool(enabled),
+        "useImage": bool(use_image),
+        "useVideo": bool(use_video),
+        "proxy": (proxy or "").strip(),
+        "projectId": (project_id or "d4c6417d-ccef-496f-9101-ae79dcaf50f7").strip(),
+        "token": (token or "").strip(),
         "cookies": cookies,
         "status": "HOẠT ĐỘNG"
     }
     accounts.append(new_acc)
     save_flow_accounts(accounts)
-    return {"ok": True, "id": new_id, "email": email, "created": True}
+    return {"ok": True, "id": new_id, "email": final_email, "account": new_acc, "created": True}
+
+
+def add_account_by_cookie(cookie_str: str, email: Optional[str] = None) -> Dict[str, Any]:
+    cookies, detected_email = parse_cookie_input(cookie_str)
+    if not cookies and not email:
+        return {"ok": False, "error": "Cookie rỗng hoặc không đúng định dạng. Hãy copy chuỗi cookie từ labs.google/fx."}
+
+    return add_flow_account(
+        email=email,
+        cookie_str=cookie_str
+    )
 
 
 def toggle_account_setting(account_id: int, field: str, value: bool) -> bool:

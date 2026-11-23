@@ -15,6 +15,8 @@ from app.models import RawPost, MediaItem, MediaType
 from app.services import proc, video_languages
 from app.services.proc import FFMPEG_BIN, FFPROBE_BIN
 
+logger = logging.getLogger("inew.video_remixer")
+
 
 def get_media_duration_seconds(media_path: str) -> float:
     cmd = [
