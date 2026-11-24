@@ -574,7 +574,10 @@ def _find_system_chrome() -> Optional[Path]:
 
 
 def _find_chrome_executable() -> Optional[Path]:
-    """Find the best Chrome binary (Chrome for Testing preferred, fallback system Chrome)."""
+    """Find the user's current Chrome binary (System Chrome preferred, fallback Chrome for Testing)."""
+    sys_chrome = _find_system_chrome()
+    if sys_chrome and sys_chrome.exists():
+        return sys_chrome
     try:
         from app.services.flow_browser import find_chrome
         c = find_chrome()
@@ -584,7 +587,7 @@ def _find_chrome_executable() -> Optional[Path]:
         pass
     if CFT_EXE_PATH.exists():
         return CFT_EXE_PATH
-    return _find_system_chrome()
+    return None
 
 
 def _free_port() -> int:
@@ -673,12 +676,14 @@ def profile_has_google_account(profile_dir: Path) -> bool:
                         if wal_file.is_file():
                             shutil.copy2(wal_file, Path(tdir) / ("Cookies" + suf))
                     conn = sqlite3.connect(f"file:{tcopy}?mode=ro", uri=True)
-                    cur = conn.cursor()
-                    cur.execute("SELECT name FROM cookies WHERE host_key LIKE '%google.com' AND name IN ('__Secure-1PSID', 'SID') LIMIT 1")
-                    hit = cur.fetchone()
-                    conn.close()
-                    if hit:
-                        return True
+                    try:
+                        cur = conn.cursor()
+                        cur.execute("SELECT name FROM cookies WHERE host_key LIKE '%google.com' AND name IN ('__Secure-1PSID', 'SID') LIMIT 1")
+                        hit = cur.fetchone()
+                        if hit:
+                            return True
+                    finally:
+                        conn.close()
                 finally:
                     shutil.rmtree(tdir, ignore_errors=True)
             except Exception:
@@ -704,18 +709,24 @@ def extract_email_from_profile(profile_dir: Path) -> Optional[str]:
 
 
 def graceful_quit(proc: Optional[subprocess.Popen], profile_dir: Optional[Path] = None, timeout: float = 6.0) -> None:
-    if proc and proc.poll() is None:
+    if proc:
         try:
-            # On Windows taskkill without /F sends WM_CLOSE, letting Chrome flush cookies to disk cleanly
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            t0 = time.time()
-            while proc.poll() is None and time.time() - t0 < timeout:
-                time.sleep(0.3)
             if proc.poll() is None:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                # On Windows taskkill without /F sends WM_CLOSE, letting Chrome flush cookies to disk cleanly
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                t0 = time.time()
+                while proc.poll() is None and time.time() - t0 < timeout:
+                    time.sleep(0.3)
+                if proc.poll() is None:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=1.0)
             except Exception:
                 pass
     if profile_dir:

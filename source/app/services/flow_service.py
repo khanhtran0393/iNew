@@ -574,7 +574,10 @@ def _find_system_chrome() -> Optional[Path]:
 
 
 def _find_chrome_executable() -> Optional[Path]:
-    """Find the best Chrome binary (Chrome for Testing preferred, fallback system Chrome)."""
+    """Find the user's current Chrome binary (System Chrome preferred, fallback Chrome for Testing)."""
+    sys_chrome = _find_system_chrome()
+    if sys_chrome and sys_chrome.exists():
+        return sys_chrome
     try:
         from app.services.flow_browser import find_chrome
         c = find_chrome()
@@ -584,7 +587,7 @@ def _find_chrome_executable() -> Optional[Path]:
         pass
     if CFT_EXE_PATH.exists():
         return CFT_EXE_PATH
-    return _find_system_chrome()
+    return None
 
 
 def _free_port() -> int:
