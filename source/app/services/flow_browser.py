@@ -67,7 +67,7 @@ CHROME_CANDIDATES = [
     Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")),
 ]
 
-# Chrome flags that hide automation traces (Google blocks "not secure" browsers).
+# Chrome flags that hide automation traces and ensure generation NEVER steals user focus or tabs.
 STEALTH_FLAGS = [
     "--no-first-run",
     "--no-default-browser-check",
@@ -77,7 +77,61 @@ STEALTH_FLAGS = [
     "--disable-session-crashed-bubble",
     "--no-restore-session-state",
     "--disable-features=Translate,OptimizationHints",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+    "--mute-audio",
+    "--disable-gpu",
+    "--disable-software-rasterizer",
+    "--disable-accelerated-video-decode",
+    "--disable-blink-features=AutomationControlled",
+    "--disable-infobars",
 ]
+
+def clean_profile_locks(profile_dir: Path) -> None:
+    for f in ("SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort"):
+        try:
+            p = profile_dir / f
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+
+def wipe_sessions(profile_dir: Path) -> None:
+    for rel in ("Default/Current Session", "Default/Current Tabs", "Default/Last Session", "Default/Last Tabs",
+                "Current Session", "Current Tabs", "Last Session", "Last Tabs"):
+        try:
+            p = profile_dir / rel
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+    for sdir in ("Default/Sessions", "Sessions"):
+        try:
+            import shutil
+            sp = profile_dir / sdir
+            if sp.exists():
+                shutil.rmtree(sp, ignore_errors=True)
+        except Exception:
+            pass
+
+def mark_clean_exit(profile_dir: Path) -> None:
+    for rel in ("Default/Preferences", "Preferences"):
+        pref = profile_dir / rel
+        if pref.exists():
+            try:
+                data = json.loads(pref.read_text(encoding="utf-8"))
+                if "profile" not in data or not isinstance(data["profile"], dict):
+                    data["profile"] = {}
+                data["profile"]["exit_type"] = "Normal"
+                data["profile"]["exited_cleanly"] = True
+                if "session" not in data or not isinstance(data["session"], dict):
+                    data["session"] = {}
+                data["session"]["restore_on_startup"] = 5
+                data["session"]["startup_urls"] = []
+                pref.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
 
 
 class FlowBrowserError(RuntimeError):
@@ -423,6 +477,10 @@ class FlowBrowser:
         if not self.chrome_path or not self.chrome_path.exists():
             raise FlowBrowserError("Khong tim thay Chrome de chay Flow (can Chrome hoac Chrome for Testing).")
         self.profile_dir.mkdir(parents=True, exist_ok=True)
+        # Clear locks and session files to avoid tab stacking and ensure clean background launch
+        clean_profile_locks(self.profile_dir)
+        wipe_sessions(self.profile_dir)
+        mark_clean_exit(self.profile_dir)
         # A leftover Chrome on the same profile would swallow our launch and
         # never open the debugging port -> clear it first.
         self._kill_orphans()
@@ -432,8 +490,8 @@ class FlowBrowser:
             "--remote-debugging-port=%d" % self.port,
             "--user-data-dir=%s" % self.profile_dir,
             *STEALTH_FLAGS,
-            "--window-size=1280,900",
-            "--window-position=-32000,-32000",
+            "--window-size=200,200",
+            "--window-position=9999,9999",
             "about:blank",
         ]
         self._proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -442,6 +500,13 @@ class FlowBrowser:
         self._cdp.send("Network.enable", {})
         self._cdp.send("Page.enable", {})
         self._cdp.send("Runtime.enable", {})
+        # Minimize window immediately so it stays quietly in the background without stealing user focus
+        try:
+            w = self._cdp.send("Browser.getWindowForTarget", {}, timeout=5)
+            if w and w.get("windowId"):
+                self._cdp.send("Browser.setWindowBounds", {"windowId": w["windowId"], "bounds": {"windowState": "minimized"}}, timeout=5)
+        except Exception:
+            pass
         if self.cookies:
             self.inject_cookies(self.cookies)
 
@@ -525,6 +590,8 @@ class FlowBrowser:
         # is not the real browser PID), so also clear every process that still
         # holds our profile directory.
         self._kill_orphans()
+        mark_clean_exit(self.profile_dir)
+        wipe_sessions(self.profile_dir)
 
     def __enter__(self) -> "FlowBrowser":
         self.start()
@@ -559,22 +626,14 @@ class FlowBrowser:
         return n
 
     def _focus_page(self) -> None:
-        """Make the offscreen tab visible+focused.
+        """Keep page active for background execution WITHOUT stealing tab/window control from user.
 
-        Chrome is launched at --window-position=-32000,-32000 (offscreen), which
-        makes document.visibilityState='hidden' and document.hasFocus()=false.
-        Chrome then DISCARDS every CDP Input.* event (no DOM event is ever
-        dispatched, Input.insertText never reaches the Angular model) and the
-        page never fires its own network requests.
-
-        Fix (verified live): Page.bringToFront + Emulation.setFocusEmulationEnabled
-        -> visibilityState becomes 'visible', trusted mouse clicks land and the
-        request fires.
+        Emulation.setFocusEmulationEnabled and Page.setWebLifecycleState
+        enable web APIs and reCAPTCHA execution seamlessly in the background.
         """
         if not self._cdp:
             return
         for method, params in (
-            ("Page.bringToFront", {}),
             ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
             ("Page.setWebLifecycleState", {"state": "active"}),
         ):

@@ -89,57 +89,94 @@
             </div>
         </div>
 
-        <!-- + Thêm tài khoản mới (2 Cột chuẩn Ảnh 2) -->
+        <!-- + Thêm tài khoản mới (Tự động mở Chrome & Lấy Cookie) -->
         <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/30 space-y-3">
-            <div class="font-bold text-xs text-[#1C1C1E] flex items-center space-x-1.5">
-                <span>➕ Thêm tài khoản mới</span>
+            <div class="font-bold text-xs text-[#1C1C1E] flex items-center justify-between">
+                <span class="flex items-center space-x-1.5">
+                    <span>➕ Thêm tài khoản mới</span>
+                </span>
+                <span class="text-[11px] text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-md font-normal border border-amber-200">
+                    💡 Tự động mở tab đăng nhập & trích xuất Cookie sạch
+                </span>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <!-- Box 1: Đăng nhập trình duyệt & Thêm tài khoản -->
-                <div class="p-3.5 rounded-xl border border-amber-200/80 bg-white shadow-xs space-y-2 flex flex-col justify-between">
+
+            <!-- Khung hành động chính: Tự động đăng nhập -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div class="md:col-span-2 p-3.5 rounded-xl border border-amber-300 bg-gradient-to-r from-white via-amber-50/40 to-white shadow-xs space-y-2 flex flex-col justify-between">
                     <div>
                         <div class="font-bold text-xs text-[#1C1C1E] flex items-center space-x-1.5">
-                            <span>🌐 Thêm tài khoản Google Flow</span>
+                            <span class="text-amber-600">🌐</span>
+                            <span>Đăng nhập Trình duyệt & Tự động Lấy Cookie</span>
                         </div>
-                        <p class="text-[11px] text-[#8A8A8E] mt-1 leading-relaxed">
-                            Mở biểu mẫu nhập chi tiết (Email, Token/Cookie, Proxy) hoặc mở tab Chrome để đăng nhập Google tự động.
+                        <p class="text-[11px] text-[#5C5C60] mt-1 leading-relaxed">
+                            Bấm nút bên dưới để mở tab Chrome đăng nhập Google Flow. Hệ thống sẽ <b>TỰ ĐỘNG nhận diện phiên đăng nhập và lấy Cookie</b> lưu vào kho tài khoản. Bạn <b>không cần copy/dán cookie thủ công</b>!
                         </p>
                     </div>
-                    <div class="flex items-center space-x-2 pt-1">
-                        <button type="button" onclick="openFlowAccountModal()" id="btn-flow-open-modal"
-                            class="flex-1 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-1.5">
-                            <span>＋ Thêm tài khoản</span>
+                    <div class="flex items-center space-x-2 pt-1 flex-wrap gap-y-2">
+                        <button type="button" onclick="startFlowAutoLogin()" id="btn-flow-auto-login"
+                            class="flex-1 min-w-[200px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-xs shadow-md transition flex items-center justify-center space-x-2 cursor-pointer">
+                            <span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>
                         </button>
-                        <button type="button" onclick="openFlowBrowserLogin()" id="btn-flow-cft-login" title="Mở Google Chrome để đăng nhập Flow"
-                            class="py-2 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 font-semibold text-xs border border-amber-300 transition flex items-center justify-center space-x-1">
-                            <span>🌐 Chrome</span>
+                        <button type="button" onclick="syncFlowExistingProfiles()" id="btn-flow-sync-existing" title="Quét tài khoản sẵn có từ AI Video Studio hoặc Chrome máy"
+                            class="py-2.5 px-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold text-xs border border-amber-300 transition flex items-center justify-center space-x-1.5 cursor-pointer">
+                            <span>⚡ Đồng bộ từ AI Video Studio</span>
                         </button>
                     </div>
                 </div>
 
-                <!-- Box 2: Nhập Cookie thủ công -->
-                <div class="p-3.5 rounded-xl border border-amber-200/80 bg-white shadow-xs space-y-2 flex flex-col justify-between">
+                <!-- Tuỳ chọn dự phòng: Mở thủ công hoặc dán cookie -->
+                <div class="p-3.5 rounded-xl border border-gray-200 bg-white/90 shadow-xs space-y-2 flex flex-col justify-between">
                     <div>
-                        <div class="font-bold text-xs text-[#1C1C1E] flex items-center space-x-1.5">
-                            <span>🍪 Nhập Cookie thủ công</span>
+                        <div class="font-bold text-xs text-[#3C3C43] flex items-center space-x-1.5">
+                            <span>⚙️ Nhập thủ công (Dự phòng)</span>
                         </div>
                         <p class="text-[11px] text-[#8A8A8E] mt-1 leading-relaxed">
-                            Dán cookie xuất từ extension Cookie Exporter (labs.google/fx) hoặc chuỗi name=value.
+                            Dành cho trường hợp muốn dán chuỗi Cookie từ extension hoặc cấu hình Proxy riêng.
                         </p>
-                        <div class="space-y-1.5 mt-1.5">
-                            <input type="text" id="flow-cookie-email" placeholder="Email Google (tùy chọn - tự nhận dạng nếu để trống)"
-                                class="w-full px-2.5 py-1.5 rounded-lg bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-1 focus:ring-amber-500">
-                            <textarea id="flow-cookie-input" rows="2" placeholder="Dán chuỗi cookie (JSON, Netscape, hoặc name=value)..."
-                                class="w-full p-2 rounded-lg bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-1 focus:ring-amber-500"></textarea>
-                        </div>
                     </div>
+                    <div class="flex items-center space-x-2 pt-1">
+                        <button type="button" onclick="openFlowAccountModal()" id="btn-flow-open-modal"
+                            class="flex-1 py-2 px-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-xs border border-gray-300 transition flex items-center justify-center space-x-1">
+                            <span>📋 Form chi tiết</span>
+                        </button>
+                        <button type="button" onclick="toggleCookieFallbackBox()" id="btn-flow-toggle-cookie-box"
+                            class="py-2 px-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-xs border border-gray-300 transition flex items-center justify-center space-x-1">
+                            <span>🍪 Dán cookie</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Banner Tiến Trình Đăng Nhập Tự Động (Active Banner) -->
+            <div id="flow-auto-login-banner" class="hidden p-3.5 rounded-xl border border-amber-300 bg-amber-100/70 text-amber-900 text-xs flex items-center justify-between gap-3 shadow-xs animate-pulse">
+                <div class="flex items-center space-x-2">
+                    <span class="text-base" id="flow-login-spinner">⏳</span>
+                    <div>
+                        <div class="font-bold text-xs" id="flow-login-title">Đang mở trình duyệt đăng nhập...</div>
+                        <div class="text-[11px] text-amber-800" id="flow-login-desc">Vui lòng đăng nhập tài khoản Google trên cửa sổ Chrome vừa mở. Hệ thống sẽ tự nhận diện & lưu Cookie ngay!</div>
+                    </div>
+                </div>
+                <button type="button" onclick="cancelFlowAutoLogin()" class="px-3 py-1.5 rounded-lg bg-white/90 hover:bg-white text-rose-700 font-semibold text-xs border border-amber-300 shadow-xs cursor-pointer">
+                    ✕ Hủy bỏ
+                </button>
+            </div>
+
+            <!-- Box Nhập Cookie thủ công (Ẩn mặc định, mở khi bấm 'Dán cookie') -->
+            <div id="flow-cookie-fallback-box" class="hidden p-3 rounded-xl border border-gray-200 bg-white space-y-2">
+                <div class="font-semibold text-xs text-[#3C3C43]">🍪 Dán chuỗi cookie thủ công (JSON / Netscape / name=value):</div>
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
+                    <input type="text" id="flow-cookie-email" placeholder="Email Google (tùy chọn - tự nhận dạng nếu để trống)"
+                        class="md:col-span-1 px-2.5 py-1.5 rounded-lg bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-1 focus:ring-amber-500">
+                    <textarea id="flow-cookie-input" rows="1" placeholder="Dán chuỗi cookie vào đây..."
+                        class="md:col-span-2 p-2 rounded-lg bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-mono text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:ring-1 focus:ring-amber-500"></textarea>
                     <button type="button" onclick="addFlowAccountByCookie()" id="btn-flow-add-cookie"
-                        class="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-1.5 mt-2">
-                        <span>＋ Thêm bằng Cookie</span>
+                        class="md:col-span-1 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-1">
+                        <span>＋ Lưu Cookie này</span>
                     </button>
                 </div>
             </div>
-            <div id="flow-action-status" class="hidden text-xs py-1 font-medium"></div>
+
+            <div id="flow-action-status" class="hidden text-xs py-1.5 px-3 rounded-lg font-medium"></div>
         </div>
 
         <!-- Modal Thêm Tài Khoản Google Flow -->
@@ -364,15 +401,15 @@
                 <span class="text-2xl">🎨</span>
                 <div>
                     <h2 class="text-base font-bold text-[#1C1C1E]">
-                        2. Cấu Hình Tạo Ảnh (Image Generation Pipeline)
+                        2. Cấu Hình Nguồn &amp; Model Tạo Ảnh (Image Generation Pipeline)
                     </h2>
                     <p class="text-xs text-[#8A8A8E]">
-                        Cấu hình nguồn tạo ảnh, model Nano Banana Pro, tỷ lệ khung hình, độ trễ và luồng song song.
+                        Cấu hình nhà cung cấp tạo ảnh độc lập (Google Flow, OpenAI DALL-E 3, Gemini, Pollinations, Kira, xKiro) và danh sách model tương ứng.
                     </p>
                 </div>
             </div>
             <span class="text-[11px] px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-mono font-semibold">
-                Nano Banana Pipeline
+                Đa Nguồn Tạo Ảnh
             </span>
         </div>
 
@@ -380,13 +417,13 @@
         <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
             <div class="md:col-span-6">
                 <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
-                    Nguồn Tạo Ảnh
+                    Nguồn Tạo Ảnh (Image Provider / Engine)
                 </label>
-                <select id="cfg-image-engine" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
-                    <option value="flow" {{ 'selected' if flow_cfg.get('engine') == 'flow' else '' }}>Google Flow (Labs / FX)</option>
+                <select id="cfg-image-engine" onchange="onImageEngineChanged()" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <option value="flow" {{ 'selected' if flow_cfg.get('engine') == 'flow' else '' }}>Google Flow (Labs / FX - Beluga / Narwhal)</option>
+                    <option value="openai" {{ 'selected' if flow_cfg.get('engine') == 'openai' else '' }}>OpenAI (DALL-E 3 / GPT Image)</option>
                     <option value="gemini" {{ 'selected' if flow_cfg.get('engine') == 'gemini' else '' }}>Google Gemini Imagen</option>
-                    <option value="openai" {{ 'selected' if flow_cfg.get('engine') == 'openai' else '' }}>OpenAI (DALL-E 3)</option>
-                    <option value="pollinations" {{ 'selected' if flow_cfg.get('engine') == 'pollinations' else '' }}>Pollinations AI (Miễn phí)</option>
+                    <option value="pollinations" {{ 'selected' if flow_cfg.get('engine') == 'pollinations' else '' }}>Pollinations AI (FLUX Miễn phí)</option>
                     <option value="xkiro" {{ 'selected' if flow_cfg.get('engine') == 'xkiro' else '' }}>xKiro API (cloud)</option>
                     <option value="kira" {{ 'selected' if flow_cfg.get('engine') == 'kira' else '' }}>Kira AI — kiraai.vn (cloud)</option>
                 </select>
@@ -396,12 +433,12 @@
         <!-- Hàng 2: Model, Tỷ lệ, Chất lượng, Luồng song song, Độ trễ (Chuẩn 5 cột như Ảnh 1) -->
         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 items-end pt-1">
             <div>
-                <label class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
-                    Model Flow
+                <label id="lbl-image-model" class="block text-xs font-bold text-[#3C3C43] mb-1 uppercase tracking-wider text-[10px]">
+                    Mô hình (Model)
                 </label>
                 <select id="cfg-flow-model" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E]">
-                    <option value="GEM_PIX_2" {{ 'selected' if flow_cfg.get('model') == 'GEM_PIX_2' else '' }}>Nano Banana Pro</option>
-                    <option value="NARWHAL" {{ 'selected' if flow_cfg.get('model') == 'NARWHAL' else '' }}>Nano Banana 2</option>
+                    <option value="GEM_PIX_2" {{ 'selected' if flow_cfg.get('model') == 'GEM_PIX_2' else '' }}>Google Flow: Nano Banana Pro (GEM_PIX_2)</option>
+                    <option value="NARWHAL" {{ 'selected' if flow_cfg.get('model') == 'NARWHAL' else '' }}>Google Flow: Nano Banana 2 (NARWHAL)</option>
                 </select>
             </div>
 
@@ -678,7 +715,7 @@
                 </div>
                 <div id="base-url-box" class="hidden">
                     <label class="block text-xs font-semibold text-[#3C3C43] mb-1.5">Địa chỉ API (Base URL) *</label>
-                    <input type="url" name="base_url" id="acc-base-url" placeholder="VD: https://api.together.xyz/v1 hoặc http://localhost:11434/v1"
+                    <input type="url" name="base_url" id="acc-base-url" oninput="onBaseUrlChanged()" onchange="onBaseUrlChanged()" placeholder="VD: https://api.together.xyz/v1 hoặc http://localhost:11434/v1"
                         class="w-full px-3.5 py-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] font-mono placeholder-[#AEAEB2] focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
             </div>
@@ -701,7 +738,7 @@
                             class="px-3 py-2.5 rounded-xl bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#1C1C1E] border border-[#D9D9DE] text-[11px] font-semibold transition flex-shrink-0">📋 Lấy danh sách</button>
                     </div>
                     <datalist id="acc-models"></datalist>
-                    <p id="models-help" class="mt-1 text-[10px] text-[#AEAEB2]">Chọn gợi ý, gõ tên model, hoặc dán API key rồi bấm "Lấy danh sách" để xem model mà key này dùng được.</p>
+                    <p id="models-help" class="mt-1 text-[10px] text-[#AEAEB2]">Nhập Base URL để tự động nạp models, hoặc dán API key rồi bấm "Lấy danh sách" để xem model khả dụng.</p>
                 </div>
             </div>
 
@@ -727,8 +764,8 @@
                     <select name="purpose" id="acc-purpose" onchange="onPurposeChanged()"
                         class="w-full px-3.5 py-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-2 focus:ring-indigo-500">
                         {% for p in purposes %}
-                        <option value="{{ p.code }}" data-instruction="{{ p.suggested_instruction }}">
-                            {{ p.icon }} {{ p.name }}
+                        <option value="{{ p.code }}" data-instruction="{{ p.suggested_instruction or '' }}">
+                            {{ p.icon or '📌' }} {{ p.name or p.label }}
                         </option>
                         {% endfor %}
                     </select>
@@ -995,15 +1032,58 @@ function escHtml(v) {
     return String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 }
 
+let baseUrlDebounceTimer = null;
+function onBaseUrlChanged() {
+    clearTimeout(baseUrlDebounceTimer);
+    baseUrlDebounceTimer = setTimeout(async () => {
+        const urlInput = document.getElementById('acc-base-url');
+        if (!urlInput) return;
+        let url = urlInput.value.trim();
+        if (!url) return;
+        if (!url.startsWith('http://') && !url.startsWith('https://')) {
+            url = 'http://' + url;
+        }
+        const help = document.getElementById('models-help');
+        const key = document.getElementById('acc-api-key')?.value.trim() || '';
+        const provider = document.getElementById('acc-provider')?.value || 'custom';
+        if (help) help.textContent = '⏳ Đang tự động nhận diện danh sách model từ Base URL...';
+        try {
+            const res = await fetch('/settings/api/ai-models', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ provider, base_url: url, api_key: key })
+            });
+            const data = await res.json();
+            const models = data.models || [];
+            if (models.length > 0) {
+                document.getElementById('acc-models').innerHTML = models.map(m => `<option value="${escHtml(m)}"></option>`).join('');
+                const modelInput = document.getElementById('acc-model');
+                if (modelInput) {
+                    modelInput.value = models[0];
+                    modelInput.dataset.touched = '1';
+                }
+                if (help) help.textContent = `✓ Đã tự động nhận diện ${models.length} model từ Base URL (${data.source === 'live_url' ? 'Trực tiếp' : 'Mặc định'}). Bấm ô model để chọn.`;
+            }
+        } catch (e) {
+            console.warn('Auto fetch models error:', e);
+        }
+    }, 350);
+}
+
 function onProviderChanged() {
     const code = document.getElementById('acc-provider').value;
     const p = providersData[code] || providersData.custom;
-    document.getElementById('base-url-box').classList.toggle('hidden', code !== 'custom');
-    document.getElementById('acc-base-url').required = code === 'custom';
+    const showBaseUrl = (code === 'custom' || code === 'ollama');
+    document.getElementById('base-url-box').classList.toggle('hidden', !showBaseUrl);
+    document.getElementById('acc-base-url').required = (code === 'custom');
+    if (code === 'ollama' && !document.getElementById('acc-base-url').value) {
+        document.getElementById('acc-base-url').value = 'http://localhost:11434/v1';
+    }
     const list = document.getElementById('acc-models');
     list.innerHTML = (p.models || []).map(m => `<option value="${escHtml(m)}"></option>`).join('');
     const model = document.getElementById('acc-model');
-    if (!model.dataset.touched) model.value = (p.models || [''])[0] || '';
+    model.value = (p.models || [''])[0] || '';
+    model.dataset.touched = '0';
     const link = document.getElementById('key-link');
     link.href = p.key_url || '#';
     link.classList.toggle('hidden', !p.key_url);
@@ -1011,21 +1091,31 @@ function onProviderChanged() {
     document.getElementById('provider-help').textContent =
         p.video ? 'Làm được mọi việc, kể cả đọc ảnh và video.' :
         p.vision ? 'Làm được việc chữ và đọc ảnh (không đọc video).' : 'Chỉ làm việc chữ (dịch, viết bài, kịch bản).';
+    if (showBaseUrl) {
+        const urlVal = document.getElementById('acc-base-url')?.value.trim();
+        if (urlVal) onBaseUrlChanged();
+    }
 }
 
 async function loadModels() {
     const btn = document.getElementById('btn-load-models');
     const help = document.getElementById('models-help');
     const key = document.getElementById('acc-api-key').value.trim();
-    if (!key) { alert('Dán API key trước để lấy danh sách model.'); return; }
-    btn.disabled = true;
-    help.textContent = 'Đang hỏi hãng AI...';
     const provider = document.getElementById('acc-provider').value;
+    let baseUrl = document.getElementById('acc-base-url').value.trim();
+    if (baseUrl && !baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
+        baseUrl = 'http://' + baseUrl;
+    }
+    if (!key && provider !== 'ollama' && !baseUrl) {
+        alert('Dán API key hoặc nhập Base URL trước để lấy danh sách model.');
+        return;
+    }
+    btn.disabled = true;
+    help.textContent = 'Đang lấy danh sách model...';
     try {
         let res = await fetch('/settings/api/ai-models', {
             method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({provider: provider, api_key: key,
-                                  base_url: document.getElementById('acc-base-url').value.trim()})
+            body: JSON.stringify({provider: provider, api_key: key, base_url: baseUrl})
         });
         if (!res.ok) {
             // Fallback to GET
@@ -1041,22 +1131,44 @@ async function loadModels() {
                 }
             }
         }
+        if (models.length) {
+            document.getElementById('acc-models').innerHTML = models.map(m => `<option value="${escHtml(m)}"></option>`).join('');
+            const model = document.getElementById('acc-model');
+            if (model) {
+                model.value = models[0];
+                model.dataset.touched = '1';
+            }
+            help.textContent = `✓ Đã nạp ${models.length} model (${data.source === 'live_url' ? 'Trực tiếp từ URL' : 'Mặc định'}). Bấm vào ô model để chọn.`;
+        } else {
+            help.textContent = 'Không tìm thấy model nào từ hãng này.';
+        }
+    } catch (e) {
+        help.textContent = 'Lỗi nạp model: ' + e;
+    } finally {
+        btn.disabled = false;
+    }
+}
         if (!models.length) {
             // Default models per provider
             const defaults = {
-                'gemini': ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash-exp', 'gemini-1.5-flash', 'gemini-1.5-pro'],
-                'openai': ['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini', 'o3-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'],
+                'gemini': ['gemini-1.5-flash', 'gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-2.0-flash-exp'],
+                'openai': ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'o1', 'o1-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'],
                 'anthropic': ['claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
                 'deepseek': ['deepseek-chat', 'deepseek-reasoner', 'deepseek-r1'],
                 'openrouter': ['anthropic/claude-3.5-sonnet', 'openai/gpt-4o', 'deepseek/deepseek-r1', 'meta-llama/llama-3.3-70b-instruct'],
                 'groq': ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768'],
                 'pollinations': ['black-forest-labs/FLUX.1-schnell', 'black-forest-labs/FLUX.1-dev', 'openai'],
-                'ollama': ['llama3.2', 'qwen2.5', 'deepseek-r1:8b', 'mistral']
+                'ollama': ['llama3.2', 'qwen2.5', 'deepseek-r1:8b', 'mistral'],
+                'custom': ['gpt-4o-mini', 'gpt-4o', 'claude-3-5-sonnet', 'deepseek-chat', 'custom-model']
             };
-            models = defaults[provider] || ['gemini-2.5-flash', 'gemini-1.5-flash'];
+            models = defaults[provider] || ['gemini-1.5-flash', 'gpt-4o-mini'];
         }
         document.getElementById('acc-models').innerHTML = models.map(m => `<option value="${escHtml(m)}"></option>`).join('');
-        help.textContent = `✓ Key này dùng được ${models.length} model gợi ý. Bấm vào ô model để chọn.`;
+        help.textContent = `✓ Key / URL này dùng được ${models.length} model gợi ý. Bấm vào ô model để chọn.`;
+        const modelInput = document.getElementById('acc-model');
+        if (modelInput && (!modelInput.dataset.touched || !modelInput.value)) {
+            modelInput.value = models[0];
+        }
     } catch (e) {
         help.textContent = '✗ Lỗi kết nối: ' + e;
     } finally {
@@ -1067,21 +1179,25 @@ async function loadModels() {
 document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('acc-model').addEventListener('input', e => { e.target.dataset.touched = '1'; });
     onProviderChanged();
+    onPurposeChanged();
 });
 
 function onPurposeChanged() {
     const sel = document.getElementById('acc-purpose');
     const desc = document.getElementById('purpose-desc');
+    if (!sel) return;
     const opt = sel.options[sel.selectedIndex];
+    if (!opt) return;
     const code = opt.value;
     
     const found = purposesData.find(p => p.code === code);
     if (found) {
-        desc.innerText = found.desc;
+        if (desc) desc.innerText = found.desc || '';
         const nameInput = document.getElementById('acc-name');
         const vendor = (providersData[document.getElementById('acc-provider').value] || providersData.custom).name;
-        if (!nameInput.value || nameInput.value.startsWith('Tài khoản ')) {
-            nameInput.value = 'Tài khoản ' + vendor + ' - ' + found.name;
+        const taskName = found.name || found.label || code;
+        if (nameInput && (!nameInput.value || nameInput.value.startsWith('Tài khoản '))) {
+            nameInput.value = 'Tài khoản ' + vendor + ' - ' + taskName;
         }
     }
 }
@@ -1100,13 +1216,18 @@ function scrollToForm() {
 
 async function testDirectApiKey() {
     const key = document.getElementById('acc-api-key').value.trim();
-    const model = document.getElementById('acc-model').value;
+    const model = document.getElementById('acc-model').value.trim();
+    const provider = document.getElementById('acc-provider').value;
+    let baseUrl = document.getElementById('acc-base-url').value.trim();
     const resBox = document.getElementById('direct-test-result');
     const btn = document.getElementById('btn-test-direct');
 
-    if (!key) {
+    if (!key && provider !== 'ollama') {
         alert('Vui lòng nhập API Key trước khi thử nghiệm.');
         return;
+    }
+    if (baseUrl && !baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
+        baseUrl = 'http://' + baseUrl;
     }
 
     btn.disabled = true;
@@ -1116,16 +1237,22 @@ async function testDirectApiKey() {
     resBox.innerText = 'Đang gửi tín hiệu kiểm tra tới hãng AI...';
 
     try {
-        const response = await fetch('/settings/api/ai-keys/test-direct', {
+        let response = await fetch('/settings/ai-config/test', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ api_key: key, model: model, provider: document.getElementById('acc-provider').value,
-                                   base_url: document.getElementById('acc-base-url').value.trim() })
+            body: JSON.stringify({ api_key: key, model: model, provider: provider, base_url: baseUrl })
         });
+        if (!response.ok) {
+            response = await fetch('/settings/api/ai-keys/test-direct', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ api_key: key, model: model, provider: provider, base_url: baseUrl })
+            });
+        }
         const data = await response.json();
-        if (data.success) {
+        if (data.success || data.ok) {
             resBox.className = 'mt-2 p-2.5 rounded-xl text-xs bg-emerald-50 border border-emerald-700 text-emerald-700 font-medium';
-            resBox.innerText = `✓ ${data.message} (Độ trễ: ${data.latency_ms}ms)`;
+            resBox.innerText = `✓ ${data.message} (Độ trễ: ${data.latency_ms || 0}ms)`;
         } else if (data.key_ok) {
             // The key works; only the model is retired or not granted. Offer the models this key can use.
             document.getElementById('acc-models').innerHTML = (data.models || []).map(m => `<option value="${escHtml(m)}"></option>`).join('');
@@ -1138,16 +1265,16 @@ async function testDirectApiKey() {
                 use.className = 'ml-2 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold';
                 use.textContent = `Dùng ${data.suggested_model} và kiểm tra lại`;
                 use.onclick = () => {
-                    const model = document.getElementById('acc-model');
-                    model.value = data.suggested_model;
-                    model.dataset.touched = '1';
+                    const modelInput = document.getElementById('acc-model');
+                    modelInput.value = data.suggested_model;
+                    modelInput.dataset.touched = '1';
                     testDirectApiKey();
                 };
                 resBox.appendChild(use);
             }
         } else {
             resBox.className = 'mt-2 p-2.5 rounded-xl text-xs bg-rose-50 border border-rose-700 text-rose-700';
-            resBox.innerText = `✗ Lỗi: ${data.message || data.error}`;
+            resBox.innerText = `✗ Lỗi: ${data.message || data.error || 'Kiểm tra kết nối thất bại'}`;
         }
     } catch (e) {
         resBox.className = 'mt-2 p-2.5 rounded-xl text-xs bg-rose-50 border border-rose-700 text-rose-700';
@@ -1377,18 +1504,128 @@ async function submitFlowAccountForm(event) {
     }
 }
 
-async function openFlowBrowserLogin() {
-    const btn = document.getElementById('btn-flow-cft-login');
+function toggleCookieFallbackBox() {
+    const box = document.getElementById('flow-cookie-fallback-box');
+    if (box) box.classList.toggle('hidden');
+}
+
+let _flowLoginPollTimer = null;
+let _currentFlowSessionId = null;
+
+async function startFlowAutoLogin() {
+    const btn = document.getElementById('btn-flow-auto-login');
+    const banner = document.getElementById('flow-auto-login-banner');
+    const title = document.getElementById('flow-login-title');
+    const desc = document.getElementById('flow-login-desc');
+    const status = document.getElementById('flow-action-status');
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span>⏳ Đang khởi chạy Chrome...</span>';
+    }
+    if (status) status.classList.add('hidden');
+    if (banner) {
+        banner.classList.remove('hidden');
+        if (title) title.textContent = 'Đang mở trình duyệt để đăng nhập...';
+        if (desc) desc.textContent = 'Vui lòng đăng nhập Google trên cửa sổ Chrome vừa mở. Hệ thống sẽ TỰ ĐỘNG nhận diện & lưu Cookie!';
+    }
+
+    try {
+        const res = await postJson('/api/flow/login-auto', {});
+        if (!res.ok) {
+            throw new Error(res.error || 'Không khởi động được phiên đăng nhập');
+        }
+        _currentFlowSessionId = res.sessionId;
+        if (btn) btn.innerHTML = '<span>🌐 Đang chờ bạn đăng nhập...</span>';
+
+        if (_flowLoginPollTimer) clearInterval(_flowLoginPollTimer);
+        _flowLoginPollTimer = setInterval(async () => {
+            try {
+                const s = await getJson('/api/flow/login-auto/status?session_id=' + encodeURIComponent(_currentFlowSessionId));
+                if (s.status === 'harvesting') {
+                    if (title) title.textContent = '⚡ Đã phát hiện đăng nhập thành công!';
+                    if (desc) desc.textContent = s.message || 'Đang đóng cửa sổ và tự động trích xuất Cookie, Token, Gói dịch vụ...';
+                } else if (s.status === 'done') {
+                    clearInterval(_flowLoginPollTimer);
+                    _flowLoginPollTimer = null;
+                    if (banner) banner.classList.add('hidden');
+                    if (status) {
+                        status.classList.remove('hidden');
+                        status.innerHTML = `<span class="text-emerald-700 font-bold">✅ ${escHtml(s.message || 'Đã thêm tài khoản và trích xuất Cookie thành công!')}</span>`;
+                    }
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
+                    }
+                    setTimeout(() => location.reload(), 1500);
+                } else if (s.status === 'error' || s.status === 'cancelled') {
+                    clearInterval(_flowLoginPollTimer);
+                    _flowLoginPollTimer = null;
+                    if (banner) banner.classList.add('hidden');
+                    if (status) {
+                        status.classList.remove('hidden');
+                        status.innerHTML = `<span class="text-rose-600 font-bold">❌ ${escHtml(s.error || s.message || 'Phiên kết thúc')}</span>`;
+                    }
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
+                    }
+                }
+            } catch (pollErr) {
+                console.warn('Poll error:', pollErr);
+            }
+        }, 1600);
+    } catch (e) {
+        if (_flowLoginPollTimer) clearInterval(_flowLoginPollTimer);
+        _flowLoginPollTimer = null;
+        if (banner) banner.classList.add('hidden');
+        if (status) {
+            status.classList.remove('hidden');
+            status.innerHTML = `<span class="text-rose-600 font-bold">❌ Lỗi: ${escHtml(e)}</span>`;
+        }
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
+        }
+    }
+}
+
+async function cancelFlowAutoLogin() {
+    if (_flowLoginPollTimer) {
+        clearInterval(_flowLoginPollTimer);
+        _flowLoginPollTimer = null;
+    }
+    const banner = document.getElementById('flow-auto-login-banner');
+    if (banner) banner.classList.add('hidden');
+    const btn = document.getElementById('btn-flow-auto-login');
+    if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
+    }
+    try {
+        if (_currentFlowSessionId) {
+            await postJson('/api/flow/login-auto/cancel', { sessionId: _currentFlowSessionId });
+        }
+    } catch (e) {
+        console.warn('Cancel error:', e);
+    }
+}
+
+async function syncFlowExistingProfiles() {
+    const btn = document.getElementById('btn-flow-sync-existing');
     const status = document.getElementById('flow-action-status');
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '⏳ Đang mở...';
+        btn.innerHTML = '<span>⏳ Đang quét...</span>';
     }
     try {
-        const res = await postJson('/api/flow/login-browser', {});
-        if (status) {
-            status.classList.remove('hidden');
-            status.innerHTML = `<span class="text-amber-700">🌐 ${escHtml(res.message || 'Đã mở Chrome. Hãy đăng nhập Google trong cửa sổ vừa mở!')}</span>`;
+        const res = await postJson('/api/flow/accounts/sync-existing', {});
+        if (status) status.classList.remove('hidden');
+        if (res.ok) {
+            if (status) status.innerHTML = `<span class="text-emerald-700 font-bold">✅ ${escHtml(res.message || 'Đã đồng bộ tài khoản!')}</span>`;
+            setTimeout(() => location.reload(), 1500);
+        } else {
+            if (status) status.innerHTML = `<span class="text-rose-600">❌ ${escHtml(res.error || 'Đồng bộ thất bại')}</span>`;
         }
     } catch (e) {
         if (status) {
@@ -1398,9 +1635,13 @@ async function openFlowBrowserLogin() {
     } finally {
         if (btn) {
             btn.disabled = false;
-            btn.innerHTML = '<span>🌐 Chrome</span>';
+            btn.innerHTML = '<span>⚡ Đồng bộ từ AI Video Studio</span>';
         }
     }
+}
+
+async function openFlowBrowserLogin() {
+    return startFlowAutoLogin();
 }
 
 async function addFlowAccountByCookie() {
@@ -1507,6 +1748,71 @@ async function setFlowCaptchaMode(mode) {
     }
 }
 
+const IMAGE_ENGINE_MODELS = {
+    flow: [
+        { id: 'GEM_PIX_2', name: 'Google Flow: Nano Banana Pro (GEM_PIX_2)' },
+        { id: 'NARWHAL', name: 'Google Flow: Nano Banana 2 (NARWHAL)' }
+    ],
+    openai: [
+        { id: 'dall-e-3', name: 'OpenAI: DALL-E 3' },
+        { id: 'gpt-image-2', name: 'OpenAI: GPT Image 2' },
+        { id: 'gpt-image-1.5', name: 'OpenAI: GPT Image 1.5' }
+    ],
+    gemini: [
+        { id: 'gemini-nano-banana-2.1', name: 'Gemini: Nano Banana 2.1' },
+        { id: 'gemini-3.1-flash-image', name: 'Gemini: 3.1 Flash Image' },
+        { id: 'gemini-2.0-flash-exp', name: 'Gemini: 2.0 Flash Image' }
+    ],
+    pollinations: [
+        { id: 'black-forest-labs/FLUX.1-schnell', name: 'FLUX.1 Schnell (Pollinations Miễn phí)' },
+        { id: 'black-forest-labs/FLUX.1-dev', name: 'FLUX.1 Dev (Pollinations)' }
+    ],
+    kira: [
+        { id: 'hy-image-v3.5-free', name: 'Kira: Hy Image 3.5 Free (Miễn phí)' },
+        { id: 'kira-3.0-image', name: 'Kira: 3.0 Image (~2s Cao cấp)' },
+        { id: 'gemini-3-pro-image-preview', name: 'Kira: Nano Banana Pro' }
+    ],
+    xkiro: [
+        { id: 'sensenova/sensenova-u1.5-lite', name: 'xKiro: SenseNova U1.5 Lite (Free)' },
+        { id: 'openai/gpt-image-2.5', name: 'xKiro: GPT Image 2.5' }
+    ]
+};
+
+function onImageEngineChanged(savedModel) {
+    const eng = document.getElementById('cfg-image-engine')?.value || 'flow';
+    const modelSel = document.getElementById('cfg-flow-model');
+    const lbl = document.getElementById('lbl-image-model');
+    const btnTest = document.getElementById('btn-test-flow-gen');
+
+    const engineNames = {
+        flow: 'Google Flow',
+        openai: 'OpenAI (DALL-E 3)',
+        gemini: 'Google Gemini',
+        pollinations: 'Pollinations AI',
+        kira: 'Kira AI',
+        xkiro: 'xKiro API'
+    };
+    const engLabel = engineNames[eng] || eng.toUpperCase();
+    if (lbl) {
+        lbl.textContent = `Model ${engLabel}`;
+    }
+    if (btnTest) {
+        btnTest.innerHTML = `<span>⚡ Thử Tạo 1 Ảnh (${engLabel})</span>`;
+    }
+
+    if (modelSel) {
+        const list = IMAGE_ENGINE_MODELS[eng] || IMAGE_ENGINE_MODELS.flow;
+        const currentVal = savedModel || modelSel.value;
+        modelSel.innerHTML = list.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
+        const exists = list.some(m => m.id === currentVal);
+        if (exists) {
+            modelSel.value = currentVal;
+        } else if (list.length > 0) {
+            modelSel.value = list[0].id;
+        }
+    }
+}
+
 async function saveFlowConfigSettings() {
     const btn = document.getElementById('btn-save-flow-cfg');
     const msg = document.getElementById('flow-cfg-msg');
@@ -1538,25 +1844,30 @@ async function testFlowImageGeneration() {
     const btn = document.getElementById('btn-test-flow-gen');
     const preview = document.getElementById('flow-test-preview');
     const img = document.getElementById('flow-test-img');
+    const engine = document.getElementById('cfg-image-engine')?.value || 'flow';
+    const model = document.getElementById('cfg-flow-model')?.value || '';
+    const aspect = document.getElementById('cfg-aspect-ratio')?.value || '16:9';
+
     btn.disabled = true;
-    btn.innerHTML = '⏳ Đang vẽ ảnh bằng Flow...';
+    btn.innerHTML = `⏳ Đang vẽ ảnh qua ${engine.toUpperCase()}...`;
     try {
-        const aspect = document.getElementById('cfg-aspect-ratio')?.value || '16:9';
         const res = await postJson('/api/flow/test-image', {
             prompt: 'A majestic cinematic television news broadcast studio, 8k resolution, photorealistic, professional lighting',
-            aspect: aspect
+            aspect: aspect,
+            engine: engine,
+            model: model
         });
-        if (res.ok && res.dataUrl) {
-            img.src = res.dataUrl;
+        if (res.ok && (res.dataUrl || res.url)) {
+            img.src = res.dataUrl || res.url;
             preview.classList.remove('hidden');
         } else {
-            alert('Không thể tạo ảnh Flow: ' + (res.error || 'Vui lòng kiểm tra tài khoản Flow.'));
+            alert('Không thể tạo ảnh: ' + (res.error || 'Vui lòng kiểm tra tài khoản hoặc API Key.'));
         }
     } catch (e) {
-        alert('Lỗi kết nối Flow: ' + e);
+        alert('Lỗi kết nối tạo ảnh: ' + e);
     } finally {
         btn.disabled = false;
-        btn.innerHTML = '<span>⚡ Thử Tạo 1 Ảnh Bằng Flow</span>';
+        onImageEngineChanged();
     }
 }
 
@@ -1641,8 +1952,7 @@ function applyFlowConfig(cfg) {
     const eng = document.getElementById('cfg-image-engine');
     if (eng && cfg.engine) eng.value = cfg.engine;
 
-    const mod = document.getElementById('cfg-flow-model');
-    if (mod && cfg.model) mod.value = cfg.model;
+    onImageEngineChanged(cfg.model);
 
     const asp = document.getElementById('cfg-aspect-ratio');
     if (asp && cfg.aspect) asp.value = cfg.aspect;
@@ -1672,6 +1982,7 @@ async function loadFlowData() {
 // Initial setup
 document.addEventListener('DOMContentLoaded', () => {
     fillSuggestedInstruction();
+    onImageEngineChanged('{{ flow_cfg.get("model", "GEM_PIX_2") }}');
     loadFlowData();
 });
 </script>

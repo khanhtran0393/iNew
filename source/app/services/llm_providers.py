@@ -10,8 +10,20 @@ GEMINI_ROOT = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_THINKING_LEVEL = 1
 GEMINI_THINKING_HEADROOM = 1000
 
+DEFAULT_PROVIDER_MODELS: Dict[str, str] = {
+    "gemini": "gemini-1.5-flash",
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-3-5-haiku-20241022",
+    "deepseek": "deepseek-chat",
+    "openrouter": "anthropic/claude-3.5-sonnet",
+    "groq": "llama-3.3-70b-versatile",
+    "ollama": "llama3.2",
+    "pollinations": "openai",
+    "custom": "gpt-4o-mini",
+}
+
 PROVIDERS: List[Dict[str, str]] = [
-    {"id": "gemini", "name": "Google Gemini", "default_model": "gemini-2.5-flash"},
+    {"id": "gemini", "name": "Google Gemini", "default_model": "gemini-1.5-flash"},
     {"id": "openai", "name": "OpenAI (ChatGPT)", "default_model": "gpt-4o-mini"},
     {"id": "anthropic", "name": "Anthropic Claude", "default_model": "claude-3-5-sonnet-20241022"},
     {"id": "deepseek", "name": "DeepSeek", "default_model": "deepseek-chat"},
@@ -86,16 +98,37 @@ async def complete(
             pass
 
     provider = provider or settings.AI_PROVIDER or "gemini"
-    api_key = api_key or settings.AI_API_KEY or ""
-    model = model or settings.AI_MODEL or "gemini-2.5-flash"
+    api_key = (api_key or settings.AI_API_KEY or "").strip()
+    prov = (provider or "gemini").lower().strip()
+
+    # Determine default model for this specific provider
+    default_model = DEFAULT_PROVIDER_MODELS.get(prov, "gemini-1.5-flash")
+
+    # If model is not specified or generic fallback, resolve correctly
+    if not model or str(model).strip() in ("", "default", "custom-model"):
+        if prov == "gemini":
+            model = getattr(settings, "AI_MODEL", None) or default_model
+        else:
+            model = default_model
+    elif prov != "gemini" and str(model).startswith("gemini-"):
+        # Model belongs to Gemini but user selected a non-Gemini provider! Fall back to provider default
+        model = default_model
+    else:
+        model = str(model).strip()
 
     if not api_key and provider != "ollama":
         return "Chưa cấu hình API Key AI trong hệ thống. Vui lòng vào Cài đặt AI để thêm key."
 
-    prov = (provider or "gemini").lower()
-
     if prov == "gemini":
-        url = f"{GEMINI_ROOT}/models/{model}:generateContent?key={api_key}"
+        g_model = model
+        if g_model in ("gemini-2.5-flash", "gemini-2.5-pro"):
+            g_model = "gemini-1.5-flash" if "flash" in g_model else "gemini-1.5-pro"
+        root = (base_url or GEMINI_ROOT).strip().rstrip("/")
+        if not root.startswith(("http://", "https://")):
+            root = "https://" + root
+        if not root.endswith("/v1beta"):
+            root = f"{root}/v1beta"
+        url = f"{root}/models/{g_model}:generateContent?key={api_key}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
@@ -103,7 +136,7 @@ async def complete(
                 "maxOutputTokens": max_tokens
             }
         }
-        async with http_client() as client:
+        async with http_client(timeout=30.0) as client:
             resp = await client.post(url, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
@@ -111,7 +144,22 @@ async def complete(
                     return data["candidates"][0]["content"]["parts"][0]["text"]
                 except (KeyError, IndexError) as e:
                     raise LLMError(f"Malformed Gemini response: {data}") from e
-            raise LLMError(f"Gemini API returned error: {resp.text}", status_code=resp.status_code)
+            try:
+                err_json = resp.json()
+                err_msg = ""
+                if isinstance(err_json, dict):
+                    err_obj = err_json.get("error")
+                    if isinstance(err_obj, dict):
+                        err_msg = err_obj.get("message") or str(err_obj)
+                    elif isinstance(err_obj, str):
+                        err_msg = err_obj
+                    else:
+                        err_msg = err_json.get("message") or resp.text
+                else:
+                    err_msg = resp.text
+            except Exception:
+                err_msg = resp.text
+            raise LLMError(f"Gemini API returned error: {err_msg}", status_code=resp.status_code)
 
     elif prov in ("openai", "deepseek", "openrouter", "groq", "ollama", "pollinations", "custom", "local"):
         default_roots = {
@@ -122,19 +170,33 @@ async def complete(
             "ollama": "http://localhost:11434/v1",
             "pollinations": "https://text.pollinations.ai/openai",
         }
-        root = (base_url or default_roots.get(prov, "https://api.openai.com/v1")).rstrip("/")
-        url = f"{root}/chat/completions"
+        root = (base_url or default_roots.get(prov, "https://api.openai.com/v1")).strip().rstrip("/")
+        if not root.startswith(("http://", "https://")):
+            root = "http://" + root
+        if root.endswith("/chat/completions"):
+            url = root
+        else:
+            url = f"{root}/chat/completions"
+
         headers = {
-            "Authorization": f"Bearer {api_key or 'ollama'}",
             "Content-Type": "application/json"
         }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        elif prov == "ollama":
+            headers["Authorization"] = "Bearer ollama"
+
+        if prov == "openrouter":
+            headers["HTTP-Referer"] = "https://inew.vn"
+            headers["X-Title"] = "iNew AI Studio"
+
         payload = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
             "max_tokens": max_tokens
         }
-        async with http_client() as client:
+        async with http_client(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
@@ -142,10 +204,32 @@ async def complete(
                     return data["choices"][0]["message"]["content"]
                 except (KeyError, IndexError) as e:
                     raise LLMError(f"Malformed {prov} response: {data}") from e
-            raise LLMError(f"{prov.upper()} API returned error: {resp.text}", status_code=resp.status_code)
+            try:
+                err_json = resp.json()
+                err_msg = ""
+                if isinstance(err_json, dict):
+                    err_obj = err_json.get("error")
+                    if isinstance(err_obj, dict):
+                        err_msg = err_obj.get("message") or str(err_obj)
+                    elif isinstance(err_obj, str):
+                        err_msg = err_obj
+                    else:
+                        err_msg = err_json.get("message") or err_json.get("detail") or resp.text
+                else:
+                    err_msg = resp.text
+            except Exception:
+                err_msg = resp.text
+            raise LLMError(f"{prov.upper()} API returned error: {err_msg}", status_code=resp.status_code)
 
     elif prov == "anthropic":
-        url = "https://api.anthropic.com/v1/messages"
+        root = (base_url or "https://api.anthropic.com/v1").strip().rstrip("/")
+        if not root.startswith(("http://", "https://")):
+            root = "https://" + root
+        if root.endswith("/messages"):
+            url = root
+        else:
+            url = f"{root}/messages"
+
         headers = {
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
@@ -157,7 +241,7 @@ async def complete(
             "max_tokens": max_tokens,
             "temperature": temperature
         }
-        async with http_client() as client:
+        async with http_client(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
@@ -165,6 +249,21 @@ async def complete(
                     return data["content"][0]["text"]
                 except (KeyError, IndexError) as e:
                     raise LLMError(f"Malformed Anthropic response: {data}") from e
-            raise LLMError(f"Anthropic API returned error: {resp.text}", status_code=resp.status_code)
+            try:
+                err_json = resp.json()
+                err_msg = ""
+                if isinstance(err_json, dict):
+                    err_obj = err_json.get("error")
+                    if isinstance(err_obj, dict):
+                        err_msg = err_obj.get("message") or str(err_obj)
+                    elif isinstance(err_obj, str):
+                        err_msg = err_obj
+                    else:
+                        err_msg = err_json.get("message") or err_json.get("detail") or resp.text
+                else:
+                    err_msg = resp.text
+            except Exception:
+                err_msg = resp.text
+            raise LLMError(f"Anthropic API returned error: {err_msg}", status_code=resp.status_code)
 
     raise LLMError(f"Unsupported LLM provider: {prov}")

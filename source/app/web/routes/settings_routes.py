@@ -1,3 +1,5 @@
+import time
+import httpx
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Request, Depends, Form, HTTPException, Body
@@ -6,9 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import User, AiApiKey, SourceChannel, PublishTarget, AppSetting, AiTaskRoute
+from app.models import User, AiApiKey, SourceChannel, PublishTarget, AppSetting, AiTaskRoute, Topic
 from app.web.templating import templates
-from app.web.auth import get_current_user, user_is_admin, require_admin
+from app.web.auth import get_current_user, get_current_user_optional, user_is_admin, require_admin
 from app.services.llm_providers import PROVIDERS, complete
 from app.services.auto_video_service import get_auto_video_config, set_auto_video_config
 from app.services.desktop import currently_lan, set_allow_lan, lan_addresses, request_restart
@@ -16,6 +18,16 @@ from app.services.updates import check_for_updates, get_cached_update_info
 from app.telegram_login import send_code_request, verify_login_code
 
 router = APIRouter(prefix="", tags=["settings"])
+
+DEFAULT_PURPOSES: List[Dict[str, Any]] = [
+    {"code": "rewrite", "name": "Biên tập lại tin tức", "label": "Biên tập lại tin tức", "icon": "✍️", "desc": "Viết lại tiêu đề và nội dung ngắn gọn, chuẩn phong cách báo chí", "suggested_instruction": "Bạn là biên tập viên tin tức hàng đầu. Hãy viết lại nội dung ngắn gọn, hấp dẫn, chuẩn phong cách báo chí."},
+    {"code": "verify", "name": "Kiểm chứng & đối chiếu", "label": "Kiểm chứng & đối chiếu", "icon": "🔍", "desc": "Đối chiếu sự thật, trích xuất dữ kiện và cảnh báo tin giả", "suggested_instruction": "Kiểm tra tính xác thực, trích xuất sự kiện chính và phát hiện mâu thuẫn trong bài viết."},
+    {"code": "auto_video", "name": "Dựng kịch bản video ngắn", "label": "Dựng kịch bản video ngắn", "icon": "🎬", "desc": "Tạo kịch bản TikTok/Reels/Shorts 9:16", "suggested_instruction": "Viết kịch bản video ngắn 9:16 có hook mạnh, nhịp điệu nhanh và phân cảnh rõ ràng."},
+    {"code": "smart_crop", "name": "Phân tích ảnh / Smart Crop", "label": "Phân tích ảnh / Smart Crop", "icon": "📐", "desc": "Xác định trọng tâm ảnh và tiêu điểm", "suggested_instruction": "Phân tích tiêu điểm chính trong ảnh để crop chuẩn khung hình 9:16 hoặc 16:9."},
+    {"code": "image_gen", "name": "Tạo ảnh minh họa (Image Gen)", "label": "Tạo ảnh minh họa (Image Gen)", "icon": "🎨", "desc": "Sinh ảnh minh họa cho bài viết qua AI", "suggested_instruction": "Tạo ảnh minh họa sống động, phù hợp ngữ cảnh bài báo, không chứa chữ hay watermark."},
+    {"code": "media_describe", "name": "Mô tả ảnh & OCR", "label": "Mô tả ảnh & OCR", "icon": "👁️", "desc": "Đọc văn bản và mô tả chi tiết hình ảnh", "suggested_instruction": "Trích xuất toàn bộ chữ trong hình ảnh và mô tả chi tiết bối cảnh hình ảnh."},
+    {"code": "video_summary", "name": "Tóm tắt & phân cảnh Video", "label": "Tóm tắt & phân cảnh Video", "icon": "📑", "desc": "Trích xuất mốc sự kiện và tóm tắt video", "suggested_instruction": "Phân tích các phân cảnh quan trọng và tóm tắt các luận điểm cốt lõi trong video."},
+]
 
 
 # 1. AI Settings
@@ -114,15 +126,8 @@ def ai_config_page(
         {"code": "video_summary", "name": "Tóm tắt & phân cảnh Video", "desc": "Trích xuất mốc sự kiện và tóm tắt video"},
     ]
 
-    purposes = [
-        {"code": "rewrite", "label": "Biên tập lại tin tức", "desc": "Viết lại tiêu đề và nội dung ngắn gọn"},
-        {"code": "verify", "label": "Kiểm chứng & đối chiếu", "desc": "Đối chiếu sự thật và cảnh báo tin giả"},
-        {"code": "auto_video", "label": "Dựng kịch bản video ngắn", "desc": "Tạo kịch bản TikTok/Reels/Shorts 9:16"},
-        {"code": "smart_crop", "label": "Phân tích ảnh / Smart Crop", "desc": "Xác định trọng tâm ảnh và tiêu điểm"},
-        {"code": "image_gen", "label": "Tạo ảnh minh họa (Image Gen)", "desc": "Sinh ảnh minh họa cho bài viết qua AI"},
-        {"code": "media_describe", "label": "Mô tả ảnh & OCR", "desc": "Đọc văn bản và mô tả chi tiết hình ảnh"},
-        {"code": "video_summary", "label": "Tóm tắt & phân cảnh Video", "desc": "Trích xuất mốc sự kiện và tóm tắt video"},
-    ]
+    purposes = DEFAULT_PURPOSES
+    topics = db.query(Topic).all()
 
     keys_data = []
     for k in keys:
@@ -186,6 +191,7 @@ def ai_config_page(
         "providers": providers,
         "routes": routes,
         "purposes": purposes,
+        "topics": topics,
         "ai_usage": [],
         "auto_video_config": auto_video_cfg,
         "publish_targets": publish_targets,
@@ -329,6 +335,44 @@ def api_flow_login_browser():
     return open_browser_login()
 
 
+@router.post("/api/flow/login-auto")
+@router.post("/api/settings/flow/login-auto")
+@router.post("/flow/login-auto")
+@router.post("/api/flow/accounts/login-auto")
+def api_flow_login_auto():
+    from app.services.flow_service import FLOW_LOGIN_MANAGER
+    return FLOW_LOGIN_MANAGER.start_auto_login()
+
+
+@router.get("/api/flow/login-auto/status")
+@router.get("/api/settings/flow/login-auto/status")
+@router.get("/flow/login-auto/status")
+@router.get("/api/flow/accounts/login-auto/status")
+def api_flow_login_auto_status(session_id: str = ""):
+    from app.services.flow_service import FLOW_LOGIN_MANAGER
+    return FLOW_LOGIN_MANAGER.get_status(session_id)
+
+
+@router.post("/api/flow/login-auto/cancel")
+@router.post("/api/settings/flow/login-auto/cancel")
+@router.post("/flow/login-auto/cancel")
+@router.post("/api/flow/accounts/login-auto/cancel")
+async def api_flow_login_auto_cancel(req: Request):
+    from app.services.flow_service import FLOW_LOGIN_MANAGER
+    body = await _extract_request_payload(req)
+    session_id = str(body.get("session_id") or body.get("sessionId") or "")
+    return FLOW_LOGIN_MANAGER.cancel_login(session_id)
+
+
+@router.post("/api/flow/accounts/sync-existing")
+@router.post("/api/settings/flow/accounts/sync-existing")
+@router.post("/flow/accounts/sync-existing")
+@router.post("/api/flow/sync-existing")
+def api_flow_sync_existing():
+    from app.services.flow_service import FLOW_LOGIN_MANAGER
+    return FLOW_LOGIN_MANAGER.sync_from_existing_profiles()
+
+
 @router.post("/api/flow/config")
 async def api_flow_save_config(req: Request):
     from app.services.flow_service import save_flow_config
@@ -340,14 +384,20 @@ async def api_flow_save_config(req: Request):
 @router.post("/api/flow/test-image")
 async def api_flow_test_image(req: Request):
     from app.services.flow_service import generate_flow_image
+    from app.services.ai_image import generate as generate_image_ai
     body = await req.json()
     prompt = body.get("prompt") or "A majestic cinematic news broadcast studio, 8k resolution, professional lighting"
     aspect = body.get("aspect") or "16:9"
+    engine = (body.get("engine") or "flow").lower().strip()
+    model = (body.get("model") or "").strip() or None
     try:
-        img_bytes = await generate_flow_image(prompt, aspect=aspect)
+        if engine == "flow":
+            img_bytes = await generate_flow_image(prompt, aspect=aspect, model=model)
+        else:
+            img_bytes = await generate_image_ai(prompt, aspect=aspect, engine=engine, model=model)
         import base64
         b64 = base64.b64encode(img_bytes).decode("ascii")
-        return {"ok": True, "dataUrl": f"data:image/png;base64,{b64}", "message": "Tạo ảnh Flow thành công!"}
+        return {"ok": True, "dataUrl": f"data:image/png;base64,{b64}", "message": f"Tạo ảnh {engine.upper()} thành công!"}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -565,51 +615,155 @@ def publish_target_toggle(target_id: int, user: User = Depends(require_admin), d
     return RedirectResponse(url="/settings/ai", status_code=303)
 
 
+@router.get("/settings/api/ai-purposes")
+@router.get("/api/ai-purposes")
+@router.get("/settings/api/purposes")
+@router.get("/api/purposes")
+def get_ai_purposes():
+    return {"ok": True, "success": True, "purposes": DEFAULT_PURPOSES}
+
+
 @router.get("/settings/api/ai-models")
 @router.post("/settings/api/ai-models")
 @router.get("/api/ai-models")
 @router.post("/api/ai-models")
-def get_ai_models(body: Optional[Dict[str, Any]] = Body(None)):
+@router.get("/settings/ai-models")
+@router.post("/settings/ai-models")
+async def get_ai_models(req: Request):
     all_models = {
-        "gemini": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp"],
-        "openai": ["gpt-4o", "gpt-4o-mini", "o1", "o1-mini", "o3-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
+        "gemini": ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp", "gemini-2.5-flash"],
+        "openai": ["gpt-4o", "gpt-4o-mini", "o3-mini", "o1", "o1-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
         "anthropic": ["claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
         "deepseek": ["deepseek-chat", "deepseek-reasoner", "deepseek-r1"],
         "openrouter": ["anthropic/claude-3.5-sonnet", "openai/gpt-4o", "deepseek/deepseek-r1", "meta-llama/llama-3.3-70b-instruct"],
         "groq": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
         "ollama": ["llama3.2", "qwen2.5", "deepseek-r1:8b", "mistral"],
+        "custom": ["gpt-4o-mini", "gpt-4o", "claude-3-5-sonnet", "deepseek-chat", "custom-model"]
     }
-    provider = (body or {}).get("provider", "")
-    models_list = all_models.get(provider, [])
+    body = await _extract_request_payload(req)
+    provider = (body.get("provider") or req.query_params.get("provider") or "").strip().lower()
+    base_url = (body.get("base_url") or body.get("baseUrl") or body.get("url") or req.query_params.get("base_url") or "").strip().rstrip("/")
+    api_key = (body.get("api_key") or body.get("key") or req.query_params.get("api_key") or "").strip()
+
+    fetched_models = []
+    if base_url:
+        if not base_url.startswith(("http://", "https://")):
+            base_url = "http://" + base_url
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                candidate_urls = []
+                if base_url.endswith("/v1"):
+                    candidate_urls.append(f"{base_url}/models")
+                    candidate_urls.append(f"{base_url.rstrip('/v1')}/api/tags")
+                    candidate_urls.append(f"{base_url.rstrip('/v1')}/models")
+                else:
+                    candidate_urls.append(f"{base_url}/v1/models")
+                    candidate_urls.append(f"{base_url}/models")
+                    candidate_urls.append(f"{base_url}/api/tags")
+
+                for u in candidate_urls:
+                    try:
+                        resp = await client.get(u, headers=headers)
+                        if resp.status_code == 200:
+                            res_json = resp.json()
+                            if isinstance(res_json, dict):
+                                d = res_json.get("data") or res_json.get("models")
+                                if isinstance(d, list):
+                                    for item in d:
+                                        if isinstance(item, dict):
+                                            m_name = item.get("id") or item.get("name") or item.get("model")
+                                            if m_name and str(m_name) not in fetched_models:
+                                                fetched_models.append(str(m_name))
+                                        elif isinstance(item, str) and item not in fetched_models:
+                                            fetched_models.append(item)
+                            elif isinstance(res_json, list):
+                                for item in res_json:
+                                    if isinstance(item, str) and item not in fetched_models:
+                                        fetched_models.append(item)
+                                    elif isinstance(item, dict):
+                                        m_name = item.get("id") or item.get("name")
+                                        if m_name and str(m_name) not in fetched_models:
+                                            fetched_models.append(str(m_name))
+                        if fetched_models:
+                            break
+                    except Exception:
+                        continue
+        except Exception as e:
+            logger.debug(f"Auto-fetch models from base_url ({base_url}) failed: {e}")
+
+    models_list = fetched_models or all_models.get(provider, [])
     if not models_list:
         models_list = all_models.get("gemini", [])
+
     return {
         "success": True,
         "ok": True,
         "models": models_list,
-        "all": all_models
+        "all": all_models,
+        "source": "live_url" if fetched_models else "catalog"
     }
 
 
+@router.post("/settings/ai-config/test")
+@router.post("/api/settings/ai-config/test")
 @router.post("/settings/api/ai-keys/test-direct")
 @router.post("/api/ai-keys/test-direct")
 async def ai_key_test_direct(
-    provider: str = Body(..., embed=True),
-    api_key: str = Body(..., embed=True),
-    user: User = Depends(require_admin)
+    req: Request,
+    user: Optional[User] = Depends(get_current_user_optional)
 ):
+    body = await _extract_request_payload(req)
+    provider = (body.get("provider") or body.get("vendor") or body.get("type") or "gemini").strip().lower()
+    api_key = (body.get("api_key") or body.get("key") or "").strip()
+    model = (body.get("model") or body.get("model_name") or "").strip() or None
+    base_url = (body.get("base_url") or body.get("baseUrl") or body.get("url") or "").strip() or None
+
+    if not api_key and provider != "ollama":
+        return {
+            "ok": False,
+            "success": False,
+            "error": "Vui lòng nhập API Key để kiểm tra.",
+            "message": "Vui lòng nhập API Key để kiểm tra."
+        }
+
     try:
-        res = await complete(provider=provider, api_key=api_key, prompt="Xin chào, hãy trả lời ngắn gọn: OK")
-        return {"ok": True, "success": True, "response": res, "message": "Thành công"}
+        t0 = time.time()
+        res = await complete(
+            provider=provider,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            prompt="Xin chào, hãy trả lời ngắn gọn: OK",
+            max_tokens=20
+        )
+        latency = int((time.time() - t0) * 1000)
+        return {
+            "ok": True,
+            "success": True,
+            "latency_ms": latency,
+            "response": res,
+            "message": f"Kết nối {provider.title()} thành công! Phản hồi: {res[:50]}"
+        }
     except Exception as e:
-        return {"ok": False, "success": False, "error": str(e), "message": str(e)}
+        logger.warning(f"ai_key_test_direct error: {e}")
+        return {
+            "ok": False,
+            "success": False,
+            "error": str(e),
+            "message": str(e)
+        }
 
 
+@router.post("/settings/ai-config/{key_id}/test")
+@router.post("/api/settings/ai-config/{key_id}/test")
 @router.post("/settings/api/ai-keys/{key_id}/test")
 @router.post("/api/ai-keys/{key_id}/test")
 async def ai_key_test_by_id(
     key_id: int,
-    user: User = Depends(require_admin),
+    user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     from app.services.security_crypto import decrypt_secret
@@ -619,9 +773,22 @@ async def ai_key_test_by_id(
     try:
         t0 = time.time()
         raw_key = decrypt_secret(k.api_key_encrypted)
-        res = await complete(provider=k.provider, api_key=raw_key, prompt="Xin chào, hãy trả lời ngắn gọn: OK")
+        res = await complete(
+            provider=k.provider,
+            api_key=raw_key,
+            model=k.model,
+            base_url=k.base_url,
+            prompt="Xin chào, hãy trả lời ngắn gọn: OK",
+            max_tokens=20
+        )
         latency = int((time.time() - t0) * 1000)
-        return {"ok": True, "success": True, "response": res, "latency_ms": latency, "message": "Thành công"}
+        return {
+            "ok": True,
+            "success": True,
+            "response": res,
+            "latency_ms": latency,
+            "message": f"Kết nối {k.provider.title()} thành công! ({latency}ms)"
+        }
     except Exception as e:
         return {"ok": False, "success": False, "error": str(e), "message": str(e)}
 

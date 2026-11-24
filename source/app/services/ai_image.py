@@ -22,7 +22,7 @@ DEFAULT_MODELS = {
     "kira": ["hy-image-v3.5-free", "kira-3.0-image", "gemini-3-pro-image-preview"],
     "xkiro": ["sensenova/sensenova-u1.5-lite", "openai/gpt-image-2.5"],
     "gemini": ["gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-image"],
-    "openai": ["gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"],
+    "openai": ["dall-e-3", "gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"],
     "pollinations": ["black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"],
     "openrouter": ["openai/dall-e-3", "black-forest-labs/flux-1-schnell"],
     "custom": ["dall-e-3", "default"]

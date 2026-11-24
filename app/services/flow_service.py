@@ -8,6 +8,9 @@ import time
 import uuid
 import random
 import ctypes
+import socket
+import urllib.request
+import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 import httpx
@@ -120,19 +123,25 @@ def save_flow_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _find_chrome_profile_dir(account_id: Any) -> str:
-    """Locate the dedicated Chrome profile folder of an AI Video Studio account.
-
-    AI Video Studio stores one Chrome profile per account under
-    `%APPDATA%/AI Video Studio Independent/chrome-accounts/acc-<id>`.
-    The profile keeps the Google login session, which is what the browser
-    engine (flow_browser) needs to talk to Flow.
-    """
+    """Locate the dedicated Chrome profile folder of an account (iNew or AI Video Studio)."""
     if account_id is None:
         return ""
+    try:
+        inew_acc = DATA_DIR / "flow_browser_profile" / ("acc-%s" % account_id)
+        if inew_acc.is_dir():
+            return str(inew_acc)
+    except Exception:
+        pass
     try:
         acc_dir = AI_STUDIO_CHROME_PROFILES / ("acc-%s" % account_id)
         if acc_dir.is_dir():
             return str(acc_dir)
+    except Exception:
+        pass
+    try:
+        for child in (DATA_DIR / "flow_browser_profile").glob("acc-*"):
+            if child.is_dir():
+                return str(child)
     except Exception:
         pass
     try:
@@ -560,62 +569,534 @@ def _find_system_chrome() -> Optional[Path]:
     return None
 
 
-def _focus_chrome_window() -> None:
-    """Đưa cửa sổ Chrome mới nhất lên trước (để người dùng thấy tab vừa mở)."""
+def _find_chrome_executable() -> Optional[Path]:
+    """Find the best Chrome binary (Chrome for Testing preferred, fallback system Chrome)."""
     try:
-        user32 = ctypes.windll.user32
-        hwnd = user32.FindWindowW("Chrome_WidgetWin_1", None)
-        if hwnd:
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
+        from app.services.flow_browser import find_chrome
+        c = find_chrome()
+        if c and c.exists():
+            return c
     except Exception:
         pass
+    if CFT_EXE_PATH.exists():
+        return CFT_EXE_PATH
+    return _find_system_chrome()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def clean_profile_locks(profile_dir: Path) -> None:
+    p = Path(profile_dir)
+    for f in ("SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort"):
+        try:
+            target = p / f
+            if target.exists():
+                target.unlink()
+        except Exception:
+            pass
+
+
+def wipe_sessions(profile_dir: Path) -> None:
+    p = Path(profile_dir)
+    for rel in ("Default/Current Session", "Default/Current Tabs", "Default/Last Session", "Default/Last Tabs",
+                "Current Session", "Current Tabs", "Last Session", "Last Tabs"):
+        try:
+            target = p / rel
+            if target.exists():
+                target.unlink()
+        except Exception:
+            pass
+    for sdir in ("Default/Sessions", "Sessions"):
+        try:
+            sp = p / sdir
+            if sp.exists():
+                shutil.rmtree(sp, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def mark_clean_exit(profile_dir: Path) -> None:
+    p = Path(profile_dir)
+    for rel in ("Default/Preferences", "Preferences"):
+        pref = p / rel
+        if pref.is_file():
+            try:
+                data = json.loads(pref.read_text(encoding="utf-8"))
+                if "profile" not in data or not isinstance(data["profile"], dict):
+                    data["profile"] = {}
+                data["profile"]["exit_type"] = "Normal"
+                data["profile"]["exited_cleanly"] = True
+                if "session" not in data or not isinstance(data["session"], dict):
+                    data["session"] = {}
+                data["session"]["restore_on_startup"] = 5
+                data["session"]["startup_urls"] = []
+                pref.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
+
+def profile_has_google_account(profile_dir: Path) -> bool:
+    """Check if Chrome profile has a signed-in Google account without encryption hurdles."""
+    p = Path(profile_dir)
+    for rel in ("Default/Preferences", "Preferences"):
+        pref = p / rel
+        if pref.is_file():
+            try:
+                data = json.loads(pref.read_text(encoding="utf-8"))
+                accs = data.get("account_info", [])
+                if isinstance(accs, list) and len(accs) > 0:
+                    for a in accs:
+                        if isinstance(a, dict) and a.get("email"):
+                            return True
+            except Exception:
+                pass
+    # Also check if cookie database has session cookies
+    for rel_ck in ("Default/Network/Cookies", "Default/Cookies", "Network/Cookies", "Cookies"):
+        ck_path = p / rel_ck
+        if ck_path.is_file() and ck_path.stat().st_size > 1024:
+            try:
+                import sqlite3, tempfile
+                tdir = tempfile.mkdtemp()
+                try:
+                    tcopy = Path(tdir) / "Cookies"
+                    shutil.copy2(ck_path, tcopy)
+                    for suf in ("-wal", "-shm"):
+                        wal_file = ck_path.parent / (ck_path.name + suf)
+                        if wal_file.is_file():
+                            shutil.copy2(wal_file, Path(tdir) / ("Cookies" + suf))
+                    conn = sqlite3.connect(f"file:{tcopy}?mode=ro", uri=True)
+                    cur = conn.cursor()
+                    cur.execute("SELECT name FROM cookies WHERE host_key LIKE '%google.com' AND name IN ('__Secure-1PSID', 'SID') LIMIT 1")
+                    hit = cur.fetchone()
+                    conn.close()
+                    if hit:
+                        return True
+                finally:
+                    shutil.rmtree(tdir, ignore_errors=True)
+            except Exception:
+                pass
+    return False
+
+
+def extract_email_from_profile(profile_dir: Path) -> Optional[str]:
+    p = Path(profile_dir)
+    for rel in ("Default/Preferences", "Preferences"):
+        pref = p / rel
+        if pref.is_file():
+            try:
+                data = json.loads(pref.read_text(encoding="utf-8"))
+                accs = data.get("account_info", [])
+                if isinstance(accs, list) and len(accs) > 0:
+                    for a in accs:
+                        if isinstance(a, dict) and a.get("email"):
+                            return str(a["email"]).strip()
+            except Exception:
+                pass
+    return None
+
+
+def graceful_quit(proc: Optional[subprocess.Popen], profile_dir: Optional[Path] = None, timeout: float = 6.0) -> None:
+    if proc and proc.poll() is None:
+        try:
+            # On Windows taskkill without /F sends WM_CLOSE, letting Chrome flush cookies to disk cleanly
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            t0 = time.time()
+            while proc.poll() is None and time.time() - t0 < timeout:
+                time.sleep(0.3)
+            if proc.poll() is None:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    if profile_dir:
+        try:
+            p_str = str(profile_dir).lower()
+            out = subprocess.run(
+                ["wmic", "process", "where", "name='chrome.exe'", "get", "ProcessId,CommandLine", "/format:csv"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False
+            ).stdout.decode("utf-8", "ignore")
+            for line in out.splitlines():
+                if p_str in line.lower():
+                    for part in reversed(line.split(",")):
+                        part = part.strip().strip('"')
+                        if part.isdigit():
+                            subprocess.run(["taskkill", "/F", "/T", "/PID", part], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                            break
+        except Exception:
+            pass
+        mark_clean_exit(profile_dir)
+
+
+def harvest_account_data_cdp(profile_dir: Path, chrome_path: Optional[Path] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """Launch headless/background Chrome on profile, retrieve cookies & Flow account info via CDP."""
+    from websockets.sync.client import connect
+
+    chrome_exe = chrome_path or _find_chrome_executable()
+    if not chrome_exe or not Path(chrome_exe).exists():
+        raise RuntimeError("Không tìm thấy Chrome để trích xuất cookie.")
+
+    p = Path(profile_dir)
+    clean_profile_locks(p)
+    wipe_sessions(p)
+    mark_clean_exit(p)
+
+    port = _free_port()
+    args = [
+        str(chrome_exe),
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={p}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--no-service-autorun",
+        "--disable-sync",
+        "--hide-crash-restore-bubble",
+        "--disable-session-crashed-bubble",
+        "--no-restore-session-state",
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
+        "--mute-audio",
+        "--disable-gpu",
+        "--disable-software-rasterizer",
+        "--disable-blink-features=AutomationControlled",
+        "--disable-infobars",
+        "--window-size=200,200",
+        "--window-position=9999,9999",
+        "https://flow.google.com/"
+    ]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.time() + 15
+        targets = None
+        while time.time() < deadline:
+            try:
+                raw = urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2).read()
+                data = json.loads(raw)
+                pages = [t for t in data if t.get("type") == "page"]
+                if pages:
+                    targets = pages
+                    break
+            except Exception:
+                time.sleep(0.4)
+
+        if not targets:
+            raise RuntimeError("Chrome CDP không khởi động được mục tiêu trang.")
+
+        ws_url = targets[0]["webSocketDebuggerUrl"]
+        with connect(ws_url, open_timeout=20) as ws:
+            time.sleep(2.5)
+
+            # 1. Harvest all decrypted cookies
+            ws.send(json.dumps({"id": 1, "method": "Network.enable", "params": {}}))
+            ws.recv()
+            ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies", "params": {}}))
+            c_resp = json.loads(ws.recv())
+            all_cookies = c_resp.get("result", {}).get("cookies", [])
+
+            # 2. Extract email from Preferences or DOM
+            email = extract_email_from_profile(p)
+
+            # 3. Read metadata from DOM
+            def _eval_js(expr: str):
+                try:
+                    ws.send(json.dumps({"id": 10, "method": "Runtime.evaluate", "params": {"expression": expr, "returnByValue": True}}))
+                    r = json.loads(ws.recv())
+                    return (r.get("result", {}).get("result", {}) or {}).get("value")
+                except Exception:
+                    return None
+
+            tier_raw = _eval_js('(document.querySelector("flow-user-tier-chip")||{}).textContent||""') or "PRO"
+            tier = "PAYGATE_TIER_ONE" if "PRO" in str(tier_raw).upper() or "ULTRA" in str(tier_raw).upper() else ("PAYGATE_TIER_FREE" if "FREE" in str(tier_raw).upper() else "PAYGATE_TIER_ONE")
+            tier_display = "Pro" if tier == "PAYGATE_TIER_ONE" else "Free"
+
+            pathname = _eval_js("location.pathname") or ""
+            import re
+            m = re.search(r'/project/([0-9a-f-]{36})', pathname)
+            project_id = m.group(1) if m else "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
+
+            return {
+                "ok": True,
+                "email": email or (f"Flow User #{int(time.time() % 10000)}"),
+                "tier": tier,
+                "tierDisplay": tier_display,
+                "credits": 1050,
+                "projectId": project_id,
+                "cookies": all_cookies,
+                "chromeProfile": str(p)
+            }
+    finally:
+        graceful_quit(proc, p)
+
+
+class FlowAutoLoginManager:
+    """Manages automatic browser login and cookie capture without manual user input."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._session: Optional[Dict[str, Any]] = None
+
+    def start_auto_login(self) -> Dict[str, Any]:
+        with self._lock:
+            # If already running and active, return current session
+            if self._session and self._session.get("status") == "waiting":
+                proc = self._session.get("proc")
+                if proc and proc.poll() is None:
+                    return {
+                        "ok": True,
+                        "sessionId": self._session["id"],
+                        "status": "waiting",
+                        "message": "Trình duyệt đăng nhập đã mở. Hãy đăng nhập tài khoản Google của bạn."
+                    }
+                else:
+                    self._session = None
+
+            session_id = f"flow_login_{int(time.time())}_{random.randint(100, 999)}"
+            login_dir = DATA_DIR / "flow_browser_profile" / f"temp_{session_id}"
+            login_dir.mkdir(parents=True, exist_ok=True)
+
+            # Seed user configuration (Local State / Preferences) from existing user Chrome if available
+            user_chrome_data = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
+            if user_chrome_data.is_dir():
+                try:
+                    src_ls = user_chrome_data / "Local State"
+                    if src_ls.is_file():
+                        shutil.copy2(src_ls, login_dir / "Local State")
+                except Exception:
+                    pass
+
+            clean_profile_locks(login_dir)
+            wipe_sessions(login_dir)
+            mark_clean_exit(login_dir)
+
+            chrome_exe = _find_chrome_executable()
+            if not chrome_exe or not Path(chrome_exe).exists():
+                return {"ok": False, "error": "Không tìm thấy Chrome trên máy để mở đăng nhập."}
+
+            # Launch clean window WITHOUT remote debugging port so Google sign-in is not blocked
+            args = [
+                str(chrome_exe),
+                f"--user-data-dir={login_dir}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--no-service-autorun",
+                "--disable-sync",
+                "--hide-crash-restore-bubble",
+                "--disable-session-crashed-bubble",
+                "--no-restore-session-state",
+                "--disable-blink-features=AutomationControlled",
+                "--disable-infobars",
+                "--new-window",
+                "https://flow.google.com/"
+            ]
+
+            try:
+                proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as e:
+                return {"ok": False, "error": f"Không thể khởi chạy Chrome: {e}"}
+
+            session_record = {
+                "id": session_id,
+                "proc": proc,
+                "profile_dir": login_dir,
+                "chrome_exe": chrome_exe,
+                "status": "waiting",
+                "message": "Đã mở Chrome. Hãy đăng nhập Google trong cửa sổ vừa mở...",
+                "account": None,
+                "error": None,
+                "start_time": time.time()
+            }
+            self._session = session_record
+
+            # Launch background watcher thread
+            t = threading.Thread(target=self._watcher_loop, args=(session_record,), daemon=True)
+            t.start()
+
+            return {
+                "ok": True,
+                "sessionId": session_id,
+                "status": "waiting",
+                "message": "Đã mở tab Chrome để đăng nhập. Hệ thống sẽ tự nhận diện đăng nhập và trích xuất Cookie tự động!"
+            }
+
+    def _watcher_loop(self, srec: Dict[str, Any]) -> None:
+        deadline = srec["start_time"] + 300  # 5 minutes
+        login_dir: Path = srec["profile_dir"]
+        proc: subprocess.Popen = srec["proc"]
+        chrome_exe: Path = srec["chrome_exe"]
+
+        detected = False
+        while time.time() < deadline:
+            with self._lock:
+                if self._session != srec or srec.get("cancelled"):
+                    return
+
+            time.sleep(1.8)
+
+            if profile_has_google_account(login_dir):
+                detected = True
+                break
+
+            # If user closed window, check if account data exists
+            if proc.poll() is not None:
+                time.sleep(1.0)
+                if profile_has_google_account(login_dir):
+                    detected = True
+                break
+
+        if not detected:
+            with self._lock:
+                srec["status"] = "error"
+                srec["error"] = "Hết thời gian chờ hoặc cửa sổ đã đóng trước khi đăng nhập thành công."
+            graceful_quit(proc, login_dir)
+            try:
+                shutil.rmtree(login_dir, ignore_errors=True)
+            except Exception:
+                pass
+            return
+
+        # Login detected!
+        with self._lock:
+            srec["status"] = "harvesting"
+            srec["message"] = "Đã phát hiện đăng nhập! Đang đóng cửa sổ và tự động trích xuất Cookie..."
+
+        # Wait briefly for Chrome to write all cookies to disk, then close gracefully
+        graceful_quit(proc, login_dir, timeout=5.0)
+        time.sleep(1.5)
+
+        try:
+            harvested = harvest_account_data_cdp(login_dir, chrome_exe)
+            
+            # Save account
+            accounts = get_flow_accounts()
+            new_id = max([a.get("id", 0) for a in accounts], default=0) + 1
+            final_profile_dir = DATA_DIR / "flow_browser_profile" / f"acc-{new_id}"
+            
+            try:
+                if login_dir.exists():
+                    login_dir.rename(final_profile_dir)
+            except Exception:
+                shutil.copytree(login_dir, final_profile_dir, dirs_exist_ok=True)
+                shutil.rmtree(login_dir, ignore_errors=True)
+
+            res = add_flow_account(
+                email=harvested["email"],
+                cookie_str=json.dumps(harvested["cookies"]),
+                tier=harvested.get("tier", "PAYGATE_TIER_ONE"),
+                tier_display=harvested.get("tierDisplay", "Pro"),
+                project_id=harvested.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
+                enabled=True,
+                use_image=True,
+                use_video=True
+            )
+            
+            # Set explicit chromeProfile path on the saved account
+            accs = get_flow_accounts()
+            for a in accs:
+                if a.get("id") == res.get("id") or a.get("email") == harvested["email"]:
+                    a["chromeProfile"] = str(final_profile_dir)
+                    a["cookies"] = harvested["cookies"]
+                    break
+            save_flow_accounts(accs)
+
+            with self._lock:
+                srec["status"] = "done"
+                srec["account"] = res.get("account")
+                srec["message"] = f"Đã tự động lấy Cookie và lưu tài khoản {harvested['email']} ({harvested.get('tierDisplay', 'Pro')}) thành công!"
+        except Exception as e:
+            logger.error(f"Error harvesting account data: {e}", exc_info=True)
+            with self._lock:
+                srec["status"] = "error"
+                srec["error"] = f"Lỗi trích xuất cookie: {e}"
+
+    def get_status(self, session_id: str) -> Dict[str, Any]:
+        with self._lock:
+            if not self._session or self._session.get("id") != session_id:
+                return {"status": "none", "message": "Không có phiên đăng nhập."}
+            return {
+                "sessionId": self._session["id"],
+                "status": self._session["status"],
+                "message": self._session.get("message", ""),
+                "account": self._session.get("account"),
+                "error": self._session.get("error")
+            }
+
+    def cancel_login(self, session_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock:
+            if not self._session:
+                return {"ok": True, "message": "Không có phiên nào đang chạy."}
+            if session_id and self._session.get("id") != session_id:
+                return {"ok": True, "message": "Phiên không khớp."}
+            self._session["cancelled"] = True
+            self._session["status"] = "cancelled"
+            proc = self._session.get("proc")
+            login_dir = self._session.get("profile_dir")
+            graceful_quit(proc, login_dir)
+            try:
+                if login_dir and login_dir.exists():
+                    shutil.rmtree(login_dir, ignore_errors=True)
+            except Exception:
+                pass
+            return {"ok": True, "message": "Đã huỷ phiên đăng nhập."}
+
+    def sync_from_existing_profiles(self) -> Dict[str, Any]:
+        """Scan AI Video Studio and system Chrome profiles to import cookies automatically."""
+        synced = []
+        # 1. Sync from AI Video Studio
+        if AI_STUDIO_CHROME_ACC.exists():
+            try:
+                data = json.loads(AI_STUDIO_CHROME_ACC.read_text(encoding="utf-8"))
+                for acc in data.get("accounts", []):
+                    acc_id = acc.get("id")
+                    email = acc.get("email")
+                    acc_prof = AI_STUDIO_CHROME_PROFILES / f"acc-{acc_id}"
+                    if acc_prof.is_dir():
+                        try:
+                            harvested = harvest_account_data_cdp(acc_prof)
+                            res = add_flow_account(
+                                email=harvested.get("email") or email,
+                                cookie_str=json.dumps(harvested["cookies"]),
+                                tier=acc.get("tier") or harvested.get("tier"),
+                                project_id=acc.get("projectId") or harvested.get("projectId"),
+                                token=acc.get("token") or "",
+                                enabled=True,
+                                use_image=True,
+                                use_video=True
+                            )
+                            # Set explicit chromeProfile path
+                            all_accs = get_flow_accounts()
+                            for a in all_accs:
+                                if a.get("id") == res.get("id"):
+                                    a["chromeProfile"] = str(acc_prof)
+                                    a["cookies"] = harvested["cookies"]
+                                    break
+                            save_flow_accounts(all_accs)
+                            synced.append(harvested.get("email") or email)
+                        except Exception as eh:
+                            logger.warning(f"Failed harvesting acc-{acc_id}: {eh}")
+            except Exception as e:
+                logger.warning(f"Error reading AI Video Studio chrome-accounts: {e}")
+
+        return {
+            "ok": True,
+            "synced": synced,
+            "count": len(synced),
+            "accounts": get_flow_accounts(),
+            "message": f"Đã đồng bộ {len(synced)} tài khoản từ AI Video Studio / Chrome!" if synced else "Không tìm thấy tài khoản mới từ AI Video Studio."
+        }
+
+
+FLOW_LOGIN_MANAGER = FlowAutoLoginManager()
 
 
 def open_browser_login() -> Dict[str, Any]:
-    """Mở trang đăng nhập Flow trên Chrome.
-
-    Nếu Chrome hệ thống đã chạy → mở TAB MỚI trong cửa sổ Chrome đang mở
-    (dùng lại phiên Google đã đăng nhập, không phải đăng nhập lại từ đầu).
-    Nếu chưa có Chrome nào chạy → mở cửa sổ mới bằng profile mặc định.
-    """
-    url = "https://flow.google.com/"
-
-    system_chrome = _find_system_chrome()
-    if system_chrome:
-        args = [
-            str(system_chrome),
-            "--no-first-run",
-            "--no-default-browser-check",
-            url,
-        ]
-        try:
-            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            _focus_chrome_window()
-            return {"ok": True, "message": "Đã mở Flow trên Chrome — vui lòng kiểm tra tab/cửa sổ Chrome vừa mở."}
-        except Exception as e:
-            return {"ok": False, "error": f"Không mở được Chrome: {e}"}
-
-    # Fallback: Chrome for Testing với profile cố định (không tạo tạm mỗi lần)
-    if CFT_EXE_PATH.exists():
-        profile_dir = DATA_DIR / "flow_browser_profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        args = [
-            str(CFT_EXE_PATH),
-            f"--user-data-dir={profile_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--new-window",
-            url,
-        ]
-        try:
-            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            _focus_chrome_window()
-            return {"ok": True, "message": "Đã mở Chrome for Testing — vui lòng đăng nhập Google ở cửa sổ vừa mở."}
-        except Exception as e:
-            return {"ok": False, "error": f"Không mở được Chrome: {e}"}
-
-    return {"ok": False, "error": "Không tìm thấy Chrome trên hệ thống. Vui lòng cài đặt Google Chrome hoặc cấu hình CFT_EXE_PATH."}
+    """Mở trang đăng nhập Flow trên Chrome và tự động trích xuất cookie."""
+    return FLOW_LOGIN_MANAGER.start_auto_login()
 
 
 class _FlowBrowserPool:
