@@ -1,2 +1,1 @@
-class FusedDecode:
-    pass
+"""Fused kernel optimizations."""

@@ -1,46 +1,49 @@
+"""Vietnamese Phonemizer with emotion tags and punctuation normalization."""
+
 import re
-from typing import List, Dict, Any, Optional
-from sea_g2p import SEAPipeline, Normalizer, G2P
-from .core_utils import split_text_into_chunks
+from typing import List, Tuple
 
-_pipeline: Optional[SEAPipeline] = None
+_EMOTION_TAG_TO_K = {
+    "vui": "<|emotion_happy|>",
+    "buồn": "<|emotion_sad|>",
+    "giận": "<|emotion_angry|>",
+    "ngạc nhiên": "<|emotion_surprised|>",
+}
 
 
-def _get_pipeline() -> SEAPipeline:
-    global _pipeline
-    if _pipeline is None:
-        _pipeline = SEAPipeline(lang="vi")
-    return _pipeline
+class PuncNormalizer:
+    def __init__(self, lang: str = "vi"):
+        self.lang = lang
+
+    def normalize(self, text: str) -> str:
+        t = re.sub(r'[\"\'“”‘’]', '', text or "")
+        t = re.sub(r'\s+', ' ', t).strip()
+        return t
+
+    def normalize_batch(self, texts: List[str]) -> List[str]:
+        return [self.normalize(t) for t in texts]
 
 
 def phonemize_text(text: str, punc_norm: bool = True) -> str:
-    if not text:
-        return ""
-    p = _get_pipeline()
-    res = p.run(text, punc_norm=punc_norm)
-    return res.get("phonemes", text)
+    norm = PuncNormalizer().normalize(text) if punc_norm else text
+    try:
+        from sea_g2p import G2P
+        g2p = G2P(lang="vi")
+        return g2p.predict(norm)
+    except Exception:
+        return norm
 
 
-def phonemize_text_with_emotions(text: str, punc_norm: bool = True) -> str:
-    # Preserve emotion tags like <|emotion_happy|>
-    parts = re.split(r"(<\|emotion_[^>|]+\|>)", text)
+def phonemize_text_with_emotions(text: str) -> str:
+    parts = re.split(r"(<\|.*?\|>)", text)
     out = []
     for p in parts:
-        if p.startswith("<|emotion_") and p.endswith("|>"):
+        if p.startswith("<|") and p.endswith("|>"):
             out.append(p)
         else:
-            out.append(phonemize_text(p, punc_norm=punc_norm))
-    return "".join(out)
+            out.append(phonemize_text(p))
+    return " ".join(out).strip()
 
 
-def normalize_to_chunks(text: str, max_chars: int = 150) -> List[str]:
-    return split_text_into_chunks(text, max_chars=max_chars)
-
-
-def phonemize_to_chunks(text: str, max_chars: int = 150) -> List[Dict[str, str]]:
-    chunks = normalize_to_chunks(text, max_chars=max_chars)
-    results = []
-    for c in chunks:
-        ph = phonemize_text_with_emotions(c)
-        results.append({"text": c, "phonemes": ph})
-    return results
+def phonemize_batch(texts: List[str]) -> List[str]:
+    return [phonemize_text(t) for t in texts]

@@ -45,6 +45,11 @@ class TestVideoPipeline(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         app.dependency_overrides.clear()
+        try:
+            from app.database import engine
+            engine.dispose()
+        except Exception:
+            pass
 
     def test_assemble_flow_video_contract(self):
         """Xác minh hợp đồng tham số của assemble_flow_video có engine, model, prompts"""

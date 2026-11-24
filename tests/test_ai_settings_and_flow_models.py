@@ -50,6 +50,11 @@ class TestAiSettingsAndFlowModels(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         app.dependency_overrides.clear()
+        try:
+            from app.database import engine
+            engine.dispose()
+        except Exception:
+            pass
 
     def test_image_providers_and_models_decoupling(self):
         """Xác minh Nguồn Tạo Ảnh và Model Flow hoàn toàn tách bạch, OpenAI (DALL-E 3) không phải model Flow"""

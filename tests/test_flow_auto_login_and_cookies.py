@@ -1,7 +1,14 @@
 import os
+import sys
+sys.dont_write_bytecode = True
 import json
 import unittest
 from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 from starlette.testclient import TestClient
 
 from app.main import app
@@ -82,7 +89,7 @@ class TestFlowAutoLoginAndCookies(unittest.TestCase):
         accounts = get_flow_accounts()
         self.assertTrue(len(accounts) > 0, "Accounts list should not be empty")
         
-        # Verify that khanhtran0393@gmail.com has harvested cookies
+        # Verify that khanhtran0393@gmail.com has harvested cookies from AI Video Studio
         acc = next((a for a in accounts if "khanhtran" in str(a.get("email", ""))), None)
         if acc:
             cookies = acc.get("cookies")
@@ -91,6 +98,13 @@ class TestFlowAutoLoginAndCookies(unittest.TestCase):
             google_cookie_names = [c.get("name") for c in cookies if isinstance(c, dict)]
             self.assertTrue(any(k in google_cookie_names for k in ("SID", "__Secure-1PSID", "__Secure-3PSID")),
                             "Must contain Google auth cookies")
+
+        # Verify that Chrome executable priority prefers user system Chrome
+        chrome_exe = _find_chrome_executable()
+        self.assertIsNotNone(chrome_exe)
+        self.assertTrue(chrome_exe.exists())
+        if Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe").exists():
+            self.assertEqual(str(chrome_exe).lower(), r"c:\program files\google\chrome\application\chrome.exe".lower())
 
     def test_auto_login_lifecycle_endpoints(self):
         """Test API endpoints for auto login, status polling, and cancel."""

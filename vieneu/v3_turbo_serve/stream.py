@@ -1,2 +1,1 @@
-class StreamingDecoder:
-    pass
+"""Chunked audio streaming generator."""

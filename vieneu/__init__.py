@@ -1,5 +1,7 @@
-"""VieNeu Vietnamese Neural TTS Package."""
-from .factory import Vieneu
-from .v3turbo import V3TurboVieNeuTTS
+"""VieNeu Vietnamese Neural TTS Framework."""
 
-__all__ = ["Vieneu", "V3TurboVieNeuTTS"]
+from .factory import Vieneu
+from .base import BaseVieNeuTTS
+
+__version__ = "3.0.0"
+__all__ = ["Vieneu", "BaseVieNeuTTS"]

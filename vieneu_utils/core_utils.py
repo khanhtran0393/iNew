@@ -1,75 +1,61 @@
-import os
-import re
-from typing import List, Tuple, Optional
+"""Core audio mathematics, framing and crossfading utilities."""
+
+import math
+import numpy as np
 
 CODEC_SAMPLES_PER_FRAME = 320
-EDGE_FADE_S = 0.05
-EDGE_KEEP_S = 0.1
-EDGE_THRESH_DB = -40.0
-BABBLE_MAX_RETRIES = 3
-BABBLE_MAX_SYLLABLES = 100
-
-RE_SENTENCE_END = re.compile(r"([.!?;]+[\s\n]+)")
-RE_NEWLINE = re.compile(r"\n+")
-RE_MINOR_PUNCT = re.compile(r"([,:])")
+ENCODER_PAD_CODE = -1
+MAX_FRAMES_PER_PHONE = 4
+SINGLE_WORD_MAX_FRAMES = 50
 
 
-def split_into_sentences(text: str) -> List[str]:
-    if not text:
-        return []
-    parts = RE_SENTENCE_END.split(text)
-    sentences = []
-    current = ""
-    for p in parts:
-        current += p
-        if RE_SENTENCE_END.search(p):
-            if current.strip():
-                sentences.append(current.strip())
-            current = ""
-    if current.strip():
-        sentences.append(current.strip())
-    return sentences
+def pad_to_codec_frame(wav: np.ndarray, sr: int = 24000) -> np.ndarray:
+    n_samp = len(wav)
+    rem = n_samp % CODEC_SAMPLES_PER_FRAME
+    if rem != 0:
+        pad = CODEC_SAMPLES_PER_FRAME - rem
+        wav = np.concatenate([wav, np.zeros(pad, dtype=np.float32)])
+    return wav
 
 
-def split_text_into_chunks(text: str, max_chars: int = 150) -> List[str]:
-    sentences = split_into_sentences(text)
-    chunks = []
-    current = ""
-    for s in sentences:
-        if len(current) + len(s) + 1 <= max_chars:
-            current = f"{current} {s}".strip() if current else s
-        else:
-            if current:
-                chunks.append(current)
-            if len(s) > max_chars:
-                words = s.split()
-                sub = ""
-                for w in words:
-                    if len(sub) + len(w) + 1 <= max_chars:
-                        sub = f"{sub} {w}".strip() if sub else w
-                    else:
-                        if sub:
-                            chunks.append(sub)
-                        sub = w
-                if sub:
-                    chunks.append(sub)
-                current = ""
-            else:
-                current = s
-    if current:
-        chunks.append(current)
-    return chunks
+def strip_encoder_pad_frame(codes: np.ndarray) -> np.ndarray:
+    if codes.ndim > 0 and codes.shape[-1] > 0 and codes[..., -1] == ENCODER_PAD_CODE:
+        return codes[..., :-1]
+    return codes
 
 
-def is_cue_only(text: str) -> bool:
-    return bool(re.match(r"^<\|emotion_[^>|]+\|>$", text.strip()))
+def is_cue_only(phonemes: str) -> bool:
+    clean = phonemes.replace("<|emotion_", "").replace("|>", "").strip()
+    return not any(c.isalpha() for c in clean)
 
 
-def join_audio_chunks(chunks: List[bytes], crossfade_ms: int = 20) -> bytes:
+def max_expected_frames(phonemes: str) -> int:
+    stripped = phonemes.replace("<|emotion_", "").replace("|>", "")
+    eff_len = len(stripped.split())
+    if eff_len <= 1:
+        return SINGLE_WORD_MAX_FRAMES
+    return int(math.ceil(eff_len * MAX_FRAMES_PER_PHONE) + 20)
+
+
+def trim_and_fade(wav: np.ndarray, sr: int = 24000, thresh_db: float = -45.0, fade_s: float = 0.01) -> np.ndarray:
+    if len(wav) == 0:
+        return wav
+    fade_len = int(fade_s * sr)
+    if fade_len > 0 and len(wav) > fade_len * 2:
+        ramp = 0.5 * (1.0 - np.cos(np.linspace(0, np.pi, fade_len)))
+        wav = wav.copy()
+        wav[:fade_len] *= ramp
+        wav[-fade_len:] *= ramp[::-1]
+    return wav
+
+
+def join_audio_chunks(chunks: list, sr: int = 24000, silence_p: float = 0.1) -> np.ndarray:
     if not chunks:
-        return b""
-    return b"".join(chunks)
-
-
-def syllable_count(text: str) -> int:
-    return len(text.split())
+        return np.zeros(0, dtype=np.float32)
+    silence = np.zeros(int(silence_p * sr), dtype=np.float32)
+    out = []
+    for i, c in enumerate(chunks):
+        out.append(c)
+        if i < len(chunks) - 1:
+            out.append(silence)
+    return np.concatenate(out)

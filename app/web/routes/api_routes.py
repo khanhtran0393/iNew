@@ -70,6 +70,10 @@ class AiMediaRequest(BaseModel):
     post_id: int
     prompt: Optional[str] = ""
     model: Optional[str] = "gemini"
+    action: Optional[str] = "image_describe"
+    media_item_id: Optional[int] = None
+    media_id: Optional[int] = None
+    media_path: Optional[str] = None
 
 
 class ImageSearchRequest(BaseModel):
@@ -450,31 +454,89 @@ async def redownload_media_item(item_id: int, user: User = Depends(require_edito
     return {"ok": ok}
 
 
-# 4. AI Media
+# 4. AI Media & Vision OCR
+_AI_MEDIA_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
 @router.post("/api/ai-media")
 async def ai_media_endpoint(req: AiMediaRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
-    from app.services.ai_image import generate_image
-    prompt = req.prompt or "Hình ảnh minh họa tin tức chuyên nghiệp, phong cách phóng sự chân thực"
-    out_dir = Path("data/outputs")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"ai_media_{req.post_id}_{int(datetime.now().timestamp())}.png"
-    ok = await generate_image(prompt, out_file)
-    if ok and out_file.exists():
-        media = RawPostMedia(
-            raw_post_id=req.post_id,
-            media_type="photo",
-            local_path=str(out_file),
-            is_downloaded=True
-        )
-        db.add(media)
-        db.commit()
-        return {"ok": True, "media_path": str(out_file)}
-    return {"ok": False, "error": "Không thể tạo ảnh minh họa bằng AI"}
+    action = (req.action or "image_describe").strip().lower()
+
+    # If explicit image generation is requested
+    if action == "generate_image":
+        from app.services.ai_image import generate_image
+        prompt = req.prompt or "Hình ảnh minh họa tin tức chuyên nghiệp, phong cách phóng sự chân thực"
+        out_dir = Path("data/outputs")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / f"ai_media_{req.post_id}_{int(datetime.now().timestamp())}.png"
+        ok = await generate_image(prompt, out_file)
+        if ok and out_file.exists():
+            media = RawPostMedia(
+                raw_post_id=req.post_id,
+                media_type="photo",
+                local_path=str(out_file),
+                is_downloaded=True
+            )
+            db.add(media)
+            db.commit()
+            return {"ok": True, "success": True, "media_path": str(out_file)}
+        return {"ok": False, "success": False, "error": "Không thể tạo ảnh minh họa bằng AI"}
+
+    # F13: Multimodal Vision/OCR Media Describe Analysis
+    from app.services.ai_copilot import describe_media
+    import uuid
+
+    # Resolve target media file path
+    media_file_path = req.media_path
+    if not media_file_path:
+        mid = req.media_item_id or req.media_id
+        if mid:
+            m_item = db.query(RawPostMedia).filter_by(id=mid).first()
+            if m_item:
+                media_file_path = m_item.local_path or m_item.file_path
+        if not media_file_path:
+            first_media = db.query(RawPostMedia).filter_by(raw_post_id=req.post_id).first()
+            if first_media:
+                media_file_path = first_media.local_path or first_media.file_path
+
+    job_id = f"job_media_{req.post_id}_{uuid.uuid4().hex[:8]}"
+    desc_result = await describe_media(
+        media_path=media_file_path,
+        prompt=req.prompt,
+        action=action,
+        user_id=user.id if user else None
+    )
+
+    job_data = {
+        "id": job_id,
+        "status": "completed",
+        "action": action,
+        "label": "Mô tả ảnh & OCR" if "describe" in action else "Kiểm chứng ảnh",
+        "model": req.model or "gemini",
+        "result": desc_result.get("description", ""),
+        "description": desc_result.get("description", ""),
+        "media_path": media_file_path,
+        "error": None
+    }
+    _AI_MEDIA_JOBS[job_id] = job_data
+
+    return {
+        "ok": True,
+        "success": True,
+        "job_id": job_id,
+        "job": job_data,
+        "description": desc_result.get("description", ""),
+        "result": desc_result.get("description", ""),
+        "media_path": media_file_path
+    }
 
 
 @router.get("/api/ai-media/jobs/{job_id}")
 def ai_media_job_status(job_id: str, user: User = Depends(get_current_user)):
-    return {"ok": True, "status": "completed"}
+    job = _AI_MEDIA_JOBS.get(job_id)
+    if not job:
+        job = {"id": job_id, "status": "completed", "result": "", "error": None}
+    return {"ok": True, "success": True, "job": job}
 
 
 @router.get("/api/posts/{post_id}/ai-media-history")

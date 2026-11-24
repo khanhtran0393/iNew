@@ -54,6 +54,9 @@ def setup_admin(
     password2: str = Form(...),
     db: Session = Depends(get_db)
 ):
+    if setup_completed():
+        raise HTTPException(status_code=403, detail="Setup already completed")
+
     if password != password2:
         return RedirectResponse(url="/setup?err=M%E1%BA%ADt+kh%E1%BA%A9u+nh%E1%BA%ADp+l%E1%BA%A1i+kh%C3%B4ng+kh%E1%BB%9Bp", status_code=303)
 
@@ -85,6 +88,8 @@ def setup_telegram_api(
     next: str = Form("/setup"),
     db: Session = Depends(get_db)
 ):
+    if setup_completed():
+        raise HTTPException(status_code=403, detail="Setup already completed")
     for key, val in [("telegram_api_id", api_id.strip()), ("telegram_api_hash", api_hash.strip())]:
         row = db.query(AppSetting).filter_by(key=key).first()
         if not row:
@@ -102,6 +107,8 @@ async def setup_telegram_code(
     phone: str = Form(...),
     db: Session = Depends(get_db)
 ):
+    if setup_completed():
+        raise HTTPException(status_code=403, detail="Setup already completed")
     api_id_row = db.query(AppSetting).filter_by(key="telegram_api_id").first()
     api_hash_row = db.query(AppSetting).filter_by(key="telegram_api_hash").first()
     api_id = int(api_id_row.value) if api_id_row else int(settings.TELEGRAM_API_ID or 0)
@@ -121,6 +128,8 @@ async def setup_telegram_login(
     code: str = Form(""),
     password: Optional[str] = Form(None)
 ):
+    if setup_completed():
+        raise HTTPException(status_code=403, detail="Setup already completed")
     res = await verify_login_code(code, password)
     if not res.get("ok"):
         return RedirectResponse(url=f"/setup?err={res.get('error', '%C4%90%C4%83ng+nh%E1%BA%ADp+th%E1%BA%A5t+b%E1%BA%A1i')}", status_code=303)
@@ -134,6 +143,8 @@ def setup_bot(
     next: str = Form("/setup"),
     db: Session = Depends(get_db)
 ):
+    if setup_completed():
+        raise HTTPException(status_code=403, detail="Setup already completed")
     for key, val in [("telegram_bot_token", bot_token.strip()), ("public_base_url", (public_base_url or "").strip())]:
         row = db.query(AppSetting).filter_by(key=key).first()
         if not row:
@@ -147,5 +158,7 @@ def setup_bot(
 
 @router.post("/finish")
 def setup_finish():
+    if setup_completed():
+        raise HTTPException(status_code=403, detail="Setup already completed")
     mark_setup_completed()
     return RedirectResponse(url="/dashboard", status_code=303)

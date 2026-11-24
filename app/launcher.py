@@ -1,16 +1,24 @@
 import os
 import sys
+
+# Clean-Room: Zero bytecode generation
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 import time
 import socket
 import asyncio
 import webbrowser
 import threading
 from pathlib import Path
+from typing import Optional
 from PIL import Image
 import uvicorn
 from app.config import settings
 from app.resources import get_asset_path
 from app.main import app as fastapi_app
+
+_server_instance: Optional[uvicorn.Server] = None
 
 
 def _port_in_use(port: int, host: str = "127.0.0.1") -> bool:
@@ -19,11 +27,19 @@ def _port_in_use(port: int, host: str = "127.0.0.1") -> bool:
 
 
 def _open_browser_when_ready(url: str, port: int) -> None:
-    for _ in range(50):
+    health_url = f"http://127.0.0.1:{port}/health/ready"
+    import urllib.request
+    for i in range(60):
         time.sleep(0.2)
-        if _port_in_use(port):
-            webbrowser.open(url)
-            break
+        try:
+            with urllib.request.urlopen(health_url, timeout=1.0) as resp:
+                if resp.status in (200, 301, 302, 303):
+                    webbrowser.open(url)
+                    break
+        except Exception:
+            if _port_in_use(port) and i >= 25:
+                webbrowser.open(url)
+                break
 
 
 def _make_tray(stop_event: threading.Event):
@@ -41,7 +57,9 @@ def _make_tray(stop_event: threading.Event):
         def on_exit(icon, item):
             icon.stop()
             stop_event.set()
-            os._exit(0)
+            global _server_instance
+            if _server_instance is not None:
+                _server_instance.should_exit = True
 
         menu = pystray.Menu(
             pystray.MenuItem("Mở iNew", on_open, default=True),
@@ -65,6 +83,7 @@ def _prepare_environment() -> None:
 
 
 def serve() -> None:
+    global _server_instance
     _prepare_environment()
     url = f"http://127.0.0.1:{settings.PORT}"
     threading.Thread(target=_open_browser_when_ready, args=(url, settings.PORT), daemon=True).start()
@@ -80,8 +99,11 @@ def serve() -> None:
         log_level="info",
         reload=False
     )
-    server = uvicorn.Server(config)
-    server.run()
+    _server_instance = uvicorn.Server(config)
+    _server_instance.run()
+
+
+main = serve
 
 
 if __name__ == "__main__":

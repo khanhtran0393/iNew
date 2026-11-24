@@ -533,29 +533,75 @@ class FlowBrowser:
         WinError 10061).  We find those orphans by their command line.
         """
         pids: List[int] = []
+        marker = str(self.profile_dir).lower()
+
+        # 1. Try psutil (fast, reliable, cross-platform)
+        try:
+            import psutil
+            for p in psutil.process_iter(['pid', 'name', 'cmdline']):
+                try:
+                    p_name = p.info.get('name') or ''
+                    if 'chrome' in p_name.lower():
+                        cmdline_parts = p.info.get('cmdline') or []
+                        cmdline = " ".join(cmdline_parts).lower()
+                        if marker in cmdline and p.info['pid'] not in pids:
+                            pids.append(p.info['pid'])
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            if pids:
+                return pids
+        except Exception:
+            pass
+
+        # 2. Fallback to PowerShell (Win32_Process works on modern Windows 11 where wmic is removed)
+        try:
+            cmd = [
+                "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | Select-Object ProcessId, CommandLine | ConvertTo-Csv -NoTypeInformation"
+            ]
+            out = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=15, check=False,
+            ).stdout.decode("utf-8", "ignore")
+            for line in out.splitlines():
+                if marker in line.lower():
+                    parts = line.split(",")
+                    for part in parts:
+                        part = part.strip().strip('"')
+                        if part.isdigit():
+                            pid_int = int(part)
+                            if pid_int not in pids:
+                                pids.append(pid_int)
+                            break
+            if pids:
+                return pids
+        except Exception:
+            pass
+
+        # 3. Final legacy fallback (wmic for older systems if available)
         try:
             out = subprocess.run(
                 ["wmic", "process", "where", "name='chrome.exe'", "get",
                  "ProcessId,CommandLine", "/format:csv"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=20, check=False,
+                timeout=10, check=False,
             ).stdout.decode("utf-8", "ignore")
+            for line in out.splitlines():
+                line = line.strip()
+                if not line or "chrome.exe" not in line.lower() or marker not in line.lower():
+                    continue
+                parts = line.split(",")
+                for part in reversed(parts):
+                    part = part.strip().strip('"')
+                    if part.isdigit():
+                        pid_int = int(part)
+                        if pid_int not in pids:
+                            pids.append(pid_int)
+                        break
         except Exception:
-            return pids
-        marker = str(self.profile_dir).lower()
-        for line in out.splitlines():
-            line = line.strip()
-            if not line or "chrome.exe" not in line.lower():
-                continue
-            if marker not in line.lower():
-                continue
-            # CSV: Node,CommandLine,ProcessId  (column order varies by locale)
-            parts = line.split(",")
-            for part in reversed(parts):
-                part = part.strip().strip('"')
-                if part.isdigit():
-                    pids.append(int(part))
-                    break
+            pass
+
         return pids
 
     def _kill_orphans(self) -> None:

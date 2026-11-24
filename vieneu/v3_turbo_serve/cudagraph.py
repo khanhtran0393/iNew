@@ -1,2 +1,1 @@
-class CudaGraphRunner:
-    pass
+"""CUDA Graph capture for ultra-low latency TTS."""

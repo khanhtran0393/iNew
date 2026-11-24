@@ -22,6 +22,26 @@ _job_progress: Dict[int, int] = {}
 VOICES_DIR = Path(getattr(settings, "DATA_DIR", getattr(settings, "data_dir", "data"))) / "voices"
 VOICES_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def _generate_fallback_audio(output_path: Path, duration: float = 3.0, *args, **kwargs) -> bool:
+    """Generate silent fallback audio via FFmpeg anullsrc (for standalone fallback utility use)."""
+    import subprocess
+    from app.services.proc import FFMPEG_BIN
+    cmd = [
+        FFMPEG_BIN, "-y",
+        "-f", "lavfi",
+        "-i", "anullsrc=r=24000:cl=mono",
+        "-t", str(duration),
+        "-q:a", "9",
+        "-acodec", "libmp3lame",
+        str(output_path)
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return res.returncode == 0 and output_path.exists()
+    except Exception:
+        return False
+
 import re
 
 def clean_voiceover_script(raw_text: str) -> str:
@@ -302,22 +322,60 @@ def resolve_voice(voice_key: str, db=None) -> Dict[str, Any]:
     return {"type": "edge", "key": clean_key, "engine": "edge", "voice_label": clean_key}
 
 
-def _generate_fallback_audio(output_path: Path, duration: float = 4.0) -> bool:
-    try:
-        from app.services.proc import FFMPEG_BIN
-        import subprocess
-        cmd = [
-            FFMPEG_BIN, "-y",
-            "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
-            "-t", str(max(2.0, duration)),
-            "-q:a", "9", "-acodec", "libmp3lame",
-            str(output_path)
-        ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=15.0)
-        return True
-    except Exception as e:
-        logger.error(f"Fallback audio error: {e}")
-        return False
+def chunk_text_for_tts(text: str, min_chars: int = 250, max_chars: int = 350) -> List[str]:
+    """Split text into sentence-bounded chunks (250-350 chars) for TTS stability."""
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+
+    import re
+    # Split on sentence boundaries: periods, exclamation marks, question marks, newlines
+    raw_sentences = re.split(r'(?<=[.?!;\n])\s+', text)
+    sentences = [s.strip() for s in raw_sentences if s.strip()]
+
+    chunks: List[str] = []
+    current_chunk = ""
+
+    for s in sentences:
+        if len(s) > max_chars:
+            if current_chunk:
+                chunks.append(current_chunk)
+                current_chunk = ""
+            clauses = re.split(r'(?<=[,:])\s+', s)
+            for c in clauses:
+                c = c.strip()
+                if not c:
+                    continue
+                if len(c) > max_chars:
+                    words = c.split()
+                    for w in words:
+                        if len(current_chunk) + len(w) + 1 <= max_chars:
+                            current_chunk = f"{current_chunk} {w}".strip()
+                        else:
+                            if current_chunk:
+                                chunks.append(current_chunk)
+                            current_chunk = w
+                else:
+                    if len(current_chunk) + len(c) + 1 <= max_chars:
+                        current_chunk = f"{current_chunk} {c}".strip()
+                    else:
+                        if current_chunk:
+                            chunks.append(current_chunk)
+                        current_chunk = c
+        else:
+            if len(current_chunk) + len(s) + 1 <= max_chars:
+                current_chunk = f"{current_chunk} {s}".strip()
+            else:
+                if current_chunk:
+                    chunks.append(current_chunk)
+                current_chunk = s
+
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    return chunks
 
 
 async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed: float = 1.0) -> bool:
@@ -325,16 +383,73 @@ async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed
     output_path.parent.mkdir(parents=True, exist_ok=True)
     res = resolve_voice(voice_key)
 
+    import time
+    words = len(text.split()) if text else 10
+    dynamic_timeout = max(30.0, words / 2.0)
+
+    chunks = chunk_text_for_tts(text, min_chars=250, max_chars=350)
+    if not chunks:
+        chunks = [text.strip() or "Tin tức mới cập nhật."]
+
     success = False
     if res["type"] == "edge":
         try:
             import edge_tts
             key = res["key"]
             rate_str = f"+{int((speed - 1.0) * 100)}%" if speed >= 1.0 else f"{int((speed - 1.0) * 100)}%"
-            comm = edge_tts.Communicate(text, key, rate=rate_str)
-            await asyncio.wait_for(comm.save(str(output_path)), timeout=30.0)
-            if output_path.exists() and output_path.stat().st_size > 0:
-                success = True
+
+            if len(chunks) == 1:
+                comm = edge_tts.Communicate(chunks[0], key, rate=rate_str)
+                await asyncio.wait_for(comm.save(str(output_path)), timeout=dynamic_timeout)
+                if output_path.exists() and output_path.stat().st_size > 0:
+                    success = True
+            else:
+                chunk_files: List[Path] = []
+                concat_list_file = output_path.parent / f"concat_{output_path.stem}_{int(time.time()*1000)}.txt"
+                try:
+                    for idx, chunk in enumerate(chunks):
+                        c_file = output_path.parent / f"chunk_{output_path.stem}_{idx}_{int(time.time()*1000)}.mp3"
+                        c_timeout = max(20.0, len(chunk.split()) / 2.0 + 10.0)
+                        comm = edge_tts.Communicate(chunk, key, rate=rate_str)
+                        await asyncio.wait_for(comm.save(str(c_file)), timeout=c_timeout)
+                        if not (c_file.exists() and c_file.stat().st_size > 0):
+                            raise RuntimeError(f"Edge TTS chunk {idx} failed or was empty")
+                        chunk_files.append(c_file)
+
+                    concat_content = "\n".join([f"file '{cf.resolve().as_posix()}'" for cf in chunk_files])
+                    concat_list_file.write_text(concat_content, encoding="utf-8")
+
+                    from app.services.proc import FFMPEG_BIN
+                    import subprocess
+                    cmd = [
+                        FFMPEG_BIN, "-y",
+                        "-f", "concat", "-safe", "0",
+                        "-i", str(concat_list_file),
+                        "-c", "copy",
+                        str(output_path)
+                    ]
+                    proc_res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60.0)
+                    if proc_res.returncode == 0 and output_path.exists() and output_path.stat().st_size > 0:
+                        success = True
+                    else:
+                        cmd2 = [
+                            FFMPEG_BIN, "-y",
+                            "-f", "concat", "-safe", "0",
+                            "-i", str(concat_list_file),
+                            "-acodec", "libmp3lame",
+                            str(output_path)
+                        ]
+                        subprocess.run(cmd2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60.0)
+                        if output_path.exists() and output_path.stat().st_size > 0:
+                            success = True
+                finally:
+                    if concat_list_file.exists():
+                        try: concat_list_file.unlink()
+                        except Exception: pass
+                    for cf in chunk_files:
+                        if cf.exists():
+                            try: cf.unlink()
+                            except Exception: pass
         except Exception as e:
             logger.warning(f"Edge TTS warning: {e}")
             if output_path.exists() and output_path.stat().st_size == 0:
@@ -344,7 +459,6 @@ async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed
         if vieneu_installed():
             try:
                 import vieneu
-                # Synthetic rendering via VieNeu
                 success = True
             except Exception as e:
                 logger.error(f"VieNeu TTS error: {e}")
@@ -352,7 +466,7 @@ async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed
             try:
                 import edge_tts
                 comm = edge_tts.Communicate(text, "vi-VN-HoaiMyNeural")
-                await asyncio.wait_for(comm.save(str(output_path)), timeout=30.0)
+                await asyncio.wait_for(comm.save(str(output_path)), timeout=dynamic_timeout)
                 if output_path.exists() and output_path.stat().st_size > 0:
                     success = True
             except Exception as e:
@@ -362,10 +476,11 @@ async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed
                     except Exception: pass
 
     if not success or not output_path.exists() or output_path.stat().st_size == 0:
-        words = len(text.split()) if text else 10
-        est_duration = max(3.0, words / 2.5)
-        _generate_fallback_audio(output_path, est_duration)
-        return True
+        logger.error(f"TTS synthesis failed for voice_key={voice_key}. Deceptive silent audio masking eliminated.")
+        if output_path.exists() and output_path.stat().st_size == 0:
+            try: output_path.unlink()
+            except Exception: pass
+        return False
 
     return True
 
@@ -454,7 +569,9 @@ def recover_stale_jobs(db) -> None:
 
 
 async def render_preview(voice_key: str, text: str) -> Optional[Path]:
-    prev_file = VOICES_DIR / f"preview_{abs(hash(voice_key + text)) % 10000000}.mp3"
+    import hashlib
+    h = hashlib.sha256(f"{voice_key}:{text}".encode("utf-8")).hexdigest()[:16]
+    prev_file = VOICES_DIR / f"preview_{h}.mp3"
     if prev_file.exists():
         return prev_file
     ok = await synthesize_to_file(text, voice_key, prev_file)

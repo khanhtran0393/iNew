@@ -48,11 +48,16 @@ def create_user(
     u_clean = username.strip().lower()
     existing = db.query(User).filter(User.username == u_clean).first()
     if not existing and u_clean and password:
+        role_slug = role.strip().lower()
+        role_obj = db.query(Role).filter_by(slug=role_slug).first()
+        if not role_obj:
+            role_obj = db.query(Role).filter_by(slug="editor").first()
+        role_id = role_obj.id if role_obj else 2
         new_u = User(
             username=u_clean,
             password_hash=hash_password(password),
             full_name=full_name.strip() or u_clean,
-            role=role,
+            role_id=role_id,
             is_active=True
         )
         db.add(new_u)

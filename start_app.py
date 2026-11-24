@@ -2,6 +2,11 @@
 # start_app.py - Cross-platform REA Application Orchestrator & PID Manager
 import os
 import sys
+
+# Clean-Room: Zero bytecode generation
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 import time
 import subprocess
 import urllib.request
@@ -18,10 +23,20 @@ def cleanup():
     if backend_proc and backend_proc.poll() is None:
         print("[*] Đang đóng tiến trình Backend (PID: %d)..." % backend_proc.pid)
         try:
-            backend_proc.terminate()
-            backend_proc.wait(timeout=3)
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(backend_proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL
+                )
+            else:
+                backend_proc.terminate()
+                backend_proc.wait(timeout=3)
         except Exception:
-            backend_proc.kill()
+            try:
+                backend_proc.kill()
+            except Exception:
+                pass
         print("[✓] Backend đã được giải phóng.")
 
 atexit.register(cleanup)
@@ -52,10 +67,12 @@ def main():
         with open(env_example, "r", encoding="utf-8") as f_in, open(env_file, "w", encoding="utf-8") as f_out:
             f_out.write(f_in.read())
 
-    # 2. Khởi chạy Backend
-    b_cmd = [sys.executable, "-m", "app.launcher"]
+    # 2. Khởi chạy Backend (enforce -B and PYTHONDONTWRITEBYTECODE)
+    child_env = os.environ.copy()
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    b_cmd = [sys.executable, "-B", "-m", "app.launcher"]
     print(f"[*] Khởi chạy iNew Launcher trên cổng {PORT}...")
-    backend_proc = subprocess.Popen(b_cmd, cwd=BACKEND_DIR)
+    backend_proc = subprocess.Popen(b_cmd, cwd=BACKEND_DIR, env=child_env)
 
     # 3. Chờ Backend sẵn sàng
     print(f"[*] Đang thẩm định trạng thái cổng {PORT}...")

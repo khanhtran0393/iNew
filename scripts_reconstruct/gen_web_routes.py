@@ -105,7 +105,7 @@ def login_submit(
 ):
     user = db.query(User).filter_by(username=username.strip()).first()
     if not user or not verify_password(user.password_hash, password):
-        return templates.TemplateResponse("login.html", {"request": request, "error": "Sai tài khoản hoặc mật khẩu."})
+        return templates.TemplateResponse("login.html", {"request": request, "error": "Sai tài khoản hoặc mật khẩu. Mặc định: admin / admin123456 (hoặc admin)."})
 
     token = create_session_token(user.id)
     resp = RedirectResponse(url="/dashboard", status_code=303)

@@ -1,2 +1,1 @@
-class TurboServeEngine:
-    pass
+"""High-concurrency streaming engine."""

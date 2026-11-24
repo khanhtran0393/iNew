@@ -22,6 +22,18 @@ DATA_DIR = BASE_DIR.parent / "data"
 FLOW_CONFIG_FILE = DATA_DIR / "flow_config.json"
 FLOW_ACCOUNTS_FILE = DATA_DIR / "flow_accounts.json"
 
+
+def _get_project_data_dir() -> Path:
+    p = Path(__file__).resolve()
+    for parent in p.parents:
+        if (parent / "app").is_dir() and (parent / "data").is_dir():
+            return parent / "data"
+    return p.parent.parent.parent / "data"
+
+
+ROOT_DATA_DIR = _get_project_data_dir()
+FLOW_PROFILES_DIR = ROOT_DATA_DIR / "flow_browser_profile"
+
 AI_STUDIO_DIR = Path(os.path.expanduser("~")) / "AppData" / "Roaming" / "AI Video Studio Independent"
 AI_STUDIO_CHROME_ACC = AI_STUDIO_DIR / "chrome-accounts" / "chrome-accounts.json"
 AI_STUDIO_FLOW_ACC = AI_STUDIO_DIR / "flow-accounts.json"
@@ -127,9 +139,15 @@ def _find_chrome_profile_dir(account_id: Any) -> str:
     if account_id is None:
         return ""
     try:
-        inew_acc = DATA_DIR / "flow_browser_profile" / ("acc-%s" % account_id)
+        inew_acc = FLOW_PROFILES_DIR / ("acc-%s" % account_id)
         if inew_acc.is_dir():
             return str(inew_acc)
+    except Exception:
+        pass
+    try:
+        fallback_acc = DATA_DIR / "flow_browser_profile" / ("acc-%s" % account_id)
+        if fallback_acc.is_dir():
+            return str(fallback_acc)
     except Exception:
         pass
     try:
@@ -139,7 +157,7 @@ def _find_chrome_profile_dir(account_id: Any) -> str:
     except Exception:
         pass
     try:
-        for child in (DATA_DIR / "flow_browser_profile").glob("acc-*"):
+        for child in FLOW_PROFILES_DIR.glob("acc-*"):
             if child.is_dir():
                 return str(child)
     except Exception:
@@ -290,15 +308,58 @@ def save_flow_accounts(accounts: List[Dict[str, Any]]):
             logger.warning(f"Failed to sync flow_accounts.json to {d}: {e}")
 
 
-def parse_cookie_input(cookie_text: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+def parse_cookie_input(cookie_text: Any) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Parse JSON array/dict from Cookie Exporter, Netscape format, cURL header, or name=value; string. Returns (cookies, extracted_email)"""
     import re
     import urllib.parse
-    s = (cookie_text or "").strip()
-    if not s:
+
+    if cookie_text is None:
         return [], None
+
     email = None
     cookies = []
+    email_re = re.compile(r'[\w\.-]+@[\w\.-]+\.[a-zA-Z]{2,}')
+
+    # 0. Direct list / dict handling
+    if isinstance(cookie_text, (list, dict)):
+        arr = None
+        if isinstance(cookie_text, list):
+            arr = cookie_text
+        elif isinstance(cookie_text, dict):
+            if "cookies" in cookie_text and isinstance(cookie_text["cookies"], list):
+                arr = cookie_text["cookies"]
+            elif "name" in cookie_text and "value" in cookie_text:
+                arr = [cookie_text]
+            else:
+                arr = [{"name": str(k), "value": str(v)} for k, v in cookie_text.items() if not isinstance(v, (dict, list))]
+        if arr:
+            for c in arr:
+                if isinstance(c, dict) and "name" in c and "value" in c:
+                    name = str(c.get("name", "")).strip()
+                    val = str(c.get("value", "")).strip()
+                    if not name:
+                        continue
+                    cookies.append({
+                        "name": name,
+                        "value": val,
+                        "domain": c.get("domain", ".google.com"),
+                        "path": c.get("path", "/")
+                    })
+                    if not email:
+                        unq = urllib.parse.unquote(val)
+                        m = email_re.search(unq)
+                        if m and not m.group(0).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                            email = m.group(0)
+            if cookies:
+                return cookies, email
+
+    if isinstance(cookie_text, bytes):
+        s = cookie_text.decode("utf-8", errors="ignore").strip()
+    else:
+        s = str(cookie_text).strip()
+
+    if not s:
+        return [], None
 
     # Strip markdown codeblocks
     if s.startswith("```") and s.endswith("```"):
@@ -678,10 +739,13 @@ def profile_has_google_account(profile_dir: Path) -> bool:
                     conn = sqlite3.connect(f"file:{tcopy}?mode=ro", uri=True)
                     try:
                         cur = conn.cursor()
-                        cur.execute("SELECT name FROM cookies WHERE host_key LIKE '%google.com' AND name IN ('__Secure-1PSID', 'SID') LIMIT 1")
-                        hit = cur.fetchone()
-                        if hit:
-                            return True
+                        try:
+                            cur.execute("SELECT name FROM cookies WHERE host_key LIKE '%google.com' AND name IN ('__Secure-1PSID', 'SID') LIMIT 1")
+                            hit = cur.fetchone()
+                            if hit:
+                                return True
+                        finally:
+                            cur.close()
                     finally:
                         conn.close()
                 finally:
@@ -805,14 +869,25 @@ def harvest_account_data_cdp(profile_dir: Path, chrome_path: Optional[Path] = No
 
         ws_url = targets[0]["webSocketDebuggerUrl"]
         with connect(ws_url, open_timeout=20) as ws:
-            time.sleep(2.5)
+            time.sleep(2.0)
+
+            def send_cmd(mid: int, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                try:
+                    ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+                    end = time.time() + 10.0
+                    while time.time() < end:
+                        raw_msg = ws.recv(timeout=2.0)
+                        msg = json.loads(raw_msg)
+                        if msg.get("id") == mid:
+                            return msg.get("result", {}) or {}
+                except Exception as e_cmd:
+                    logger.debug(f"send_cmd {method} error: {e_cmd}")
+                return {}
 
             # 1. Harvest all decrypted cookies
-            ws.send(json.dumps({"id": 1, "method": "Network.enable", "params": {}}))
-            ws.recv()
-            ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies", "params": {}}))
-            c_resp = json.loads(ws.recv())
-            all_cookies = c_resp.get("result", {}).get("cookies", [])
+            send_cmd(1, "Network.enable")
+            c_resp = send_cmd(2, "Network.getAllCookies")
+            all_cookies = c_resp.get("cookies", [])
 
             # 2. Extract email from Preferences or DOM
             email = extract_email_from_profile(p)
@@ -820,9 +895,8 @@ def harvest_account_data_cdp(profile_dir: Path, chrome_path: Optional[Path] = No
             # 3. Read metadata from DOM
             def _eval_js(expr: str):
                 try:
-                    ws.send(json.dumps({"id": 10, "method": "Runtime.evaluate", "params": {"expression": expr, "returnByValue": True}}))
-                    r = json.loads(ws.recv())
-                    return (r.get("result", {}).get("result", {}) or {}).get("value")
+                    r = send_cmd(10, "Runtime.evaluate", {"expression": expr, "returnByValue": True})
+                    return (r.get("result", {}) or {}).get("value")
                 except Exception:
                     return None
 
@@ -847,6 +921,12 @@ def harvest_account_data_cdp(profile_dir: Path, chrome_path: Optional[Path] = No
             }
     finally:
         graceful_quit(proc, p)
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
 
 
 class FlowAutoLoginManager:
@@ -872,18 +952,54 @@ class FlowAutoLoginManager:
                     self._session = None
 
             session_id = f"flow_login_{int(time.time())}_{random.randint(100, 999)}"
-            login_dir = DATA_DIR / "flow_browser_profile" / f"temp_{session_id}"
+            FLOW_PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+            login_dir = FLOW_PROFILES_DIR / f"temp_{session_id}"
             login_dir.mkdir(parents=True, exist_ok=True)
 
-            # Seed user configuration (Local State / Preferences) from existing user Chrome if available
+            # Seed user configuration (Local State / Preferences / profile data) from existing user Chrome
             user_chrome_data = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
             if user_chrome_data.is_dir():
                 try:
                     src_ls = user_chrome_data / "Local State"
                     if src_ls.is_file():
                         shutil.copy2(src_ls, login_dir / "Local State")
-                except Exception:
-                    pass
+
+                    active_prof_name = "Default"
+                    if src_ls.is_file():
+                        try:
+                            ls_data = json.loads(src_ls.read_text(encoding="utf-8"))
+                            active_prof_name = ls_data.get("profile", {}).get("last_used", "Default")
+                        except Exception:
+                            pass
+
+                    src_prof = user_chrome_data / active_prof_name
+                    if not src_prof.is_dir():
+                        src_prof = user_chrome_data / "Default"
+
+                    if src_prof.is_dir():
+                        dest_default = login_dir / "Default"
+                        dest_default.mkdir(parents=True, exist_ok=True)
+                        for fname in ("Preferences", "Web Data", "Bookmarks", "Favicons"):
+                            fpath = src_prof / fname
+                            if fpath.is_file():
+                                try:
+                                    shutil.copy2(fpath, dest_default / fname)
+                                except Exception:
+                                    pass
+                        # In the new login session, strip existing authentication info so that
+                        # auto-login cleanly waits for user sign-in rather than falsely completing immediately
+                        dest_pref = dest_default / "Preferences"
+                        if dest_pref.is_file():
+                            try:
+                                pref_data = json.loads(dest_pref.read_text(encoding="utf-8"))
+                                pref_data.pop("account_info", None)
+                                pref_data.pop("google", None)
+                                pref_data.pop("signin", None)
+                                dest_pref.write_text(json.dumps(pref_data, ensure_ascii=False), encoding="utf-8")
+                            except Exception:
+                                pass
+                except Exception as es:
+                    logger.debug(f"Seeding profile config notice: {es}")
 
             clean_profile_locks(login_dir)
             wipe_sessions(login_dir)
@@ -924,7 +1040,8 @@ class FlowAutoLoginManager:
                 "message": "Đã mở Chrome. Hãy đăng nhập Google trong cửa sổ vừa mở...",
                 "account": None,
                 "error": None,
-                "start_time": time.time()
+                "start_time": time.time(),
+                "cancelled": False
             }
             self._session = session_record
 
@@ -953,6 +1070,10 @@ class FlowAutoLoginManager:
 
             time.sleep(1.8)
 
+            with self._lock:
+                if self._session != srec or srec.get("cancelled"):
+                    return
+
             if profile_has_google_account(login_dir):
                 detected = True
                 break
@@ -960,12 +1081,21 @@ class FlowAutoLoginManager:
             # If user closed window, check if account data exists
             if proc.poll() is not None:
                 time.sleep(1.0)
+                with self._lock:
+                    if self._session != srec or srec.get("cancelled"):
+                        return
                 if profile_has_google_account(login_dir):
                     detected = True
                 break
 
+        with self._lock:
+            if self._session != srec or srec.get("cancelled"):
+                return
+
         if not detected:
             with self._lock:
+                if self._session != srec or srec.get("cancelled"):
+                    return
                 srec["status"] = "error"
                 srec["error"] = "Hết thời gian chờ hoặc cửa sổ đã đóng trước khi đăng nhập thành công."
             graceful_quit(proc, login_dir)
@@ -977,6 +1107,8 @@ class FlowAutoLoginManager:
 
         # Login detected!
         with self._lock:
+            if self._session != srec or srec.get("cancelled"):
+                return
             srec["status"] = "harvesting"
             srec["message"] = "Đã phát hiện đăng nhập! Đang đóng cửa sổ và tự động trích xuất Cookie..."
 
@@ -984,14 +1116,22 @@ class FlowAutoLoginManager:
         graceful_quit(proc, login_dir, timeout=5.0)
         time.sleep(1.5)
 
+        with self._lock:
+            if self._session != srec or srec.get("cancelled"):
+                return
+
         try:
             harvested = harvest_account_data_cdp(login_dir, chrome_exe)
-            
+
+            with self._lock:
+                if self._session != srec or srec.get("cancelled"):
+                    return
+
             # Save account
             accounts = get_flow_accounts()
             new_id = max([a.get("id", 0) for a in accounts], default=0) + 1
-            final_profile_dir = DATA_DIR / "flow_browser_profile" / f"acc-{new_id}"
-            
+            final_profile_dir = FLOW_PROFILES_DIR / f"acc-{new_id}"
+
             try:
                 if login_dir.exists():
                     login_dir.rename(final_profile_dir)
@@ -1007,25 +1147,21 @@ class FlowAutoLoginManager:
                 project_id=harvested.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
                 enabled=True,
                 use_image=True,
-                use_video=True
+                use_video=True,
+                chrome_profile=str(final_profile_dir)
             )
-            
-            # Set explicit chromeProfile path on the saved account
-            accs = get_flow_accounts()
-            for a in accs:
-                if a.get("id") == res.get("id") or a.get("email") == harvested["email"]:
-                    a["chromeProfile"] = str(final_profile_dir)
-                    a["cookies"] = harvested["cookies"]
-                    break
-            save_flow_accounts(accs)
 
             with self._lock:
+                if self._session != srec or srec.get("cancelled"):
+                    return
                 srec["status"] = "done"
                 srec["account"] = res.get("account")
                 srec["message"] = f"Đã tự động lấy Cookie và lưu tài khoản {harvested['email']} ({harvested.get('tierDisplay', 'Pro')}) thành công!"
         except Exception as e:
             logger.error(f"Error harvesting account data: {e}", exc_info=True)
             with self._lock:
+                if self._session != srec or srec.get("cancelled"):
+                    return
                 srec["status"] = "error"
                 srec["error"] = f"Lỗi trích xuất cookie: {e}"
 
@@ -1049,19 +1185,24 @@ class FlowAutoLoginManager:
                 return {"ok": True, "message": "Phiên không khớp."}
             self._session["cancelled"] = True
             self._session["status"] = "cancelled"
+            self._session["message"] = "Đã huỷ phiên đăng nhập."
             proc = self._session.get("proc")
             login_dir = self._session.get("profile_dir")
+
+        if proc:
             graceful_quit(proc, login_dir)
-            try:
-                if login_dir and login_dir.exists():
-                    shutil.rmtree(login_dir, ignore_errors=True)
-            except Exception:
-                pass
-            return {"ok": True, "message": "Đã huỷ phiên đăng nhập."}
+        try:
+            if login_dir and Path(login_dir).exists():
+                shutil.rmtree(login_dir, ignore_errors=True)
+        except Exception:
+            pass
+        return {"ok": True, "message": "Đã huỷ phiên đăng nhập."}
 
     def sync_from_existing_profiles(self) -> Dict[str, Any]:
         """Scan AI Video Studio and system Chrome profiles to import cookies automatically."""
         synced = []
+        existing_accs = {a.get("email"): a for a in get_flow_accounts() if a.get("email")}
+
         # 1. Sync from AI Video Studio
         if AI_STUDIO_CHROME_ACC.exists():
             try:
@@ -1071,9 +1212,12 @@ class FlowAutoLoginManager:
                     email = acc.get("email")
                     acc_prof = AI_STUDIO_CHROME_PROFILES / f"acc-{acc_id}"
                     if acc_prof.is_dir():
+                        if email and email in existing_accs and existing_accs[email].get("cookies"):
+                            synced.append(email)
+                            continue
                         try:
                             harvested = harvest_account_data_cdp(acc_prof)
-                            res = add_flow_account(
+                            add_flow_account(
                                 email=harvested.get("email") or email,
                                 cookie_str=json.dumps(harvested["cookies"]),
                                 tier=acc.get("tier") or harvested.get("tier"),
@@ -1081,28 +1225,107 @@ class FlowAutoLoginManager:
                                 token=acc.get("token") or "",
                                 enabled=True,
                                 use_image=True,
-                                use_video=True
+                                use_video=True,
+                                chrome_profile=str(acc_prof)
                             )
-                            # Set explicit chromeProfile path
-                            all_accs = get_flow_accounts()
-                            for a in all_accs:
-                                if a.get("id") == res.get("id"):
-                                    a["chromeProfile"] = str(acc_prof)
-                                    a["cookies"] = harvested["cookies"]
-                                    break
-                            save_flow_accounts(all_accs)
                             synced.append(harvested.get("email") or email)
                         except Exception as eh:
                             logger.warning(f"Failed harvesting acc-{acc_id}: {eh}")
             except Exception as e:
                 logger.warning(f"Error reading AI Video Studio chrome-accounts: {e}")
 
+        # 2. Sync from iNew existing flow_browser_profile/acc-*
+        inew_profiles_dir = FLOW_PROFILES_DIR
+        candidate_dirs = [inew_profiles_dir]
+        if (DATA_DIR / "flow_browser_profile").is_dir():
+            candidate_dirs.append(DATA_DIR / "flow_browser_profile")
+        for pdir in candidate_dirs:
+            if pdir.is_dir():
+                for prof_dir in pdir.glob("acc-*"):
+                    if prof_dir.is_dir():
+                        try:
+                            em = extract_email_from_profile(prof_dir)
+                            if em and em not in synced:
+                                if em in existing_accs and existing_accs[em].get("cookies"):
+                                    synced.append(em)
+                                    continue
+                                harvested = harvest_account_data_cdp(prof_dir)
+                                if harvested and harvested.get("cookies"):
+                                    add_flow_account(
+                                        email=harvested.get("email") or em,
+                                        cookie_str=json.dumps(harvested["cookies"]),
+                                        tier=harvested.get("tier"),
+                                        project_id=harvested.get("projectId"),
+                                        enabled=True,
+                                        use_image=True,
+                                        use_video=True,
+                                        chrome_profile=str(prof_dir)
+                                    )
+                                    synced.append(harvested.get("email") or em)
+                        except Exception as e_prof:
+                            logger.debug(f"Syncing local profile {prof_dir.name} notice: {e_prof}")
+
+        # 3. Sync from user system Chrome profiles (%LOCALAPPDATA%\Google\Chrome\User Data)
+        user_chrome_data = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
+        ls_file = user_chrome_data / "Local State"
+        if ls_file.is_file():
+            try:
+                ls_data = json.loads(ls_file.read_text(encoding="utf-8"))
+                info_cache = ls_data.get("profile", {}).get("info_cache", {})
+                for p_name, p_info in info_cache.items():
+                    user_email = (p_info.get("user_name") or "").strip()
+                    if user_email and "@" in user_email and user_email not in synced:
+                        if user_email in existing_accs and existing_accs[user_email].get("cookies"):
+                            synced.append(user_email)
+                            continue
+                        p_dir = user_chrome_data / p_name
+                        if p_dir.is_dir() and profile_has_google_account(p_dir):
+                            harvested = None
+                            try:
+                                temp_sync_dir = FLOW_PROFILES_DIR / f"temp_sync_{random.randint(1000, 9999)}"
+                                dest_def = temp_sync_dir / "Default"
+                                (dest_def / "Network").mkdir(parents=True, exist_ok=True)
+                                try:
+                                    shutil.copy2(ls_file, temp_sync_dir / "Local State")
+                                    for fname in ("Preferences", "Web Data"):
+                                        fp = p_dir / fname
+                                        if fp.is_file():
+                                            shutil.copy2(fp, dest_def / fname)
+                                    for cname in ("Cookies", "Cookies-wal", "Cookies-shm"):
+                                        cp = p_dir / "Network" / cname
+                                        if cp.is_file():
+                                            shutil.copy2(cp, dest_def / "Network" / cname)
+                                        elif (p_dir / cname).is_file():
+                                            shutil.copy2(p_dir / cname, dest_def / cname)
+                                    clean_profile_locks(temp_sync_dir)
+                                    wipe_sessions(temp_sync_dir)
+                                    mark_clean_exit(temp_sync_dir)
+                                    harvested = harvest_account_data_cdp(temp_sync_dir)
+                                finally:
+                                    shutil.rmtree(temp_sync_dir, ignore_errors=True)
+                            except Exception as eh:
+                                logger.debug(f"Live CDP clone harvest from Chrome profile notice: {eh}")
+
+                            add_flow_account(
+                                email=user_email,
+                                cookie_str=json.dumps(harvested["cookies"]) if harvested and harvested.get("cookies") else "",
+                                tier=harvested.get("tier") if harvested else None,
+                                project_id=harvested.get("projectId") if harvested else None,
+                                enabled=True,
+                                use_image=True,
+                                use_video=True,
+                                chrome_profile=str(p_dir)
+                            )
+                            synced.append(user_email)
+            except Exception as e_ls:
+                logger.debug(f"Scanning user Chrome profiles notice: {e_ls}")
+
         return {
             "ok": True,
             "synced": synced,
             "count": len(synced),
             "accounts": get_flow_accounts(),
-            "message": f"Đã đồng bộ {len(synced)} tài khoản từ AI Video Studio / Chrome!" if synced else "Không tìm thấy tài khoản mới từ AI Video Studio."
+            "message": f"Đã đồng bộ {len(synced)} tài khoản từ AI Video Studio & Trình duyệt Chrome!" if synced else "Không tìm thấy tài khoản mới từ AI Video Studio hoặc Chrome."
         }
 
 
@@ -1256,6 +1479,20 @@ async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model:
     return await asyncio.get_running_loop().run_in_executor(None, _run)
 
 
+_FLOW_ACC_INDEX = 0
+_FLOW_ACC_LOCK = threading.Lock()
+
+
+def _rotate_flow_accounts(accounts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    global _FLOW_ACC_INDEX
+    if not accounts:
+        return []
+    with _FLOW_ACC_LOCK:
+        idx = _FLOW_ACC_INDEX % len(accounts)
+        _FLOW_ACC_INDEX = (_FLOW_ACC_INDEX + 1) % len(accounts)
+    return accounts[idx:] + accounts[:idx]
+
+
 async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional[str] = None) -> bytes:
     """
     Generate an image using the Google Flow browser engine (tool 42 / "BX").
@@ -1274,95 +1511,96 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
     if not accounts:
         raise RuntimeError("Chưa có tài khoản Flow nào đang Bật tạo Ảnh trong mục [Đấu Nối AI].")
 
-    acc = accounts[0]
-    model_name = model or cfg.get("model") or "BELUGA"
-    aspect_enum = ASPECT_MAP_FLOW.get(aspect, "IMAGE_ASPECT_RATIO_LANDSCAPE")
-    project_id = acc.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
-    token = acc.get("token") or ""
-    profile_dir = acc.get("chromeProfile") or _find_chrome_profile_dir(acc.get("id"))
-    if not profile_dir or not Path(profile_dir).is_dir():
-        fb_dir = DATA_DIR / "flow_browser_profile"
-        fb_dir.mkdir(parents=True, exist_ok=True)
-        profile_dir = str(fb_dir)
-    cookies = acc.get("cookies")
+    ordered_accounts = _rotate_flow_accounts(accounts)
+    for acc in ordered_accounts:
+        model_name = model or cfg.get("model") or "BELUGA"
+        aspect_enum = ASPECT_MAP_FLOW.get(aspect, "IMAGE_ASPECT_RATIO_LANDSCAPE")
+        project_id = acc.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
+        token = acc.get("token") or ""
+        profile_dir = acc.get("chromeProfile") or _find_chrome_profile_dir(acc.get("id"))
+        if not profile_dir or not Path(profile_dir).is_dir():
+            fb_dir = FLOW_PROFILES_DIR
+            fb_dir.mkdir(parents=True, exist_ok=True)
+            profile_dir = str(fb_dir)
+        cookies = acc.get("cookies")
 
-    # --- 1. Preferred: real browser inside flow.google.com -------------------
-    if profile_dir:
-        try:
-            data = await _generate_flow_image_browser(
-                prompt, aspect=aspect, model=model_name,
-                project_id=project_id, profile_dir=profile_dir,
-                cookies=cookies,
-            )
-            if data:
-                return data
-        except Exception as e:
-            logger.warning(f"Flow browser generation failed: {e}")
+        # --- 1. Preferred: real browser inside flow.google.com -------------------
+        if profile_dir:
+            try:
+                data = await _generate_flow_image_browser(
+                    prompt, aspect=aspect, model=model_name,
+                    project_id=project_id, profile_dir=profile_dir,
+                    cookies=cookies,
+                )
+                if data:
+                    return data
+            except Exception as e:
+                logger.warning(f"Flow browser generation failed for account {acc.get('name', 'unknown')}: {e}")
 
-    # --- 2. Fallback: direct REST -------------------------------------------
-    # Call AI Video Studio or direct Flow REST if available
-    import httpx
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": "AIzaSyBtrm0o5ab1c-Ec8ZuLcGt3oJAA5VWt3pY"
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+        # --- 2. Fallback: direct REST -------------------------------------------
+        # Call AI Video Studio or direct Flow REST if available
+        import httpx
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": "AIzaSyBtrm0o5ab1c-Ec8ZuLcGt3oJAA5VWt3pY"
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
 
-    ts = int(time.time() * 1000)
-    body = {
-        "clientContext": {
-            "projectId": str(project_id),
-            "tool": "PINHOLE",
-            "userPaygateTier": acc.get("tier") or "PAYGATE_TIER_ONE",
-            "sessionId": f";{ts}",
-            "recaptchaContext": {
-                "applicationType": "RECAPTCHA_APPLICATION_TYPE_WEB",
-                "token": ""
-            }
-        },
-        "mediaGenerationContext": {
-            "batchId": str(uuid.uuid4())
-        },
-        "useNewMedia": True,
-        "requests": [
-            {
-                "clientContext": {
-                    "projectId": str(project_id),
-                    "tool": "PINHOLE",
-                    "userPaygateTier": acc.get("tier") or "PAYGATE_TIER_ONE",
-                    "sessionId": f";{ts}",
-                    "recaptchaContext": {
-                        "applicationType": "RECAPTCHA_APPLICATION_TYPE_WEB",
-                        "token": ""
-                    }
-                },
-                "seed": random.randint(1, 999999),
-                "structuredPrompt": {
-                    "parts": [{"text": prompt}]
-                },
-                "imageAspectRatio": aspect_enum,
-                "imageModelName": model_name
-            }
-        ]
-    }
+        ts = int(time.time() * 1000)
+        body = {
+            "clientContext": {
+                "projectId": str(project_id),
+                "tool": "PINHOLE",
+                "userPaygateTier": acc.get("tier") or "PAYGATE_TIER_ONE",
+                "sessionId": f";{ts}",
+                "recaptchaContext": {
+                    "applicationType": "RECAPTCHA_APPLICATION_TYPE_WEB",
+                    "token": ""
+                }
+            },
+            "mediaGenerationContext": {
+                "batchId": str(uuid.uuid4())
+            },
+            "useNewMedia": True,
+            "requests": [
+                {
+                    "clientContext": {
+                        "projectId": str(project_id),
+                        "tool": "PINHOLE",
+                        "userPaygateTier": acc.get("tier") or "PAYGATE_TIER_ONE",
+                        "sessionId": f";{ts}",
+                        "recaptchaContext": {
+                            "applicationType": "RECAPTCHA_APPLICATION_TYPE_WEB",
+                            "token": ""
+                        }
+                    },
+                    "seed": random.randint(1, 999999),
+                    "structuredPrompt": {
+                        "parts": [{"text": prompt}]
+                    },
+                    "imageAspectRatio": aspect_enum,
+                    "imageModelName": model_name
+                }
+            ]
+        }
 
-    url = f"https://aisandbox-pa.googleapis.com/v1/projects/{project_id}/flowMedia:batchGenerateImages"
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        try:
-            resp = await client.post(url, headers=headers, json=body)
-            if resp.status_code == 200:
-                data = resp.json()
-                media = data.get("media") or data.get("data", {}).get("media") or []
-                for m in media:
-                    gen_img = m.get("image", {}).get("generatedImage", {})
-                    img_url = gen_img.get("fifeUrl") or gen_img.get("servingUri") or gen_img.get("url")
-                    if img_url:
-                        img_resp = await client.get(img_url)
-                        if img_resp.status_code == 200:
-                            return img_resp.content
-        except Exception as e:
-            logger.warning(f"Flow direct request failed: {e}")
+        url = f"https://aisandbox-pa.googleapis.com/v1/projects/{project_id}/flowMedia:batchGenerateImages"
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            try:
+                resp = await client.post(url, headers=headers, json=body)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    media = data.get("media") or data.get("data", {}).get("media") or []
+                    for m in media:
+                        gen_img = m.get("image", {}).get("generatedImage", {})
+                        img_url = gen_img.get("fifeUrl") or gen_img.get("servingUri") or gen_img.get("url")
+                        if img_url:
+                            img_resp = await client.get(img_url)
+                            if img_resp.status_code == 200:
+                                return img_resp.content
+            except Exception as e:
+                logger.warning(f"Flow direct request failed for account {acc.get('name', 'unknown')}: {e}")
 
     # Fallback: Check if AI Video Studio's bridge is listening to generate via agent bridge
     studio_port_file = AI_STUDIO_DIR / "studio-api-port.json"

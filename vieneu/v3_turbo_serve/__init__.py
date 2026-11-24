@@ -1,1 +1,1 @@
-"""v3 Turbo Serve Engine."""
+"""V3 Turbo Batched Serving Engine."""

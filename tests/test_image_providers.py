@@ -49,6 +49,11 @@ class TestImageProviders(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         app.dependency_overrides.clear()
+        try:
+            from app.database import engine
+            engine.dispose()
+        except Exception:
+            pass
 
     def test_image_providers_and_default_models(self):
         """Xác minh các provider flow, kira, xkiro đã được đăng ký trong IMAGE_PROVIDERS và DEFAULT_MODELS"""

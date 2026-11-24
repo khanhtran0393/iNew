@@ -83,6 +83,10 @@
                 </p>
             </div>
             <div class="flex items-center gap-2">
+                <button type="button" onclick="startFlowAutoLogin()" id="btn-flow-header-auto-login"
+                    class="py-2 px-3.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-xs shadow-sm transition flex items-center gap-1.5 cursor-pointer">
+                    <span>＋ Thêm tài khoản</span>
+                </button>
                 <span class="text-[11px] px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-mono font-semibold">
                     Google Flow Native
                 </span>
@@ -119,7 +123,7 @@
                         </button>
                         <button type="button" onclick="syncFlowExistingProfiles()" id="btn-flow-sync-existing" title="Quét tài khoản sẵn có từ AI Video Studio hoặc Chrome máy"
                             class="py-2.5 px-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold text-xs border border-amber-300 transition flex items-center justify-center space-x-1.5 cursor-pointer">
-                            <span>⚡ Đồng bộ từ AI Video Studio</span>
+                            <span>⚡ Đồng bộ từ AI Video Studio & Chrome</span>
                         </button>
                     </div>
                 </div>
@@ -191,6 +195,29 @@
                         </div>
                     </div>
                     <button type="button" onclick="closeFlowAccountModal()" class="text-xl text-[#8A8A8E] hover:text-[#1C1C1E] p-1">✕</button>
+                </div>
+
+                <!-- Khuyến nghị: Tự động mở Chrome đăng nhập & lấy Cookie -->
+                <div class="p-3.5 rounded-xl border border-amber-300 bg-amber-50/80 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="font-bold text-xs text-amber-900 flex items-center space-x-1.5">
+                            <span>🚀 Tự động mở Chrome & Lấy Cookie</span>
+                        </span>
+                        <span class="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-md font-semibold">Khuyến nghị</span>
+                    </div>
+                    <p class="text-[11px] text-amber-800 leading-relaxed">
+                        Hệ thống sẽ mở tab Chrome bằng chính trình duyệt hiện tại của bạn, tự động nhận diện tài khoản Google và trích xuất Cookie sạch. Bạn <b>không cần copy/dán cookie thủ công</b>!
+                    </p>
+                    <button type="button" onclick="closeFlowAccountModal(); startFlowAutoLogin();"
+                        class="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-xs shadow-sm transition flex items-center justify-center space-x-2 cursor-pointer">
+                        <span>🌐 Mở Chrome Đăng Nhập Ngay</span>
+                    </button>
+                </div>
+
+                <div class="relative flex py-1 items-center">
+                    <div class="flex-grow border-t border-[#ECECEE]"></div>
+                    <span class="flex-shrink mx-3 text-[11px] text-[#8A8A8E]">Hoặc nhập thủ công nếu muốn</span>
+                    <div class="flex-grow border-t border-[#ECECEE]"></div>
                 </div>
 
                 <form id="form-add-flow-account" action="/api/flow/accounts/add" method="POST" onsubmit="submitFlowAccountForm(event)" class="space-y-3.5">
@@ -382,7 +409,7 @@
                     {% else %}
                     <tr>
                         <td colspan="12" class="py-6 text-center text-[#8A8A8E]">
-                            Chưa có tài khoản Flow. Bấm <b>＋ Thêm tài khoản</b> hoặc nhập Cookie ở trên để kết nối.
+                            Chưa có tài khoản Flow. Bấm <button type="button" onclick="startFlowAutoLogin()" class="font-bold text-amber-600 hover:text-amber-700 underline cursor-pointer">＋ Thêm tài khoản (Mở Chrome &amp; Tự lấy Cookie)</button> để kết nối ngay.
                         </td>
                     </tr>
                     {% endif %}
@@ -1514,6 +1541,7 @@ let _currentFlowSessionId = null;
 
 async function startFlowAutoLogin() {
     const btn = document.getElementById('btn-flow-auto-login');
+    const btnHeader = document.getElementById('btn-flow-header-auto-login');
     const banner = document.getElementById('flow-auto-login-banner');
     const title = document.getElementById('flow-login-title');
     const desc = document.getElementById('flow-login-desc');
@@ -1522,6 +1550,10 @@ async function startFlowAutoLogin() {
     if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<span>⏳ Đang khởi chạy Chrome...</span>';
+    }
+    if (btnHeader) {
+        btnHeader.disabled = true;
+        btnHeader.classList.add('opacity-50');
     }
     if (status) status.classList.add('hidden');
     if (banner) {
@@ -1557,6 +1589,10 @@ async function startFlowAutoLogin() {
                         btn.disabled = false;
                         btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
                     }
+                    if (btnHeader) {
+                        btnHeader.disabled = false;
+                        btnHeader.classList.remove('opacity-50');
+                    }
                     setTimeout(() => location.reload(), 1500);
                 } else if (s.status === 'error' || s.status === 'cancelled') {
                     clearInterval(_flowLoginPollTimer);
@@ -1569,6 +1605,10 @@ async function startFlowAutoLogin() {
                     if (btn) {
                         btn.disabled = false;
                         btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
+                    }
+                    if (btnHeader) {
+                        btnHeader.disabled = false;
+                        btnHeader.classList.remove('opacity-50');
                     }
                 }
             } catch (pollErr) {
@@ -1587,6 +1627,10 @@ async function startFlowAutoLogin() {
             btn.disabled = false;
             btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
         }
+        if (btnHeader) {
+            btnHeader.disabled = false;
+            btnHeader.classList.remove('opacity-50');
+        }
     }
 }
 
@@ -1598,9 +1642,14 @@ async function cancelFlowAutoLogin() {
     const banner = document.getElementById('flow-auto-login-banner');
     if (banner) banner.classList.add('hidden');
     const btn = document.getElementById('btn-flow-auto-login');
+    const btnHeader = document.getElementById('btn-flow-header-auto-login');
     if (btn) {
         btn.disabled = false;
         btn.innerHTML = '<span>＋ Thêm tài khoản (Mở Chrome & Tự lấy Cookie)</span>';
+    }
+    if (btnHeader) {
+        btnHeader.disabled = false;
+        btnHeader.classList.remove('opacity-50');
     }
     try {
         if (_currentFlowSessionId) {
@@ -1893,7 +1942,7 @@ function renderFlowAccounts(accounts) {
     const tbody = document.getElementById('flow-accounts-table-body');
     if (!tbody) return;
     if (!accounts || accounts.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="12" class="py-6 text-center text-[#8A8A8E]">Chưa có tài khoản Flow. Bấm <b>＋ Thêm tài khoản</b> hoặc nhập Cookie ở trên để kết nối.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="py-6 text-center text-[#8A8A8E]">Chưa có tài khoản Flow. Bấm <button type="button" onclick="startFlowAutoLogin()" class="font-bold text-amber-600 hover:text-amber-700 underline cursor-pointer">＋ Thêm tài khoản (Mở Chrome &amp; Tự lấy Cookie)</button> để kết nối ngay.</td></tr>`;
         const badge = document.getElementById('flow-active-badge');
         if (badge) badge.textContent = '0/0';
         return;

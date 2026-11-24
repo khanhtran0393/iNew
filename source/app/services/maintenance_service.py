@@ -46,15 +46,23 @@ def send_disk_alert(disk: Dict[str, Any], db: Session) -> None:
     )
 
     try:
-        from app.services.telegram_bot import send_telegram_message
+        from app.models import OutboxNotification
         admins = db.query(User).join(User.role).filter(User.is_active.is_(True), Role.slug == "admin").all()
         for a in admins:
             tg_id = a.telegram_id or (int(a.telegram_user_id) if a.telegram_user_id and a.telegram_user_id.isdigit() else None)
             if tg_id:
-                asyncio.create_task(send_telegram_message(tg_id, msg))
+                notif = OutboxNotification(
+                    target_chat_id=tg_id,
+                    text=msg,
+                    status="pending",
+                    created_at=now
+                )
+                db.add(notif)
+        db.commit()
         _last_disk_alert = now
     except Exception as e:
-        logger.warning(f"Disk alert to Telegram failed: {e}")
+        db.rollback()
+        logger.warning(f"Disk alert queueing failed: {e}")
 
 
 def _log_watchdog_transition(entered: bool, disk: Dict[str, Any], db: Session) -> None:
@@ -75,18 +83,31 @@ def _log_watchdog_transition(entered: bool, disk: Dict[str, Any], db: Session) -
     db.commit()
 
 
-def check_disk_and_alert(db: Session) -> Dict[str, Any]:
+def check_disk_and_alert(db: Optional[Session] = None) -> Dict[str, Any]:
     disk = get_disk_usage()
     used_pct = disk.get("used_percent", 0)
     entered = used_pct >= DISK_WATCHDOG_THRESHOLD_PERCENT
     refresh_disk_watchdog(entered)
 
-    if entered:
-        send_disk_alert(disk, db)
-        _log_watchdog_transition(True, disk, db)
-        if used_pct >= 95.0:
-            logger.warning(f"Disk critical ({used_pct:.1f}%): Triggering emergency cleanup!")
-            run_maintenance_once(media_days=7, video_days=3, emergency=True)
+    owns_db = False
+    active_db = db
+    if active_db is None:
+        active_db = SessionLocal()
+        owns_db = True
+
+    try:
+        if entered:
+            send_disk_alert(disk, active_db)
+            _log_watchdog_transition(True, disk, active_db)
+            if used_pct >= 95.0:
+                logger.warning(f"Disk critical ({used_pct:.1f}%): Triggering emergency cleanup!")
+                run_maintenance_once(media_days=7, video_days=3, emergency=True)
+    except Exception as e:
+        active_db.rollback()
+        logger.error(f"Error in check_disk_and_alert: {e}")
+    finally:
+        if owns_db:
+            active_db.close()
     return disk
 
 
@@ -111,27 +132,49 @@ def run_maintenance_once(media_days: int = 30, video_days: int = 14, emergency: 
             p.workflow_status = WorkflowStatus.ARCHIVED.value
             p.status = "archived"
 
-        # 2. Cleanup old media items
+        data_root = Path(getattr(settings, "DATA_ROOT_PATH", None) or settings.data_dir)
+
+        # 2. Cleanup old media items and eliminate ghost DB records
         old_media = db.query(MediaItem).filter(MediaItem.created_at < media_cutoff).all()
         for m in old_media:
-            if m.file_path and os.path.exists(m.file_path):
-                try:
-                    freed_bytes += os.path.getsize(m.file_path)
-                    os.remove(m.file_path)
-                    media_removed += 1
-                except OSError:
-                    pass
+            if m.file_path:
+                full_m_path = Path(m.file_path) if Path(m.file_path).is_absolute() else (data_root / m.file_path)
+                if full_m_path.exists():
+                    try:
+                        freed_bytes += full_m_path.stat().st_size
+                        full_m_path.unlink()
+                        media_removed += 1
+                    except OSError:
+                        pass
+                elif os.path.exists(m.file_path):
+                    try:
+                        freed_bytes += os.path.getsize(m.file_path)
+                        os.remove(m.file_path)
+                        media_removed += 1
+                    except OSError:
+                        pass
+            db.delete(m)
 
-        # 3. Cleanup old generated videos
+        # 3. Cleanup old generated videos and eliminate ghost DB records
         old_videos = db.query(GeneratedVideo).filter(GeneratedVideo.created_at < video_cutoff).all()
         for v in old_videos:
-            if v.file_path and os.path.exists(v.file_path):
-                try:
-                    freed_bytes += os.path.getsize(v.file_path)
-                    os.remove(v.file_path)
-                    videos_removed += 1
-                except OSError:
-                    pass
+            if v.file_path:
+                full_v_path = Path(v.file_path) if Path(v.file_path).is_absolute() else (data_root / v.file_path)
+                if full_v_path.exists():
+                    try:
+                        freed_bytes += full_v_path.stat().st_size
+                        full_v_path.unlink()
+                        videos_removed += 1
+                    except OSError:
+                        pass
+                elif os.path.exists(v.file_path):
+                    try:
+                        freed_bytes += os.path.getsize(v.file_path)
+                        os.remove(v.file_path)
+                        videos_removed += 1
+                    except OSError:
+                        pass
+            db.delete(v)
 
         # 4. Clean temporary download files
         raw_media_dir = getattr(settings, "raw_media_dir", settings.data_dir / "media")
@@ -169,14 +212,13 @@ async def maintenance_worker_loop(check_interval_seconds: int = 3600) -> None:
     logger.info("Maintenance background worker started.")
     while True:
         try:
-            db = SessionLocal()
-            try:
-                await asyncio.to_thread(check_disk_and_alert, db)
-                await asyncio.to_thread(run_maintenance_once)
-            finally:
-                db.close()
+            await asyncio.to_thread(check_disk_and_alert)
+            await asyncio.to_thread(run_maintenance_once)
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.error(f"Maintenance loop error: {e}")
-        await asyncio.sleep(check_interval_seconds)
+        try:
+            await asyncio.sleep(check_interval_seconds)
+        except asyncio.CancelledError:
+            break

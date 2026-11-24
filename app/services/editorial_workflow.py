@@ -7,13 +7,20 @@ from app.models import RawPost, WorkflowStatus, WorkflowAuditLog, User
 def claim_post_atomic(post_id: int, user_id: int) -> bool:
     db = SessionLocal()
     try:
-        post = db.query(RawPost).filter_by(id=post_id).first()
-        if not post:
+        rows = db.query(RawPost).filter(
+            RawPost.id == post_id,
+            (RawPost.assigned_to.is_(None)) | (RawPost.assigned_to == user_id)
+        ).update({
+            RawPost.assigned_to: user_id,
+            RawPost.workflow_status: WorkflowStatus.EDITING.value
+        }, synchronize_session=False)
+
+        if rows == 0:
+            db.rollback()
             return False
-        post.assigned_to = user_id
-        post.workflow_status = WorkflowStatus.EDITING.value
+
         log = WorkflowAuditLog(
-            raw_post_id=post.id,
+            raw_post_id=post_id,
             user_id=user_id,
             action="claim",
             to_status=WorkflowStatus.EDITING.value
@@ -21,6 +28,9 @@ def claim_post_atomic(post_id: int, user_id: int) -> bool:
         db.add(log)
         db.commit()
         return True
+    except Exception:
+        db.rollback()
+        return False
     finally:
         db.close()
 

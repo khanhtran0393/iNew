@@ -86,7 +86,6 @@ def parse_preview_page(html: str, channel_username: str) -> List[Dict[str, Any]]
 
 
 async def sync_public_channels(client: Optional[httpx.AsyncClient] = None) -> Dict[str, Any]:
-    db: Session = SessionLocal()
     total_new = 0
     total_dups = 0
     total_channels = 0
@@ -97,8 +96,9 @@ async def sync_public_channels(client: Optional[httpx.AsyncClient] = None) -> Di
         client = httpx.AsyncClient(timeout=20.0, follow_redirects=True, headers={"User-Agent": UA})
         owns_client = True
 
+    channels_info = []
+    db: Session = SessionLocal()
     try:
-        # Fetch all active public Telegram channels
         channels = (
             db.query(SourceChannel)
             .filter(
@@ -109,12 +109,19 @@ async def sync_public_channels(client: Optional[httpx.AsyncClient] = None) -> Di
             .all()
         )
         total_channels = len(channels)
-
         for sc in channels:
-            username = sc.username.strip().lstrip("@")
-            if not username:
-                continue
+            u = sc.username.strip().lstrip("@")
+            if u:
+                channels_info.append((sc.id, u))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error querying active telegram channels: {e}")
+        return {"total_channels": 0, "new_posts": 0, "duplicates": 0, "failed_channels": 0}
+    finally:
+        db.close()
 
+    try:
+        for sc_id, username in channels_info:
             preview_url = f"https://t.me/s/{username}"
             try:
                 resp = await client.get(preview_url)
@@ -130,57 +137,91 @@ async def sync_public_channels(client: Optional[httpx.AsyncClient] = None) -> Di
                         continue
 
                     # Check if already saved
-                    existing = (
-                        db.query(RawPost)
-                        .filter(RawPost.source_id == sc.id, RawPost.telegram_message_id == msg_id)
-                        .first()
-                    )
-                    if existing:
+                    is_existing = False
+                    db = SessionLocal()
+                    try:
+                        existing = (
+                            db.query(RawPost)
+                            .filter(RawPost.source_id == sc_id, RawPost.telegram_message_id == msg_id)
+                            .first()
+                        )
+                        if existing:
+                            is_existing = True
+                    except Exception as e:
+                        db.rollback()
+                        logger.error(f"Error checking existing post for @{username}: {e}")
+                    finally:
+                        db.close()
+
+                    if is_existing:
                         total_dups += 1
                         continue
 
                     text = item["text"]
                     text_hash = compute_text_hash(text) if text else None
 
-                    # Check deduplication
                     is_dup = False
-                    if text:
-                        norm = normalize_post_text(text)
-                        is_dup, dup_id = check_deduplication(db, norm)
+                    post_id = None
+                    saved_post = None
 
-                    post = RawPost(
-                        source_id=sc.id,
-                        telegram_message_id=msg_id,
-                        cleaned_text=text,
-                        text_hash=text_hash,
-                        source_url=item["source_url"],
-                        status=RawPostStatus.DUPLICATE.value if is_dup else RawPostStatus.NEW.value,
-                        created_at=item["date"],
-                    )
-                    db.add(post)
-                    db.flush()
+                    db = SessionLocal()
+                    try:
+                        if text:
+                            norm = normalize_post_text(text)
+                            is_dup, _ = check_deduplication(norm, db=db)
 
-                    # Download and attach photos
-                    for idx, photo_url in enumerate(item["photos"][:5]):
-                        if not source_quota_allows(db, sc.id):
-                            break
-                        tgt_path = prepare_media_target_path(post.id, f"photo_{idx}.jpg")
+                        post = RawPost(
+                            source_id=sc_id,
+                            telegram_message_id=msg_id,
+                            cleaned_text=text,
+                            text_hash=text_hash,
+                            source_url=item["source_url"],
+                            status=RawPostStatus.DUPLICATE.value if is_dup else RawPostStatus.NEW.value,
+                            created_at=item["date"],
+                        )
+                        db.add(post)
+                        db.commit()
+                        db.refresh(post)
+                        post_id = post.id
+                        saved_post = post
+                    except Exception as e:
+                        db.rollback()
+                        logger.error(f"Failed to save telegram post {msg_id}: {e}")
+                        continue
+                    finally:
+                        db.close()
+
+                    # Download photos outside long DB lock
+                    photos_to_attach = []
+                    for idx, photo_url in enumerate(item.get("photos", [])[:5]):
+                        tgt_path = prepare_media_target_path(post_id, f"photo_{idx}.jpg")
                         ok = await download_image_to_disk(photo_url, tgt_path, client=client)
                         if ok and tgt_path.exists():
-                            m_item = MediaItem(
-                                post_id=post.id,
-                                media_type=MediaType.PHOTO.value,
-                                local_path=str(tgt_path),
-                                file_size=tgt_path.stat().st_size,
-                            )
-                            db.add(m_item)
-                            add_source_usage(db, sc.id, tgt_path.stat().st_size)
+                            photos_to_attach.append((str(tgt_path), tgt_path.stat().st_size))
 
-                    db.commit()
+                    if photos_to_attach:
+                        db = SessionLocal()
+                        try:
+                            for p_path, p_size in photos_to_attach:
+                                if source_quota_allows(db, sc_id):
+                                    m_item = MediaItem(
+                                        post_id=post_id,
+                                        media_type=MediaType.PHOTO.value,
+                                        local_path=p_path,
+                                        file_size=p_size,
+                                    )
+                                    db.add(m_item)
+                                    add_source_usage(db, sc_id, p_size)
+                            db.commit()
+                        except Exception as e_photo:
+                            db.rollback()
+                            logger.error(f"Error attaching media to post #{post_id}: {e_photo}")
+                        finally:
+                            db.close()
+
                     total_new += 1
-
-                    if not is_dup:
-                        queue_post_notifications(post)
+                    if not is_dup and saved_post:
+                        queue_post_notifications(saved_post)
 
             except Exception as e:
                 logger.error(f"Error scraping @{username}: {e}")
@@ -195,7 +236,6 @@ async def sync_public_channels(client: Optional[httpx.AsyncClient] = None) -> Di
         logger.info(f"Telegram public sync: {total_new} posts from {total_channels} channels ({failed_channels} failed)")
         return summary
     finally:
-        db.close()
         if owns_client:
             await client.aclose()
 
@@ -206,6 +246,11 @@ async def telegram_web_worker_loop(interval_seconds: int = CHECK_INTERVAL):
         while True:
             try:
                 await sync_public_channels(client=client)
+            except asyncio.CancelledError:
+                break
             except Exception as e:
                 logger.error(f"Telegram public sync error: {e}")
-            await asyncio.sleep(interval_seconds)
+            try:
+                await asyncio.sleep(interval_seconds)
+            except asyncio.CancelledError:
+                break

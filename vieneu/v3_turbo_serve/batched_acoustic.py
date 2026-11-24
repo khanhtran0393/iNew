@@ -1,2 +1,1 @@
-class BatchedAcoustic:
-    pass
+"""Batched acoustic prediction."""

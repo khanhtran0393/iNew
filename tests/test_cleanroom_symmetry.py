@@ -7,7 +7,9 @@ import hashlib
 import unittest
 from pathlib import Path
 
-ROOT_DIR = Path(r"d:\iNew")
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 class TestCleanRoomSymmetry(unittest.TestCase):
     def test_app_and_source_app_symmetry(self):

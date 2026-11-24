@@ -38,8 +38,24 @@ def news_feed_view(
 
     if assignee == "me":
         query = query.filter(RawPost.assigned_to == user.id)
+    elif assignee == "none":
+        query = query.filter(RawPost.assigned_to.is_(None))
+
     if status and status != "all":
-        query = query.filter(RawPost.status == status)
+        if status == "active":
+            query = query.filter(
+                (RawPost.workflow_status.is_(None)) |
+                (RawPost.workflow_status.notin_([
+                    WorkflowStatus.COMPLETED.value,
+                    WorkflowStatus.ARCHIVED.value,
+                    WorkflowStatus.REJECTED.value,
+                    WorkflowStatus.SKIPPED.value
+                ]))
+            )
+        elif status in [s.value for s in WorkflowStatus]:
+            query = query.filter(RawPost.workflow_status == status)
+        else:
+            query = query.filter((RawPost.status == status) | (RawPost.workflow_status == status))
     if source_id and source_id.isdigit():
         query = query.filter(RawPost.source_channel_id == int(source_id))
     if q.strip():

@@ -8,6 +8,8 @@ echo.
 
 cd /d "%~dp0"
 
+set "PYTHONDONTWRITEBYTECODE=1"
+
 if exist ".\.env.example" (
     if not exist ".\.env" (
         copy ".\.env.example" ".\.env" >nul
@@ -15,18 +17,22 @@ if exist ".\.env.example" (
 )
 
 set "PYTHON_EXE=python"
-if exist "venv\Scripts\python.exe" (
+if exist ".venv\Scripts\python.exe" (
+    set "PYTHON_EXE=.venv\Scripts\python.exe"
+) else if exist "venv\Scripts\python.exe" (
     set "PYTHON_EXE=venv\Scripts\python.exe"
+) else if exist "..\.venv\Scripts\python.exe" (
+    set "PYTHON_EXE=..\.venv\Scripts\python.exe"
 ) else if exist "..\venv\Scripts\python.exe" (
     set "PYTHON_EXE=..\venv\Scripts\python.exe"
 )
 
-start "Backend Service [Port 8000]" /b "%PYTHON_EXE%" "main.py" --port 8000
+start "Backend Service [Port 8000]" /b "%PYTHON_EXE%" -B "main.py" --port 8000
 
 timeout /t 2 /nobreak >nul
 
 echo [*] Đang mở ứng dụng chính...
-"%PYTHON_EXE%" "main.py"
+"%PYTHON_EXE%" -B "main.py"
 
 echo.
 echo [*] Đang dọn dẹp tiến trình backend trên cổng 8000...

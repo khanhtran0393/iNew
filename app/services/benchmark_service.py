@@ -177,8 +177,31 @@ def stored_message_ids(source_id: int) -> Set[int]:
         db.close()
 
 
+def prune_old_metrics(db: Optional[Session] = None, retention_days: int = METRICS_RETENTION_DAYS) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    owns_db = False
+    active_db = db
+    if active_db is None:
+        active_db = SessionLocal()
+        owns_db = True
+    try:
+        deleted = active_db.query(SystemMetric).filter(SystemMetric.created_at < cutoff).delete(synchronize_session=False)
+        active_db.commit()
+        if deleted > 0:
+            logger.info(f"Pruned {deleted} old SystemMetric records (older than {retention_days} days).")
+        return deleted
+    except Exception as e:
+        active_db.rollback()
+        logger.warning(f"Failed to prune old system metrics: {e}")
+        return 0
+    finally:
+        if owns_db:
+            active_db.close()
+
+
 async def benchmark_worker_loop():
     logger.info("Benchmark sampling worker started.")
+    tick = 0
     while True:
         try:
             sample = _sampler_instance.sample()
@@ -189,10 +212,20 @@ async def benchmark_worker_loop():
                 db.add(SystemMetric(metric_name="memory_rss_mb", metric_value=float(sample.get("ram_mb", 0.0)), created_at=now))
                 db.add(SystemMetric(metric_name="threads_count", metric_value=float(sample.get("threads", 1)), created_at=now))
                 db.commit()
+
+                tick += 1
+                if tick % 60 == 1:
+                    prune_old_metrics(db)
+            except Exception as e_db:
+                db.rollback()
+                logger.debug(f"Error persisting system metric sample: {e_db}")
             finally:
                 db.close()
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.debug(f"Benchmark sampling tick skipped: {e}")
-        await asyncio.sleep(60)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            break

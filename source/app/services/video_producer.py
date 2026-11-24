@@ -469,143 +469,148 @@ async def produce_full_video_pipeline(
             target_scenes = [{"scene_id": 1, "image_path": str(card_path)}]
 
     scene_durations = calculate_scene_durations(target_scenes, dur)
+    if scene_durations:
+        scene_durations[-1] += 0.5  # Buffer to ensure video stream covers audio without truncation
     motion_effects = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
     rendered_clips: List[Path] = []
 
-    # 6. Render từng clip phân cảnh với chuyển động Ken Burns
-    for idx, sc in enumerate(target_scenes):
-        sc_dur = scene_durations[idx] if idx < len(scene_durations) else 3.0
-        clip_path = out_dir / f"scene_clip_{post_id}_{idx}.mp4"
-        effect = motion_effects[idx % len(motion_effects)]
+    try:
+        # 6. Render từng clip phân cảnh với chuyển động Ken Burns
+        for idx, sc in enumerate(target_scenes):
+            sc_dur = scene_durations[idx] if idx < len(scene_durations) else 3.0
+            clip_path = out_dir / f"scene_clip_{post_id}_{idx}.mp4"
+            effect = motion_effects[idx % len(motion_effects)]
 
-        # Tìm ảnh cho phân cảnh
-        candidate_img: Optional[str] = None
-        if idx < len(scene_img_list) and scene_img_list[idx] and os.path.isfile(scene_img_list[idx]):
-            candidate_img = scene_img_list[idx]
-        elif sc.get("image_path") and os.path.isfile(sc.get("image_path")):
-            candidate_img = sc.get("image_path")
-        elif sc.get("file_path") and os.path.isfile(sc.get("file_path")):
-            candidate_img = sc.get("file_path")
-        elif sc.get("local_path") and os.path.isfile(sc.get("local_path")):
-            candidate_img = sc.get("local_path")
-        elif fallback_images:
-            candidate_img = fallback_images[idx % len(fallback_images)]
-        else:
-            candidate_img = str(card_path)
+            # Tìm ảnh cho phân cảnh
+            candidate_img: Optional[str] = None
+            if idx < len(scene_img_list) and scene_img_list[idx] and os.path.isfile(scene_img_list[idx]):
+                candidate_img = scene_img_list[idx]
+            elif sc.get("image_path") and os.path.isfile(sc.get("image_path")):
+                candidate_img = sc.get("image_path")
+            elif sc.get("file_path") and os.path.isfile(sc.get("file_path")):
+                candidate_img = sc.get("file_path")
+            elif sc.get("local_path") and os.path.isfile(sc.get("local_path")):
+                candidate_img = sc.get("local_path")
+            elif fallback_images:
+                candidate_img = fallback_images[idx % len(fallback_images)]
+            else:
+                candidate_img = str(card_path)
 
-        ok_clip = await create_ken_burns_scene_clip(
-            image_path=candidate_img,
-            duration=sc_dur,
-            output_path=clip_path,
-            width=w,
-            height=h,
-            effect=effect,
-            fps=25,
-            preset="fast"
-        )
-        if ok_clip and clip_path.exists():
-            rendered_clips.append(clip_path)
+            ok_clip = await create_ken_burns_scene_clip(
+                image_path=candidate_img,
+                duration=sc_dur,
+                output_path=clip_path,
+                width=w,
+                height=h,
+                effect=effect,
+                fps=25,
+                preset="fast"
+            )
+            if ok_clip and clip_path.exists():
+                rendered_clips.append(clip_path)
 
-    # 7. Ghép chuỗi các phân cảnh bằng Concat Demuxer
-    multi_scene_success = False
-    if len(rendered_clips) > 0:
-        lines = [f"file '{c.name}'\n" for c in rendered_clips]
-        concat_list_file.write_text("".join(lines), encoding="utf-8")
+        # 7. Ghép chuỗi các phân cảnh bằng Concat Demuxer
+        multi_scene_success = False
+        if len(rendered_clips) > 0:
+            lines = [f"file '{c.name}'\n" for c in rendered_clips]
+            concat_list_file.write_text("".join(lines), encoding="utf-8")
 
-        concat_cmd = [
-            FFMPEG_BIN, "-y",
-            "-f", "concat",
-            "-safe", "0",
-            "-i", concat_list_file.name,
-            "-c", "copy",
-            temp_concat_video.name
-        ]
-        code, stdout, stderr = await run_process_async(concat_cmd, cwd=str(out_dir))
-        if code == 0 and temp_concat_video.exists():
-            multi_scene_success = True
-
-    # 8. Hoàn thiện video: Ghép âm thanh lồng tiếng và ép phụ đề
-    video_rendered = False
-    if multi_scene_success and temp_concat_video.exists():
-        if burn_subtitles and sub_srt_path.exists():
-            font_size = 46 if h >= 3840 else (34 if h >= 2160 else 22)
-            outline = 4 if h >= 2160 else 2
-            burn_cmd = [
+            concat_cmd = [
                 FFMPEG_BIN, "-y",
-                "-i", temp_concat_video.name,
-                "-i", audio_path.name,
-                "-vf", f"subtitles={sub_srt_path.name}:force_style='FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline={outline}'",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", concat_list_file.name,
+                "-c", "copy",
+                temp_concat_video.name
+            ]
+            code, stdout, stderr = await run_process_async(concat_cmd, cwd=str(out_dir))
+            if code == 0 and temp_concat_video.exists():
+                multi_scene_success = True
+
+        # 8. Hoàn thiện video: Ghép âm thanh lồng tiếng và ép phụ đề
+        video_rendered = False
+        if multi_scene_success and temp_concat_video.exists():
+            if burn_subtitles and sub_srt_path.exists():
+                font_size = 46 if h >= 3840 else (34 if h >= 2160 else 22)
+                outline = 4 if h >= 2160 else 2
+                burn_cmd = [
+                    FFMPEG_BIN, "-y",
+                    "-i", temp_concat_video.name,
+                    "-i", audio_path.name,
+                    "-vf", f"subtitles={sub_srt_path.name}:force_style='FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline={outline}'",
+                    "-c:v", "libx264",
+                    "-preset", "fast",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-shortest",
+                    final_video_path.name
+                ]
+                code, stdout, stderr = await run_process_async(burn_cmd, cwd=str(out_dir))
+                if code == 0 and final_video_path.exists():
+                    video_rendered = True
+
+            if not video_rendered:
+                mux_cmd = [
+                    FFMPEG_BIN, "-y",
+                    "-i", temp_concat_video.name,
+                    "-i", audio_path.name,
+                    "-c:v", "copy",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-shortest",
+                    final_video_path.name
+                ]
+                code, stdout, stderr = await run_process_async(mux_cmd, cwd=str(out_dir))
+                if code == 0 and final_video_path.exists():
+                    video_rendered = True
+
+        # Fallback dự phòng toàn diện: Dựng từ ảnh tĩnh duy nhất nếu toàn bộ multi-scene gặp sự cố
+        if not video_rendered or not final_video_path.exists():
+            bg_input = str(card_path)
+            if fallback_images and os.path.isfile(fallback_images[0]):
+                bg_input = fallback_images[0]
+
+            single_cmd = [
+                FFMPEG_BIN, "-y",
+                "-loop", "1",
+                "-i", bg_input,
+                "-i", str(audio_path),
+                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
                 "-c:v", "libx264",
                 "-preset", "fast",
+                "-tune", "stillimage",
                 "-c:a", "aac",
                 "-b:a", "192k",
                 "-shortest",
-                final_video_path.name
-            ]
-            code, stdout, stderr = await run_process_async(burn_cmd, cwd=str(out_dir))
-            if code == 0 and final_video_path.exists():
-                video_rendered = True
-
-        if not video_rendered:
-            mux_cmd = [
-                FFMPEG_BIN, "-y",
-                "-i", temp_concat_video.name,
-                "-i", audio_path.name,
-                "-c:v", "copy",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-shortest",
-                final_video_path.name
-            ]
-            code, stdout, stderr = await run_process_async(mux_cmd, cwd=str(out_dir))
-            if code == 0 and final_video_path.exists():
-                video_rendered = True
-
-    # Fallback dự phòng toàn diện: Dựng từ ảnh tĩnh duy nhất nếu toàn bộ multi-scene gặp sự cố
-    if not video_rendered or not final_video_path.exists():
-        bg_input = str(card_path)
-        if fallback_images and os.path.isfile(fallback_images[0]):
-            bg_input = fallback_images[0]
-
-        single_cmd = [
-            FFMPEG_BIN, "-y",
-            "-loop", "1",
-            "-i", bg_input,
-            "-i", str(audio_path),
-            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-tune", "stillimage",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-shortest",
-            str(final_video_path)
-        ]
-        code, stdout, stderr = await run_process_async(single_cmd)
-        if code != 0 or not final_video_path.exists():
-            emergency_cmd = [
-                FFMPEG_BIN, "-y",
-                "-loop", "1", "-i", bg_input,
-                "-t", "3",
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
                 str(final_video_path)
             ]
-            await run_process_async(emergency_cmd)
-            if not final_video_path.exists():
-                final_video_path.touch()
+            code, stdout, stderr = await run_process_async(single_cmd)
+            if code != 0 or not final_video_path.exists():
+                emergency_cmd = [
+                    FFMPEG_BIN, "-y",
+                    "-loop", "1", "-i", bg_input,
+                    "-t", "3",
+                    "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(final_video_path)
+                ]
+                await run_process_async(emergency_cmd)
 
-    # Dọn dẹp tệp tạm thời
-    try:
-        if temp_concat_video.exists():
-            temp_concat_video.unlink()
-        if concat_list_file.exists():
-            concat_list_file.unlink()
-        for c in rendered_clips:
-            if c.exists():
-                c.unlink()
-    except Exception as cln_e:
-        logger.debug(f"Cleanup temp files error: {cln_e}")
+        if not final_video_path.exists() or final_video_path.stat().st_size == 0:
+            logger.error(f"FFmpeg video rendering failed for post #{post_id}. Refusing to create 0-byte fake files.")
+            raise RuntimeError(f"FFmpeg video production failed to generate valid video output for post #{post_id}")
+    finally:
+        # Dọn dẹp tệp tạm thời
+        try:
+            if temp_concat_video.exists():
+                temp_concat_video.unlink()
+            if concat_list_file.exists():
+                concat_list_file.unlink()
+            for c in rendered_clips:
+                if c.exists():
+                    c.unlink()
+        except Exception as cln_e:
+            logger.debug(f"Cleanup temp files error: {cln_e}")
 
     # 9. Ghi nhận cơ sở dữ liệu
     vid_id = 0

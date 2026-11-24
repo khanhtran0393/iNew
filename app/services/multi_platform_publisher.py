@@ -176,56 +176,74 @@ async def dispatch_video_to_targets(
         targets = db.query(PublishTarget).filter(PublishTarget.id.in_(target_ids), PublishTarget.is_active.is_(True)).all()
         for t in targets:
             plat = (t.platform or "").lower()
-            if plat == "telegram":
-                ok, msg = await publish_video_to_telegram(post, t, str(video_abs), script_data, db)
-                results.append({"platform": "telegram", "target_id": t.id, "ok": ok, "message": msg})
-            elif plat == "facebook":
-                ok, msg = await publish_video_to_facebook(post, t, str(video_abs), script_data, db)
-                results.append({"platform": "facebook", "target_id": t.id, "ok": ok, "message": msg})
-            elif plat == "youtube":
-                # Package YouTube Shorts ready info
-                pub_url = "https://studio.youtube.com"
-                db.add(PublishLog(
-                    raw_post_id=post.id,
-                    publish_target_id=t.id,
-                    status="success",
-                    platform_post_id="youtube_shorts_ready",
-                    published_url=pub_url
-                ))
-                db.commit()
-                results.append({"platform": "youtube", "target_id": t.id, "ok": True, "message": "Đã đóng gói YouTube Shorts sẵn sàng xuất bản."})
-            elif plat in ("tiktok", "douyin"):
-                pub_url = "https://www.tiktok.com/creator-center/upload"
-                db.add(PublishLog(
-                    raw_post_id=post.id,
-                    publish_target_id=t.id,
-                    status="success",
-                    platform_post_id=f"{plat}_ready",
-                    published_url=pub_url
-                ))
-                db.commit()
-                results.append({"platform": plat, "target_id": t.id, "ok": True, "message": f"Đã đóng gói {plat.capitalize()} 9:16 sẵn sàng xuất bản."})
-            elif plat == "zalo":
-                pub_url = "https://oa.zalo.me/manage"
-                db.add(PublishLog(
-                    raw_post_id=post.id,
-                    publish_target_id=t.id,
-                    status="success",
-                    platform_post_id="zalo_ready",
-                    published_url=pub_url
-                ))
-                db.commit()
-                results.append({"platform": "zalo", "target_id": t.id, "ok": True, "message": "Đã đóng gói Zalo Video/Article sẵn sàng xuất bản."})
-            else:
-                msg = f"Nền tảng '{plat}' chưa được hỗ trợ."
-                db.add(PublishLog(
-                    raw_post_id=post.id,
-                    publish_target_id=t.id,
-                    status="failed",
-                    error_message=msg
-                ))
-                db.commit()
-                results.append({"platform": plat, "target_id": t.id, "ok": False, "message": msg})
+            try:
+                if plat == "telegram":
+                    ok, msg = await publish_video_to_telegram(post, t, str(video_abs), script_data, db)
+                    results.append({"platform": "telegram", "target_id": t.id, "ok": ok, "message": msg})
+                elif plat == "facebook":
+                    ok, msg = await publish_video_to_facebook(post, t, str(video_abs), script_data, db)
+                    results.append({"platform": "facebook", "target_id": t.id, "ok": ok, "message": msg})
+                elif plat == "youtube":
+                    # Package YouTube Shorts ready info (Manual Pack)
+                    pub_url = "https://studio.youtube.com"
+                    db.add(PublishLog(
+                        raw_post_id=post.id,
+                        publish_target_id=t.id,
+                        status="manual_ready",
+                        platform_post_id="youtube_shorts_manual_pack",
+                        published_url=pub_url,
+                        error_message="Gói tài nguyên YouTube Shorts sẵn sàng cho biên tập viên tải lên thủ công."
+                    ))
+                    db.commit()
+                    results.append({"platform": "youtube", "target_id": t.id, "ok": True, "status": "manual_ready", "message": "Đã đóng gói YouTube Shorts sẵn sàng tải lên thủ công."})
+                elif plat in ("tiktok", "douyin"):
+                    pub_url = "https://www.tiktok.com/creator-center/upload"
+                    db.add(PublishLog(
+                        raw_post_id=post.id,
+                        publish_target_id=t.id,
+                        status="manual_ready",
+                        platform_post_id=f"{plat}_manual_pack",
+                        published_url=pub_url,
+                        error_message=f"Gói tài nguyên {plat.capitalize()} sẵn sàng cho biên tập viên tải lên thủ công."
+                    ))
+                    db.commit()
+                    results.append({"platform": plat, "target_id": t.id, "ok": True, "status": "manual_ready", "message": f"Đã đóng gói {plat.capitalize()} 9:16 sẵn sàng tải lên thủ công."})
+                elif plat == "zalo":
+                    pub_url = "https://oa.zalo.me/manage"
+                    db.add(PublishLog(
+                        raw_post_id=post.id,
+                        publish_target_id=t.id,
+                        status="manual_ready",
+                        platform_post_id="zalo_manual_pack",
+                        published_url=pub_url,
+                        error_message="Gói tài nguyên Zalo Video/Article sẵn sàng cho biên tập viên tải lên thủ công."
+                    ))
+                    db.commit()
+                    results.append({"platform": "zalo", "target_id": t.id, "ok": True, "status": "manual_ready", "message": "Đã đóng gói Zalo Video/Article sẵn sàng tải lên thủ công."})
+                else:
+                    msg = f"Nền tảng '{plat}' chưa được hỗ trợ."
+                    db.add(PublishLog(
+                        raw_post_id=post.id,
+                        publish_target_id=t.id,
+                        status="failed",
+                        error_message=msg
+                    ))
+                    db.commit()
+                    results.append({"platform": plat, "target_id": t.id, "ok": False, "message": msg})
+            except Exception as pe:
+                err_msg = f"Lỗi ngoại lệ khi xuất bản tới {plat}: {pe}"
+                logger.error(err_msg)
+                try:
+                    db.add(PublishLog(
+                        raw_post_id=post.id,
+                        publish_target_id=t.id,
+                        status="failed",
+                        error_message=str(pe)
+                    ))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                results.append({"platform": plat, "target_id": t.id, "ok": False, "message": err_msg})
     finally:
         db.close()
     return results

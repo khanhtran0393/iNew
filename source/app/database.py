@@ -43,9 +43,13 @@ def get_db() -> Generator[Session, None, None]:
 
 @contextmanager
 def get_db_context() -> Generator[Session, None, None]:
-    """Context manager for standalone background worker sessions."""
+    """Standard context manager ensuring commit on success, rollback on exception, and guaranteed close."""
     db = SessionLocal()
     try:
         yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()

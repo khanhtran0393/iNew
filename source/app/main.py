@@ -1,4 +1,10 @@
 import os
+import sys
+
+# Clean-Room: Zero bytecode generation
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 import asyncio
 import logging
 from pathlib import Path
@@ -17,6 +23,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("inew")
 
 _background_tasks = []
+_bot_instance = None
+_dp_instance = None
 
 
 async def outbox_worker_loop():
@@ -52,12 +60,16 @@ async def start_bot():
     try:
         from aiogram import Bot, Dispatcher
         from app.services.telegram_bot import setup_bot_handlers
+        global _bot_instance, _dp_instance
         bot = Bot(token=settings.TELEGRAM_BOT_TOKEN)
         dp = Dispatcher()
         setup_bot_handlers(dp)
         me = await bot.get_me()
         logger.info(f"Telegram Editorial Bot @{me.username} polling started.")
-        asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+        _bot_instance = bot
+        _dp_instance = dp
+        bot_task = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+        _background_tasks.append(bot_task)
     except Exception as e:
         logger.error(f"Failed to start Telegram Bot: {e}")
 
@@ -133,7 +145,8 @@ async def lifespan(app: FastAPI):
 
     try:
         from app.services.telegram_ingestion import ingestion_service
-        asyncio.create_task(ingestion_service.start())
+        ingestion_task = asyncio.create_task(ingestion_service.start())
+        _background_tasks.append(ingestion_task)
         logger.info("Telegram MTProto live ingestion service initialized.")
     except Exception as e:
         logger.warning(f"Could not initialize telegram ingestion service: {e}")
@@ -141,13 +154,26 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
-    for t in _background_tasks:
-        t.cancel()
+    if _dp_instance:
+        try:
+            await _dp_instance.stop_polling()
+        except Exception:
+            pass
+    if _bot_instance:
+        try:
+            await _bot_instance.session.close()
+        except Exception:
+            pass
     try:
         from app.services.telegram_ingestion import ingestion_service
         await ingestion_service.stop()
     except Exception:
         pass
+
+    for t in _background_tasks:
+        t.cancel()
+    if _background_tasks:
+        await asyncio.gather(*_background_tasks, return_exceptions=True)
     logger.info("Shutdown completed.")
 
 

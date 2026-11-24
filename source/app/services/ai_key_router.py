@@ -1,19 +1,63 @@
+import time
+import threading
 from typing import List, Dict, Any, Optional
 from app.config import settings
 from app.database import SessionLocal
 from app.models import AiApiKey
 from app.services.security_crypto import decrypt_secret
 
+_KEY_COOLDOWN: Dict[int, float] = {}
+_COOLDOWN_LOCK = threading.Lock()
+
+
+def is_key_cooling_off(key_id: int) -> bool:
+    if not key_id:
+        return False
+    with _COOLDOWN_LOCK:
+        expires = _KEY_COOLDOWN.get(key_id)
+        if expires is None:
+            return False
+        if time.time() < expires:
+            return True
+        del _KEY_COOLDOWN[key_id]
+        return False
+
+
+IMAGE_CAPABLE_PROVIDERS = {"flow", "openai", "gemini", "pollinations", "kira", "xkiro"}
+TEXT_CAPABLE_PROVIDERS = {"gemini", "openai", "anthropic", "deepseek", "openrouter", "groq", "ollama", "pollinations", "custom", "local"}
+VISION_CAPABLE_PROVIDERS = {"gemini", "openai", "anthropic", "openrouter", "ollama", "custom"}
+
+TASK_CAPABILITY_MAP = {
+    "image_gen": IMAGE_CAPABLE_PROVIDERS,
+    "media_describe": VISION_CAPABLE_PROVIDERS,
+    "smart_crop": VISION_CAPABLE_PROVIDERS,
+    "video_summary": TEXT_CAPABLE_PROVIDERS,
+    "auto_video": TEXT_CAPABLE_PROVIDERS,
+    "rewrite": TEXT_CAPABLE_PROVIDERS,
+    "verify": TEXT_CAPABLE_PROVIDERS,
+}
+
 
 def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = None, *args, **kwargs) -> List[Dict[str, Any]]:
     cands = []
+    task_code = (task or "").strip().lower() if task else None
+    if task_code in TASK_CAPABILITY_MAP:
+        capable_providers = TASK_CAPABILITY_MAP[task_code]
+    elif task_code:
+        capable_providers = TEXT_CAPABLE_PROVIDERS
+    else:
+        capable_providers = TEXT_CAPABLE_PROVIDERS
+
     db = SessionLocal()
     try:
-        keys = db.query(AiApiKey).filter_by(is_active=True).all()
-        key_map = {k.id: k for k in keys}
+        raw_keys = db.query(AiApiKey).filter_by(is_active=True).all()
+        key_map = {k.id: k for k in raw_keys}
         provider_map: Dict[str, List[Any]] = {}
-        for k in keys:
-            provider_map.setdefault(k.provider, []).append(k)
+        for k in raw_keys:
+            provider_map.setdefault((k.provider or "").strip().lower(), []).append(k)
+
+        # Filter active keys by capability domain to prevent cross-domain pollution
+        keys = [k for k in raw_keys if (k.provider or "").strip().lower() in capable_providers]
 
         routed_cands = []
         if task:
@@ -35,8 +79,9 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
                     except Exception:
                         pass
                 # Primary candidate
-                pk = key_map.get(primary_kid) if primary_kid else (provider_map.get(route.provider, [None])[0])
-                if pk:
+                routed_prov = (route.provider or "").strip().lower()
+                pk = key_map.get(primary_kid) if primary_kid else (provider_map.get(routed_prov, [None])[0])
+                if pk and ((pk.provider or "").strip().lower() in capable_providers):
                     routed_cands.append({
                         "id": pk.id,
                         "key_id": pk.id,
@@ -47,8 +92,9 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
                         "base_url": pk.base_url
                     })
                 # Backup candidate
-                bk = key_map.get(backup_kid) if backup_kid else (provider_map.get(backup_prov, [None])[0] if backup_prov else None)
-                if bk and bk.id != getattr(pk, "id", None):
+                bk_prov_clean = (backup_prov or "").strip().lower() if backup_prov else None
+                bk = key_map.get(backup_kid) if backup_kid else (provider_map.get(bk_prov_clean, [None])[0] if bk_prov_clean else None)
+                if bk and bk.id != getattr(pk, "id", None) and ((bk.provider or "").strip().lower() in capable_providers):
                     routed_cands.append({
                         "id": bk.id,
                         "key_id": bk.id,
@@ -62,7 +108,7 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
         seen_ids = {c["id"] for c in routed_cands}
         cands.extend(routed_cands)
         for k in keys:
-            if k.id not in seen_ids:
+            if k.id not in seen_ids and (k.provider or "").strip().lower() in capable_providers:
                 cands.append({
                     "id": k.id,
                     "key_id": k.id,
@@ -76,7 +122,8 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
         db.close()
 
     if not cands:
-        if settings.AI_API_KEY:
+        ai_prov = (settings.AI_PROVIDER or "gemini").strip().lower()
+        if settings.AI_API_KEY and ai_prov in capable_providers:
             cands.append({
                 "id": 0,
                 "key_id": 0,
@@ -86,58 +133,62 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
                 "models": [settings.AI_MODEL],
                 "base_url": None
             })
-        if settings.OPENAI_API_KEY and settings.AI_PROVIDER != "openai":
+        if settings.OPENAI_API_KEY and "openai" in capable_providers and settings.AI_PROVIDER != "openai":
             cands.append({
                 "id": 0, "key_id": 0, "provider": "openai",
                 "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini", "models": ["gpt-4o-mini", "gpt-4o"], "base_url": None
             })
-        if settings.ANTHROPIC_API_KEY and settings.AI_PROVIDER != "anthropic":
+        if settings.ANTHROPIC_API_KEY and "anthropic" in capable_providers and settings.AI_PROVIDER != "anthropic":
             cands.append({
                 "id": 0, "key_id": 0, "provider": "anthropic",
                 "api_key": settings.ANTHROPIC_API_KEY, "model": "claude-3-5-sonnet-20241022", "models": ["claude-3-5-sonnet-20241022"], "base_url": None
             })
-        if settings.DEEPSEEK_API_KEY and settings.AI_PROVIDER != "deepseek":
+        if settings.DEEPSEEK_API_KEY and "deepseek" in capable_providers and settings.AI_PROVIDER != "deepseek":
             cands.append({
                 "id": 0, "key_id": 0, "provider": "deepseek",
                 "api_key": settings.DEEPSEEK_API_KEY, "model": "deepseek-chat", "models": ["deepseek-chat", "deepseek-reasoner"], "base_url": None
             })
-        if getattr(settings, "GROQ_API_KEY", "") and settings.AI_PROVIDER != "groq":
+        if getattr(settings, "GROQ_API_KEY", "") and "groq" in capable_providers and settings.AI_PROVIDER != "groq":
             cands.append({
                 "id": 0, "key_id": 0, "provider": "groq",
                 "api_key": settings.GROQ_API_KEY, "model": "llama-3.3-70b-versatile", "models": ["llama-3.3-70b-versatile"], "base_url": None
             })
-        if getattr(settings, "OPENROUTER_API_KEY", "") and settings.AI_PROVIDER != "openrouter":
+        if getattr(settings, "OPENROUTER_API_KEY", "") and "openrouter" in capable_providers and settings.AI_PROVIDER != "openrouter":
             cands.append({
                 "id": 0, "key_id": 0, "provider": "openrouter",
                 "api_key": settings.OPENROUTER_API_KEY, "model": "anthropic/claude-3.5-sonnet", "models": ["anthropic/claude-3.5-sonnet"], "base_url": None
             })
+    active_cands = [c for c in cands if not (c.get("key_id") and is_key_cooling_off(c["key_id"]))]
+    if active_cands:
+        return active_cands
     return cands
 
 
 def record_key_usage(key_id: int, success: bool = True, *args, **kwargs):
     if not key_id:
         return
-    db = SessionLocal()
-    try:
-        k = db.query(AiApiKey).filter_by(id=key_id).first()
-        if k:
-            if success:
-                if k.failure_count > 0:
-                    k.failure_count = 0
-            else:
-                k.failure_count = (k.failure_count or 0) + 1
-                if k.failure_count >= 5:
-                    k.is_active = False
-            db.commit()
-    except Exception:
-        db.rollback()
-    finally:
-        db.close()
+    if success:
+        with _COOLDOWN_LOCK:
+            _KEY_COOLDOWN.pop(key_id, None)
+        db = SessionLocal()
+        try:
+            k = db.query(AiApiKey).filter_by(id=key_id).first()
+            if k and (k.failure_count or 0) > 0:
+                k.failure_count = 0
+                db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+    else:
+        trip_circuit_breaker(key_id, cooldown_seconds=60.0)
 
 
-def trip_circuit_breaker(key_id: int):
+def trip_circuit_breaker(key_id: int, cooldown_seconds: float = 60.0):
     if not key_id:
         return
+    with _COOLDOWN_LOCK:
+        _KEY_COOLDOWN[key_id] = time.time() + cooldown_seconds
     db = SessionLocal()
     try:
         k = db.query(AiApiKey).filter_by(id=key_id).first()
@@ -245,12 +296,14 @@ def get_purpose_meta(purpose: str) -> dict:
 
 def is_circuit_open(key_id: int) -> bool:
     """Check if the circuit breaker is open for the given key."""
+    if is_key_cooling_off(key_id):
+        return True
     db = SessionLocal()
     try:
         key = db.query(AiApiKey).filter_by(id=key_id).first()
         if not key:
             return False
-        return key.failure_count is not None and key.failure_count >= 5
+        return not key.is_active or (key.failure_count is not None and key.failure_count >= 5)
     finally:
         db.close()
 

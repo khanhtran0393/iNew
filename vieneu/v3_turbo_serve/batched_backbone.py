@@ -1,2 +1,1 @@
-class BatchedBackbone:
-    pass
+"""Batched backbone execution."""

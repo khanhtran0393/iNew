@@ -224,7 +224,7 @@ async def fetch_article_details(
             encoding = resp.encoding or "utf-8"
             html = b"".join(chunks).decode(encoding, errors="replace")
 
-        details = extract_article_details(html, url=url)
+        details = await asyncio.to_thread(extract_article_details, html, url=url)
         text = details.get("text") or ""
         if not text or len(text) < MIN_TEXT_CHARS:
             return False, details, "Không trích được nội dung bài (trang video, chặn truy cập hoặc cần đăng nhập)"
@@ -248,13 +248,27 @@ async def fetch_article_text(
 
 
 async def fetch_for_post(post_id: int, client: Optional[httpx.AsyncClient] = None) -> bool:
+    source_url = None
     db: Session = SessionLocal()
     try:
         post = db.query(RawPost).filter(RawPost.id == post_id).first()
         if not post or not post.source_url:
             return False
+        source_url = post.source_url
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error querying post #{post_id} before fetch: {e}")
+        return False
+    finally:
+        db.close()
 
-        ok, details, reason = await fetch_article_details(post.source_url, client=client)
+    ok, details, reason = await fetch_article_details(source_url, client=client)
+
+    db = SessionLocal()
+    try:
+        post = db.query(RawPost).filter(RawPost.id == post_id).first()
+        if not post:
+            return ok
         post.article_fetched_at = datetime.now(timezone.utc)
         if ok and details.get("text"):
             text = details["text"]
@@ -271,6 +285,10 @@ async def fetch_for_post(post_id: int, client: Optional[httpx.AsyncClient] = Non
 
         db.commit()
         return ok
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error updating post #{post_id} after fetch: {e}")
+        return False
     finally:
         db.close()
 
@@ -314,10 +332,15 @@ async def article_worker_loop(interval_seconds: int = 45):
                             await fetch_for_post(pid, client=client)
 
                     await asyncio.gather(*[_fetch_one(pid) for pid in pids], return_exceptions=True)
+            except asyncio.CancelledError:
+                break
             except Exception as e:
                 logger.error(f"Article worker error: {e}")
 
-            await asyncio.sleep(interval_seconds)
+            try:
+                await asyncio.sleep(interval_seconds)
+            except asyncio.CancelledError:
+                break
 
 
 fetch_article_for_post = fetch_for_post

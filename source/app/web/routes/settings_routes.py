@@ -242,6 +242,12 @@ async def api_flow_add_account(req: Request):
     email = body.get("email") or ""
     token = body.get("token") or ""
     cookie_str = body.get("cookies") or body.get("cookie") or ""
+    if isinstance(cookie_str, (list, dict)):
+        try:
+            import json
+            cookie_str = json.dumps(cookie_str)
+        except Exception:
+            pass
     proxy = body.get("proxy") or ""
     tier = body.get("tier") or "PAYGATE_TIER_ONE"
     project_id = body.get("projectId") or body.get("project_id") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
@@ -270,6 +276,12 @@ async def api_flow_add_cookie(req: Request):
     from app.services.flow_service import add_account_by_cookie
     body = await _extract_request_payload(req)
     cookie_str = body.get("cookies") or body.get("cookie") or ""
+    if isinstance(cookie_str, (list, dict)):
+        try:
+            import json
+            cookie_str = json.dumps(cookie_str)
+        except Exception:
+            pass
     email = body.get("email") or ""
     res = add_account_by_cookie(cookie_str, email=email)
     return res

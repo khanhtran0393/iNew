@@ -61,7 +61,13 @@ def _collect_ai_candidates(task: Optional[str] = None) -> List[Dict[str, Any]]:
     return candidates
 
 
-async def _complete_with_fallback(candidates: List[Dict[str, Any]], prompt: str, max_tokens: int = 2048) -> str:
+async def _complete_with_fallback(
+    candidates: List[Dict[str, Any]],
+    prompt: str,
+    max_tokens: int = 2048,
+    image_path: Optional[str] = None,
+    **kwargs
+) -> str:
     errors = []
     for cand in candidates:
         try:
@@ -71,7 +77,9 @@ async def _complete_with_fallback(candidates: List[Dict[str, Any]], prompt: str,
                 model=cand.get("model"),
                 prompt=prompt,
                 max_tokens=max_tokens,
-                base_url=cand.get("base_url")
+                base_url=cand.get("base_url"),
+                image_path=image_path,
+                **kwargs
             )
             if cand.get("key_id"):
                 record_key_usage(cand["key_id"], success=True)
@@ -79,11 +87,82 @@ async def _complete_with_fallback(candidates: List[Dict[str, Any]], prompt: str,
         except Exception as e:
             errors.append(f"{cand.get('provider')}: {e}")
             if cand.get("key_id"):
-                record_key_usage(cand["key_id"], success=False)
+                trip_circuit_breaker(cand["key_id"], cooldown_seconds=60.0)
             continue
     if errors:
         logger.warning(f"All AI candidates failed: {' | '.join(errors)}")
     return ""
+
+
+def _parse_json_markdown(res: str) -> Dict[str, str]:
+    """
+    Robust 7-stage parser for LLM title/summary JSON output:
+    1. Case-insensitive markdown fence stripping (including unclosed/truncated fences).
+    2. Outermost JSON {...} block extraction if wrapped in conversational text.
+    3. Trailing comma cleanup before closing braces/brackets.
+    4. Direct JSON parsing.
+    5. Regex extraction of 'title' and 'summary' fields if JSON decode failed.
+    6. Line-by-line fallback text extraction discarding braces and code fences.
+    7. Length bound clipping (title: 100, summary: 300).
+    """
+    if not res:
+        return {"title": "", "summary": ""}
+
+    clean_res = res.strip()
+
+    # 1. Strip markdown fences (case-insensitive, optional language tag, handle truncated/unclosed fence)
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)(?:```|$)", clean_res, flags=re.IGNORECASE)
+    if m and m.group(1).strip():
+        clean_res = m.group(1).strip()
+
+    # 2. If conversational text surrounds JSON, try finding outermost {...}
+    if not clean_res.startswith("{"):
+        start = clean_res.find("{")
+        end = clean_res.rfind("}")
+        if start != -1 and end > start:
+            clean_res = clean_res[start:end+1].strip()
+
+    # 3. Clean trailing commas before closing braces/brackets
+    clean_json_str = re.sub(r",\s*([}\]])", r"\1", clean_res)
+
+    # 4. Attempt direct JSON parse
+    try:
+        parsed = json.loads(clean_json_str)
+        if isinstance(parsed, dict):
+            return {
+                "title": str(parsed.get("title", "")).strip()[:100],
+                "summary": str(parsed.get("summary", "")).strip()[:300]
+            }
+    except Exception:
+        pass
+
+    # 5. Regex extraction of 'title' and 'summary' fields if json.loads failed (e.g. truncated)
+    title_m = re.search(r'["\']title["\']\s*:\s*["\']([^"\'\\]*(?:\\.[^"\'\\]*)*)', clean_res, flags=re.IGNORECASE)
+    summary_m = re.search(r'["\']summary["\']\s*:\s*["\']([^"\'\\]*(?:\\.[^"\'\\]*)*)', clean_res, flags=re.IGNORECASE)
+    if title_m or summary_m:
+        t = title_m.group(1).strip() if title_m else ""
+        s = summary_m.group(1).strip() if summary_m else ""
+        return {"title": t[:100], "summary": s[:300]}
+
+    # 6. Fallback line-by-line parsing
+    lines = [
+        ln.strip() for ln in clean_res.split("\n")
+        if ln.strip() and not ln.strip().startswith("```") and ln.strip() not in ("{", "}", "[", "]")
+    ]
+    title = ""
+    summary_parts = []
+    for ln in lines:
+        if re.match(r"^(?:TIÊU ĐỀ|Title)\s*:\s*", ln, flags=re.IGNORECASE):
+            title = re.sub(r"^(?:TIÊU ĐỀ|Title)\s*:\s*", "", ln, flags=re.IGNORECASE).strip()
+        elif re.match(r"^(?:TÓM TẮT|Summary)\s*:\s*", ln, flags=re.IGNORECASE):
+            summary_parts.append(re.sub(r"^(?:TÓM TẮT|Summary)\s*:\s*", "", ln, flags=re.IGNORECASE).strip())
+        elif not title:
+            title = ln
+        else:
+            summary_parts.append(ln)
+
+    summary = " ".join(summary_parts).strip()
+    return {"title": title[:100], "summary": summary[:300]}
 
 
 async def generate_title_summary(text: str, language: str = "vi") -> Dict[str, str]:
@@ -121,17 +200,7 @@ Ngôn ngữ đầu ra: {lang_label}
     if not res:
         return {"title": "Lỗi kết nối AI", "summary": "Không thể kết nối tới các nhà cung cấp AI đã cấu hình."}
 
-    # Parse JSON response
-    import json
-    try:
-        parsed = json.loads(res)
-        return {"title": parsed.get("title", ""), "summary": parsed.get("summary", "")}
-    except json.JSONDecodeError:
-        # Fallback: try to extract title and summary from text response
-        lines = res.strip().split("\n")
-        title = lines[0].replace("TIÊU ĐỀ:", "").strip() if lines else ""
-        summary = " ".join(lines[1:]).replace("TÓM TẮT:", "").strip() if len(lines) > 1 else ""
-        return {"title": title[:100], "summary": summary[:300]}
+    return _parse_json_markdown(res)
 
 
 async def post_text_for_ai(post_id: int) -> str:
@@ -382,7 +451,11 @@ async def run_ai_action(action: str, text: str, user_id: Optional[int] = None, *
         "script_long": "Bạn là biên kịch video phân tích YouTube chuyên sâu (3 - 5 phút). Hãy viết kịch bản chi tiết gồm Mở đầu, 3 Luận điểm lớn có dẫn chứng, Lời bình kết từ bài sau:\n\n",
         "deep_dive_15min": "Bạn là chuyên gia phân tích bình luận thời sự và biên kịch Podcast/Radio hàng đầu. Hãy chuyển hóa nội dung bài viết sau thành một KỊCH BẢN PHÁT THANH / BÌNH LUẬN CHUYÊN SÂU có thời lượng khoảng 10-15 PHÚT (tương đương khoảng 1500-2200 từ, tốc độ đọc ~150-160 từ/phút).\n\nYÊU CẦU CẤU TRÚC CHI TIẾT:\n1. PHẦN 1: LỜI CHÀO & ĐẶT VẤN ĐỀ (Khoảng 1-2 phút): Hook gây ấn tượng, nêu bật vì sao sự kiện này quan trọng và đáng chú ý ngay lúc này.\n2. PHẦN 2: BỐI CẢNH LỊCH SỬ & NGUỒN CƠN (Khoảng 2-3 phút): Xâu chuỗi dòng sự kiện, diễn biến từ đầu dẫn tới tình huống hiện tại.\n3. PHẦN 3: PHÂN TÍCH ĐA CHIỀU & MỔ XẺ BẢN CHẤT (Khoảng 4-6 phút cho 10-15 phút dài):\n   - Luận điểm 1: Diễn biến cốt lõi, số liệu cụ thể và các phát ngôn chính thức.\n   - Luận điểm 2: Tác động trực tiếp đến đời sống, kinh tế, xã hội hoặc các bên liên quan.\n   - Luận điểm 3: Góc nhìn đối lập, rủi ro tiềm ẩn và các tranh luận chưa giải quyết.\n4. PHẦN 4: TÁC ĐỘNG KINH TẾ - XÃ HỘI & DỰ BÁO (Khoảng 2-3 phút): Phân tích lan tỏa, xu hướng dài hạn, kịch bản tốt/xấu.\n5. PHẦN 5: LỜI KẾT & GÓC NHÌN SUY NGÃM (Khoảng 1 phút): Tóm gọn thông điệp cốt lõi, để lại câu hỏi mở hoặc suy tư cho người nghe.\n\nPHONG CÁCH NGÔN NGỮ:\n- Chuyên nghiệp, sâu sắc, khách quan, có chiều sâu phân tích (không suồng sã, không chủ quan).\n- Dùng ngôn ngữ phát thanh tự nhiên: câu văn trôi chảy, ngắt nghỉ hợp lý, từ nối mượt mà cho TTS đọc.\n- Viết HOÀN TOÀN các từ viết tắt (VD: UBND -> Ủy ban nhân dân, TP.HCM -> Thành phố Hồ Chí Minh, km/h -> kilômét mỗi giờ, tr -> triệu, tỉ -> tỷ...).\n- Tránh lặp từ, tránh câu quá dài, ưu tiên câu chủ động.\n\nĐỊNH DẠNG XUẤT RA: Văn bản thuần túy, không markdown, không bullet point, các đoạn cách nhau bằng dòng trống để TTS hiểu ngắt đoạn.\n\nNội dung bài viết:\n\n",
         "social": "Hãy viết lại bài báo sau thành bài đăng Facebook/Telegram ngắn gọn, hấp dẫn kèm hashtag:\n\n",
-        "polish_broadcast": "Bạn là chuyên gia phát thanh. Hãy biên tập lại đoạn văn sau sao cho tối ưu tuyệt đối cho giọng đọc AI (TTS) phát âm mượt mà: viết rõ toàn bộ từ viết tắt (UBND, TP.HCM, km/h, tr, tỉ...), ngắt câu tự nhiên có dấu câu hợp lý:\n\n"
+        "polish_broadcast": "Bạn là chuyên gia phát thanh. Hãy biên tập lại đoạn văn sau sao cho tối ưu tuyệt đối cho giọng đọc AI (TTS) phát âm mượt mà: viết rõ toàn bộ từ viết tắt (UBND, TP.HCM, km/h, tr, tỉ...), ngắt câu tự nhiên có dấu câu hợp lý:\n\n",
+        "verify": "Bạn là chuyên gia kiểm chứng thông tin (Fact-Checking) và đối chiếu nguồn tin báo chí chuyên nghiệp. Hãy kiểm tra tính xác thực, độ tin cậy của các tuyên bố, số liệu, trích dẫn và nguồn tin trong bài viết sau. Đánh giá mức độ xác thực, phát hiện các chi tiết mâu thuẫn hoặc có nguy cơ sai lệch (misinformation), và đưa ra khuyến nghị kiểm chứng độc lập:\n\n",
+        "smart_crop": "Bạn là chuyên gia thị giác máy tính và biên tập hình ảnh (Smart Crop & Visual Framing). Hãy phân tích tiêu điểm thị giác (focal point), các vùng đáng chú ý (salient regions), chủ thể chính và đề xuất tỷ lệ / tọa độ cắt ảnh tối ưu (16:9 ngang, 9:16 dọc, 1:1 vuông) để đảm bảo chủ thể luôn ở vị trí trung tâm, không bị cắt cụt và giữ bố cục nhiếp ảnh chuẩn báo chí cho nội dung sau:\n\n",
+        "media_describe": "Bạn là biên tập viên ảnh và thị giác máy tính của tòa soạn báo. Hãy phân tích hình ảnh/media được cung cấp và trích xuất thông tin theo cấu trúc chuẩn:\n- MÔ TẢ HÌNH ẢNH: (Mô tả chi tiết bối cảnh, sự kiện, con người, hành động)\n- TRÍCH XUẤT CHỮ (OCR): (Liệt kê toàn bộ văn bản, số, biển hiệu, chữ viết trong ảnh; ghi 'Không phát hiện' nếu không có chữ)\n- CHI TIẾT BÁO CHÍ: (Trang phục, biểu tượng, địa danh nhận diện được)\n- CHÚ THÍCH ĐỀ XUẤT (CAPTION): (Một câu chú thích ngắn gọn, chuyên nghiệp chuẩn văn phong báo chí)\n\n",
+        "image_describe": "Bạn là biên tập viên ảnh và thị giác máy tính của tòa soạn báo. Hãy phân tích hình ảnh/media được cung cấp và trích xuất thông tin theo cấu trúc chuẩn:\n- MÔ TẢ HÌNH ẢNH: (Mô tả chi tiết bối cảnh, sự kiện, con người, hành động)\n- TRÍCH XUẤT CHỮ (OCR): (Liệt kê toàn bộ văn bản, số, biển hiệu, chữ viết trong ảnh; ghi 'Không phát hiện' nếu không có chữ)\n- CHI TIẾT BÁO CHÍ: (Trang phục, biểu tượng, địa danh nhận diện được)\n- CHÚ THÍCH ĐỀ XUẤT (CAPTION): (Một câu chú thích ngắn gọn, chuyên nghiệp chuẩn văn phong báo chí)\n\n"
     }
     prompt_prefix = prompts.get(action, "Phân tích bài viết sau:\n\n")
 
@@ -393,3 +466,52 @@ async def run_ai_action(action: str, text: str, user_id: Optional[int] = None, *
 
     res = await _complete_with_fallback(candidates, f"{prompt_prefix}{text}", max_tokens=2048)
     return res or "Lỗi kết nối tới nhà cung cấp AI."
+
+
+async def describe_media(
+    media_path: Optional[str] = None,
+    prompt: Optional[str] = None,
+    action: str = "media_describe",
+    user_id: Optional[int] = None
+) -> Dict[str, Any]:
+    """
+    Multimodal Vision/OCR analysis for media items (images, infographics, photos).
+    Extracts visual descriptions, text via OCR, significant journalistic details,
+    and recommended photo captions.
+    """
+    candidates = _collect_ai_candidates("media_describe")
+    if not candidates:
+        candidates = _collect_ai_candidates()
+
+    default_instruction = (
+        "Bạn là biên tập viên ảnh và chuyên gia thị giác máy tính (Vision/OCR) của tòa soạn báo. "
+        "Hãy phân tích kỹ lưỡng hình ảnh sau và trả lời bằng tiếng Việt theo cấu trúc chuẩn:\n"
+        "MÔ TẢ HÌNH ẢNH: (Mô tả chi tiết 2-3 câu về bối cảnh, sự kiện, con người, hành động chính)\n"
+        "TRÍCH XUẤT CHỮ (OCR): (Liệt kê toàn bộ văn bản, số, biển hiệu, chữ viết trong ảnh; ghi 'Không phát hiện chữ' nếu không có)\n"
+        "CHI TIẾT ĐÁNG CHÚ Ý: (Trang phục, địa danh, biểu tượng, logo, cờ, thời tiết...)\n"
+        "CHÚ THÍCH ĐỀ XUẤT: (1 câu chú thích ảnh chuẩn văn phong báo chí hiện đại)"
+    )
+    full_prompt = (prompt or "").strip()
+    if full_prompt:
+        combined_prompt = f"{default_instruction}\n\nYêu cầu bổ sung của biên tập viên: {full_prompt}"
+    else:
+        combined_prompt = default_instruction
+
+    res = await _complete_with_fallback(
+        candidates=candidates,
+        prompt=combined_prompt,
+        max_tokens=2048,
+        image_path=media_path
+    )
+    if not res:
+        res = "Không thể phân tích tệp media bằng AI. Vui lòng kiểm tra lại cấu hình API key cho nhiệm vụ 'media_describe'."
+
+    return {
+        "ok": True,
+        "success": True,
+        "action": action,
+        "media_path": media_path,
+        "description": res,
+        "result": res,
+        "status": "completed"
+    }

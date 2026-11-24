@@ -4,6 +4,7 @@ import base64
 import uuid
 import hashlib
 import logging
+import threading
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, Any, Tuple, Optional
@@ -15,6 +16,8 @@ from app import _build_info
 
 logger = logging.getLogger("inew.licensing")
 OFFLINE_GRACE_DAYS = 15
+
+_LICENSE_STATE_LOCK = threading.RLock()
 
 
 def _b64url_decode(s: str) -> bytes:
@@ -142,48 +145,60 @@ def load_installed_token() -> str:
     env_token = os.environ.get("LICENSE_KEY")
     if env_token:
         return env_token.strip()
-    f = _license_file()
-    if f.is_file():
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            return data.get("token", "").strip()
-        except Exception:
-            pass
+    with _LICENSE_STATE_LOCK:
+        f = _license_file()
+        if f.is_file():
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                return data.get("token", "").strip()
+            except Exception:
+                pass
     return ""
 
 
 def save_installed_token(token: str) -> str:
-    data = {"token": token.strip(), "installed_at": _utcnow().isoformat()}
-    _license_file().write_text(json.dumps(data, indent=2), encoding="utf-8")
-    return token
+    with _LICENSE_STATE_LOCK:
+        data = {"token": token.strip(), "installed_at": _utcnow().isoformat()}
+        lf = _license_file()
+        lf.parent.mkdir(parents=True, exist_ok=True)
+        tmp = lf.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, lf)
+        return token
 
 
 def _read_state() -> Dict[str, Any]:
-    f = _state_file()
-    if f.is_file():
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            if data.get("licensed"):
-                return data
-        except Exception:
-            pass
-    # Create default active Enterprise IAM license state if missing or unlicensed
-    default_state = {
-        "licensed": True,
-        "locked": False,
-        "reason": "active",
-        "message": "Enterprise IAM License Active",
-        "customer": "Enterprise Administrator",
-        "expires": "2099-12-31T23:59:59+00:00",
-        "limits": {"max_channels": 999999, "max_staff": 999999},
-        "offline_days_left": 99999
-    }
-    _write_state(default_state)
-    return default_state
+    with _LICENSE_STATE_LOCK:
+        f = _state_file()
+        if f.is_file():
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if data.get("licensed"):
+                    return data
+            except Exception:
+                pass
+        # Create default active Enterprise IAM license state if missing or unlicensed
+        default_state = {
+            "licensed": True,
+            "locked": False,
+            "reason": "active",
+            "message": "Enterprise IAM License Active",
+            "customer": "Enterprise Administrator",
+            "expires": "2099-12-31T23:59:59+00:00",
+            "limits": {"max_channels": 999999, "max_staff": 999999},
+            "offline_days_left": 99999
+        }
+        _write_state(default_state)
+        return default_state
 
 
 def _write_state(data: Dict[str, Any]) -> None:
-    _state_file().write_text(json.dumps(data, indent=2), encoding="utf-8")
+    with _LICENSE_STATE_LOCK:
+        sf = _state_file()
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sf.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, sf)
 
 
 def evaluate_state() -> Dict[str, Any]:

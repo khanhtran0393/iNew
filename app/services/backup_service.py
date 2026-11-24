@@ -42,20 +42,23 @@ def backup_sqlite_now(keep_days: int = BACKUP_KEEP_DAYS) -> Dict[str, Any]:
     # Safely take an online consistent SQLite snapshot via native backup API
     import sqlite3
     temp_raw = backup_dir / f"{gz_filename}.raw"
-    src_conn = sqlite3.connect(str(db_path))
-    dst_conn = sqlite3.connect(str(temp_raw))
+    orig_size = 0
     try:
-        with src_conn, dst_conn:
-            src_conn.backup(dst_conn)
-    finally:
-        src_conn.close()
-        dst_conn.close()
+        src_conn = sqlite3.connect(str(db_path), timeout=60.0)
+        dst_conn = sqlite3.connect(str(temp_raw), timeout=60.0)
+        try:
+            with src_conn, dst_conn:
+                src_conn.backup(dst_conn)
+        finally:
+            src_conn.close()
+            dst_conn.close()
 
-    orig_size = temp_raw.stat().st_size
-    with open(temp_raw, "rb") as f_in:
-        with gzip.open(part_gz, "wb", compresslevel=6) as f_out:
-            shutil.copyfileobj(f_in, f_out)
-    temp_raw.unlink(missing_ok=True)
+        orig_size = temp_raw.stat().st_size
+        with open(temp_raw, "rb") as f_in:
+            with gzip.open(part_gz, "wb", compresslevel=6) as f_out:
+                shutil.copyfileobj(f_in, f_out)
+    finally:
+        temp_raw.unlink(missing_ok=True)
 
     if part_gz.exists():
         part_gz.replace(target_gz)
@@ -148,8 +151,12 @@ def get_backup_status() -> Dict[str, Any]:
     }
 
 
-async def backup_worker_loop(interval_hours: int = BACKUP_INTERVAL_HOURS):
-    logger.info(f"Database backup worker started (every {interval_hours}h).")
+async def backup_worker_loop(interval_hours: int = BACKUP_INTERVAL_HOURS, initial_delay_seconds: int = 120):
+    logger.info(f"Database backup worker started (every {interval_hours}h, initial delay {initial_delay_seconds}s).")
+    try:
+        await asyncio.sleep(initial_delay_seconds)
+    except asyncio.CancelledError:
+        return
     while True:
         try:
             await asyncio.to_thread(backup_sqlite_now)
@@ -157,4 +164,7 @@ async def backup_worker_loop(interval_hours: int = BACKUP_INTERVAL_HOURS):
             break
         except Exception as e:
             logger.error(f"Scheduled backup failed: {e}")
-        await asyncio.sleep(interval_hours * 3600)
+        try:
+            await asyncio.sleep(interval_hours * 3600)
+        except asyncio.CancelledError:
+            break

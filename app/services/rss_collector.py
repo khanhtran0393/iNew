@@ -96,8 +96,8 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
             if not text_content:
                 continue
 
-            # Check duplicate
-            is_dup, _ = check_deduplication(text_content)
+            # Check duplicate reusing active session
+            is_dup, _ = check_deduplication(text_content, db=db)
             if is_dup:
                 continue
 
@@ -115,21 +115,31 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
             db.add(post)
             new_count += 1
         db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error ingesting RSS items for {source.title}: {e}")
     finally:
         db.close()
     return new_count
 
 
 def sync_all_rss_sources() -> int:
+    sources = []
     db = SessionLocal()
     try:
         sources = db.query(SourceChannel).filter_by(source_type="rss", is_active=True).all()
-        total_new = 0
-        for s in sources:
-            total_new += fetch_and_ingest_rss(s)
-        return total_new
+        db.expunge_all()
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error querying RSS sources: {e}")
+        return 0
     finally:
         db.close()
+
+    total_new = 0
+    for s in sources:
+        total_new += fetch_and_ingest_rss(s)
+    return total_new
 
 
 def stable_message_id(url: str, guid: str = "") -> int:

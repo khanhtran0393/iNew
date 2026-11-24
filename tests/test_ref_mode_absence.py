@@ -8,7 +8,9 @@ import json
 import unittest
 from pathlib import Path
 
-ROOT_DIR = Path(r"d:\iNew")
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 class TestRefModeAbsence(unittest.TestCase):
     def test_frontend_templates_and_js_no_ref_mode(self):

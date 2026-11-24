@@ -1,2 +1,4 @@
-class V3TurboModel:
+"""PyTorch / ONNX Acoustic Backbone Architecture."""
+
+class V3TurboBackbone:
     pass

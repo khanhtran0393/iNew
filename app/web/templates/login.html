@@ -37,19 +37,37 @@
         <form action="/auth/login" method="POST" class="space-y-4">
             <div>
                 <label class="block text-xs font-semibold text-[#3C3C43] uppercase tracking-wider mb-1.5">Tên đăng nhập</label>
-                <input type="text" name="username" required autofocus placeholder="admin"
+                <input type="text" name="username" id="loginUsername" required autofocus placeholder="admin" value="admin"
                     class="w-full px-4 py-2.5 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-sm transition">
             </div>
             <div>
                 <label class="block text-xs font-semibold text-[#3C3C43] uppercase tracking-wider mb-1.5">Mật khẩu</label>
-                <input type="password" name="password" required placeholder="••••••••"
+                <input type="password" name="password" id="loginPassword" required placeholder="admin123456 hoặc admin"
                     class="w-full px-4 py-2.5 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] text-[#1C1C1E] placeholder-[#AEAEB2] focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-sm transition">
+                <div class="text-[11px] text-[#8A8A8E] mt-1.5 flex items-center justify-between">
+                    <span>Mặc định: <strong class="text-[#3C3C43]">admin</strong> / <strong class="text-[#3C3C43]">admin123456</strong> (hoặc <strong class="text-[#3C3C43]">admin</strong>)</span>
+                </div>
             </div>
             <button type="submit"
                 class="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm shadow-lg shadow-blue-600/30 transition transform active:scale-[0.99] mt-2">
                 Đăng nhập hệ thống
             </button>
+            <button type="button" onclick="quickAdminLogin()"
+                class="w-full py-2 px-3 rounded-xl bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] font-medium text-xs transition border border-[#D9D9DE] flex items-center justify-center gap-1.5">
+                <span>⚡ Đăng nhập nhanh Quản Trị Viên (Admin)</span>
+            </button>
         </form>
+
+        <script>
+        function quickAdminLogin() {
+            var u = document.getElementById('loginUsername');
+            var p = document.getElementById('loginPassword');
+            if (u) u.value = 'admin';
+            if (p) p.value = 'admin123456';
+            var f = document.querySelector('form');
+            if (f) f.submit();
+        }
+        </script>
 
         <div class="mt-6 text-center text-xs text-[#AEAEB2]">
             Hệ thống quản trị nội bộ bảo mật 24/7

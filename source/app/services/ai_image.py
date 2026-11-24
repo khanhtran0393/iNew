@@ -47,6 +47,28 @@ def _refusal(text: str) -> bool:
     return any(p in t for p in ("IMAGE_SAFETY", "PROHIBITED_CONTENT", "SAFETY", "BLOCKED", "CONTENT_POLICY"))
 
 
+def validate_image_bytes(data: bytes) -> bool:
+    """Validate image magic bytes (PNG, JPEG, WebP) and reject HTML/JSON or truncated data."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 100:
+        return False
+    # Reject common HTML / JSON error signatures
+    prefix = bytes(data[:64]).lstrip()
+    if prefix.startswith(b"<!DOCTYPE") or prefix.startswith(b"<html") or prefix.startswith(b"<HTML"):
+        return False
+    if prefix.startswith(b'{"error"') or prefix.startswith(b'{"message"') or prefix.startswith(b'{"code"'):
+        return False
+    # PNG: \x89PNG\r\n\x1a\n
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    # JPEG: \xff\xd8\xff
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    # WebP: RIFF....WEBP
+    if data.startswith(b"RIFF") and b"WEBP" in data[8:16]:
+        return True
+    return False
+
+
 async def _gemini(client: httpx.AsyncClient, api_key: str, model: str, prompt: str, aspect: str) -> bytes:
     root = GEMINI_ROOT.rstrip("/")
     if not root.endswith("/v1beta"):
@@ -80,7 +102,10 @@ async def _gemini(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
         for p in parts:
             inline = p.get("inlineData") or p.get("inline_data")
             if inline and inline.get("data"):
-                return base64.b64decode(inline["data"])
+                raw_bytes = base64.b64decode(inline["data"])
+                if validate_image_bytes(raw_bytes):
+                    return raw_bytes
+                raise ImageAIError("Dữ liệu ảnh trả về từ Gemini không hợp lệ.")
     raise LLMError("Gemini không trả về ảnh.")
 
 
@@ -176,7 +201,9 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
                 data = resp.json()
                 items = data.get("data", [])
                 if items and items[0].get("b64_json"):
-                    return base64.b64decode(items[0]["b64_json"])
+                    raw_bytes = base64.b64decode(items[0]["b64_json"])
+                    if validate_image_bytes(raw_bytes):
+                        return raw_bytes
         except Exception as e:
             logger.debug(f"Pollinations REST API failed: {e}, trying direct free endpoint...")
 
@@ -185,9 +212,9 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
     encoded = urllib.parse.quote(prompt.strip()[:350])
     direct_url = f"https://image.pollinations.ai/prompt/{encoded}?width={w}&height={h}&nologo=true"
     resp = await client.get(direct_url, timeout=TIMEOUT_S)
-    if resp.status_code == 200 and len(resp.content) > 1000:
+    if resp.status_code == 200 and validate_image_bytes(resp.content):
         return resp.content
-    raise LLMError(f"Pollinations error {resp.status_code}: Không tải được ảnh.")
+    raise LLMError(f"Pollinations error {resp.status_code}: Không tải được ảnh hợp lệ.")
 
 
 async def generate_standard(
@@ -222,14 +249,15 @@ async def generate_standard(
                     kira_key = c.get("api_key")
                     break
         if not kira_key:
-            raise ImageAIError("Chưa có API Key cho Kira AI (kiraai.vn). Vui lòng cấu hình trong Cài đặt AI.")
-        candidates.append({
-            "key_id": 0,
-            "provider": "kira",
-            "api_key": kira_key,
-            "models": [model] if model else DEFAULT_MODELS["kira"],
-            "base_url": "https://api.kiraai.vn/v1"
-        })
+            logger.warning("Chưa có API Key cho Kira AI (kiraai.vn). Tự động fallback sang các engine khả dụng khác.")
+        else:
+            candidates.append({
+                "key_id": 0,
+                "provider": "kira",
+                "api_key": kira_key,
+                "models": [model] if model else DEFAULT_MODELS["kira"],
+                "base_url": "https://api.kiraai.vn/v1"
+            })
 
     elif target_engine == "xkiro":
         xkiro_key = (
@@ -244,14 +272,15 @@ async def generate_standard(
                     xkiro_key = c.get("api_key")
                     break
         if not xkiro_key:
-            raise ImageAIError("Chưa có API Key cho xKiro (api.xkiro.com). Vui lòng cấu hình trong Cài đặt AI.")
-        candidates.append({
-            "key_id": 0,
-            "provider": "xkiro",
-            "api_key": xkiro_key,
-            "models": [model] if model else DEFAULT_MODELS["xkiro"],
-            "base_url": "https://api.xkiro.com/v1"
-        })
+            logger.warning("Chưa có API Key cho xKiro (api.xkiro.com). Tự động fallback sang các engine khả dụng khác.")
+        else:
+            candidates.append({
+                "key_id": 0,
+                "provider": "xkiro",
+                "api_key": xkiro_key,
+                "models": [model] if model else DEFAULT_MODELS["xkiro"],
+                "base_url": "https://api.xkiro.com/v1"
+            })
 
     elif target_engine == "pollinations":
         candidates.append({
@@ -326,10 +355,18 @@ async def generate_standard(
                 "base_url": "https://api.pollinations.ai/v1"
             })
 
+    # Ensure resilient fallback chain: always include Pollinations as free resilient fallback
+    if not any(c.get("provider") == "pollinations" for c in candidates):
+        candidates.append({
+            "key_id": 0,
+            "provider": "pollinations",
+            "api_key": settings.POLLINATIONS_API_KEY or "free",
+            "models": [model] if model else DEFAULT_MODELS["pollinations"],
+            "base_url": "https://api.pollinations.ai/v1"
+        })
+
     if not candidates:
-        if target_engine:
-            raise ImageAIError(f"Chưa có tài khoản hoặc API Key cho nhà cung cấp ảnh '{target_engine}'. Admin vào mục Đấu nối AI để thêm.")
-        raise ImageAIError("Chưa có tài khoản Google Gemini, OpenAI hoặc Pollinations.ai để tạo ảnh. Admin vào mục Đấu nối AI để thêm.")
+        raise ImageAIError("Chưa có tài khoản hoặc nhà cung cấp tạo ảnh khả dụng.")
 
     errors = []
     async with http_client() as client:
@@ -360,12 +397,56 @@ async def generate_standard(
                         data = await _pollinations(client, api_key, m, prompt, aspect, base_url)
                     else:
                         continue
-                    record_key_usage(key_id, success=True)
-                    return data
+                    if validate_image_bytes(data):
+                        record_key_usage(key_id, success=True)
+                        return data
+                    errors.append(f"{provider}/{m}: invalid image bytes received")
+                    record_key_usage(key_id, success=False)
                 except Exception as e:
                     errors.append(f"{provider}/{m}: {e}")
                     record_key_usage(key_id, success=False)
                     continue
+
+        # Fallback to other available providers if target engine failed
+        if target_engine and target_engine != "pollinations":
+            logger.warning(f"Initial image candidates for '{target_engine}' failed. Trying fallbacks...")
+            fallback_cands = []
+            if settings.GEMINI_API_KEY and target_engine != "gemini":
+                fallback_cands.append({
+                    "key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY,
+                    "models": DEFAULT_MODELS.get("gemini", []), "base_url": ""
+                })
+            if settings.OPENAI_API_KEY and target_engine != "openai":
+                fallback_cands.append({
+                    "key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY,
+                    "models": DEFAULT_MODELS.get("openai", []), "base_url": ""
+                })
+            fallback_cands.append({
+                "key_id": 0, "provider": "pollinations",
+                "api_key": settings.POLLINATIONS_API_KEY or "free",
+                "models": DEFAULT_MODELS.get("pollinations", []),
+                "base_url": "https://api.pollinations.ai/v1"
+            })
+            for fc in fallback_cands:
+                f_prov = fc.get("provider", "pollinations")
+                f_key = fc.get("api_key", "")
+                f_models = fc.get("models") or DEFAULT_MODELS.get(f_prov, [])
+                for fm in f_models:
+                    try:
+                        logger.info(f"Fallback image attempt: {f_prov}/{fm}")
+                        if f_prov == "gemini":
+                            fdata = await _gemini(client, f_key, fm, prompt, aspect)
+                        elif f_prov == "openai":
+                            fdata = await _openai(client, f_key, fm, prompt, aspect, fc.get("base_url", ""))
+                        elif f_prov == "pollinations":
+                            fdata = await _pollinations(client, f_key, fm, prompt, aspect, fc.get("base_url", ""))
+                        else:
+                            continue
+                        if validate_image_bytes(fdata):
+                            return fdata
+                    except Exception as fe:
+                        errors.append(f"fallback/{f_prov}/{fm}: {fe}")
+                        continue
 
     raise ImageAIError(f"Không tạo được ảnh: {' | '.join(errors[-3:])}")
 
@@ -417,6 +498,9 @@ async def generate_image(
     """Generate image and save to disk. Returns True on success."""
     try:
         data = await generate(prompt, aspect=aspect, engine=engine, model=model)
+        if not validate_image_bytes(data):
+            logger.warning("generate_image: data failed magic bytes validation")
+            return False
         out_p = Path(output_path)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(data)

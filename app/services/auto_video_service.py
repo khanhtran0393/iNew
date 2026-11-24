@@ -31,13 +31,17 @@ def _get(db: Session, key: str) -> str:
 
 
 def _set(db: Session, key: str, value: str) -> None:
-    row = db.query(AppSetting).filter_by(key=key).first()
-    if not row:
-        row = AppSetting(key=key, value=value)
-        db.add(row)
-    else:
-        row.value = value
-    db.commit()
+    try:
+        row = db.query(AppSetting).filter_by(key=key).first()
+        if not row:
+            row = AppSetting(key=key, value=value)
+            db.add(row)
+        else:
+            row.value = value
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def get_auto_video_config(db: Session) -> Dict[str, Any]:
@@ -89,6 +93,10 @@ async def create_video_for_post(post_id: int, mode: str = "manual", language: st
         db.commit()
         db.refresh(record)
         record_id = record.id
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error creating GeneratedVideo record for post #{post_id}: {e}")
+        return {"success": False, "error": str(e)}
     finally:
         db.close()
 
@@ -109,6 +117,9 @@ async def create_video_for_post(post_id: int, mode: str = "manual", language: st
                         rec.status = "failed"
                         rec.error_message = res.get("error") or "Lỗi tạo video"
                     db.commit()
+            except Exception as e_db:
+                db.rollback()
+                logger.error(f"Error updating video status for post #{post_id}: {e_db}")
             finally:
                 db.close()
             return res
@@ -121,27 +132,42 @@ async def create_video_for_post(post_id: int, mode: str = "manual", language: st
                     rec.status = "failed"
                     rec.error_message = f"Lỗi tạo video: {e}"
                     db.commit()
+            except Exception as e_db:
+                db.rollback()
+                logger.error(f"Error setting failed status for post #{post_id}: {e_db}")
             finally:
                 db.close()
             return {"success": False, "error": str(e)}
 
 
-async def run_auto_video_cycle(db: Session) -> None:
-    cfg = get_auto_video_config(db)
-    if not cfg["enabled"]:
-        return
+async def run_auto_video_cycle(db: Optional[Session] = None) -> None:
+    candidates = []
+    owns_db = False
+    active_db = db
+    if active_db is None:
+        active_db = SessionLocal()
+        owns_db = True
 
-    one_hour_ago = _utcnow() - timedelta(hours=1)
-    made_last_hour = db.query(GeneratedVideo).filter(
-        GeneratedVideo.mode == "auto",
-        GeneratedVideo.created_at >= one_hour_ago
-    ).count()
+    try:
+        cfg = get_auto_video_config(active_db)
+        if cfg["enabled"]:
+            one_hour_ago = _utcnow() - timedelta(hours=1)
+            made_last_hour = active_db.query(GeneratedVideo).filter(
+                GeneratedVideo.mode == "auto",
+                GeneratedVideo.created_at >= one_hour_ago
+            ).count()
 
-    budget = max(0, cfg["max_per_hour"] - made_last_hour)
-    if budget <= 0:
-        return
+            budget = max(0, cfg["max_per_hour"] - made_last_hour)
+            if budget > 0:
+                candidates = pick_auto_video_candidates(active_db, only_with_media=cfg["only_with_media"], limit=budget)
+        active_db.commit()
+    except Exception as e:
+        active_db.rollback()
+        logger.error(f"Error picking auto video candidates: {e}")
+    finally:
+        if owns_db:
+            active_db.close()
 
-    candidates = pick_auto_video_candidates(db, only_with_media=cfg["only_with_media"], limit=budget)
     for pid in candidates:
         logger.info(f"Auto video for post #{pid}: Start")
         res = await create_video_for_post(pid, mode="auto")
@@ -152,11 +178,12 @@ async def auto_video_worker_loop():
     logger.info("Auto video worker started (draft videos only, never auto-publishes).")
     while True:
         try:
-            db = SessionLocal()
-            try:
-                await run_auto_video_cycle(db)
-            finally:
-                db.close()
+            await run_auto_video_cycle()
+        except asyncio.CancelledError:
+            break
         except Exception as e:
             logger.error(f"Auto video worker error: {e}")
-        await asyncio.sleep(60)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            break

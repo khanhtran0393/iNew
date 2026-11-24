@@ -82,12 +82,25 @@ async def run_process_async(cmd: List[str], timeout: Optional[float] = 300.0, **
                 stdout_bytes, stderr_bytes = await proc.communicate()
         except asyncio.TimeoutError:
             try:
+                if sys.platform == "win32" and proc.returncode is None:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 proc.kill()
                 await proc.wait()
             except Exception:
                 pass
             tool_name = Path(cmd[0]).name if cmd else "Process"
             return -1, "", f"{tool_name} timed out after {timeout} seconds."
+        except asyncio.CancelledError:
+            try:
+                if sys.platform == "win32" and proc.returncode is None:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            raise
 
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")

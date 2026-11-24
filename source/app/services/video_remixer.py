@@ -202,37 +202,45 @@ async def execute_smart_video_remix(
                 str(final_mp4)
             ]
 
+        ret = -1
+        stderr = ""
         try:
-            p_res = proc.run(cmd, cwd=str(out_dir))
-            if p_res.returncode != 0 or not final_mp4.exists():
-                logger.warning(f"FFmpeg remix warning: {p_res.stderr}")
-                if not final_mp4.exists() and bg_input and os.path.exists(bg_input):
-                    proc.run([
+            ret, stdout, stderr = await proc.run_process_async(cmd, cwd=str(out_dir), timeout=300.0)
+            if ret != 0 or not final_mp4.exists() or final_mp4.stat().st_size == 0:
+                logger.warning(f"FFmpeg remix warning: {stderr}")
+                if bg_input and os.path.exists(bg_input):
+                    fb_cmd = [
                         proc.FFMPEG_BIN, "-y",
                         "-loop", "1", "-i", bg_input,
                         "-t", "3",
                         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
                         str(final_mp4)
-                    ])
-                if not final_mp4.exists():
-                    final_mp4.touch()
+                    ]
+                    await proc.run_process_async(fb_cmd, cwd=str(out_dir), timeout=60.0)
         except Exception as fe:
-            logger.warning(f"FFmpeg execution fallback: {fe}")
-            if not final_mp4.exists() and bg_input and os.path.exists(bg_input):
+            logger.warning(f"FFmpeg execution fallback error: {fe}")
+            if bg_input and os.path.exists(bg_input):
                 try:
-                    proc.run([
+                    fb_cmd = [
                         proc.FFMPEG_BIN, "-y",
                         "-loop", "1", "-i", bg_input,
                         "-t", "3",
                         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
                         str(final_mp4)
-                    ])
+                    ]
+                    await proc.run_process_async(fb_cmd, cwd=str(out_dir), timeout=60.0)
                 except Exception:
                     pass
-            if not final_mp4.exists():
-                final_mp4.touch()
+
+        if not final_mp4.exists() or final_mp4.stat().st_size == 0:
+            if final_mp4.exists():
+                try:
+                    final_mp4.unlink()
+                except Exception:
+                    pass
+            return {"ok": False, "error": f"FFmpeg video remix failed: {stderr or 'Tạo video không thành công'}"}
 
         data_root = settings.DATA_ROOT_PATH or settings.data_dir
         try:
@@ -242,23 +250,27 @@ async def execute_smart_video_remix(
 
         # Update or record into GeneratedVideo table
         from app.models import GeneratedVideo
-        rec = db.query(GeneratedVideo).filter_by(raw_post_id=post_id).first()
-        if not rec:
-            rec = GeneratedVideo(
-                raw_post_id=post_id,
-                title=hook_title,
-                output_path=rel_path,
-                duration_seconds=total_duration,
-                status="ready",
-                video_type="auto"
-            )
-            db.add(rec)
-        else:
-            rec.title = hook_title
-            rec.output_path = rel_path
-            rec.duration_seconds = total_duration
-            rec.status = "ready"
-        db.commit()
+        try:
+            rec = db.query(GeneratedVideo).filter_by(raw_post_id=post_id).first()
+            if not rec:
+                rec = GeneratedVideo(
+                    raw_post_id=post_id,
+                    title=hook_title,
+                    output_path=rel_path,
+                    duration_seconds=total_duration,
+                    status="ready",
+                    video_type="auto"
+                )
+                db.add(rec)
+            else:
+                rec.title = hook_title
+                rec.output_path = rel_path
+                rec.duration_seconds = total_duration
+                rec.status = "ready"
+            db.commit()
+        except Exception as e_db:
+            db.rollback()
+            logger.error(f"Error saving GeneratedVideo record in remixer: {e_db}")
 
         return {
             "ok": True,

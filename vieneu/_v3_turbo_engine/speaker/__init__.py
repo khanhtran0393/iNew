@@ -1,1 +1,1 @@
-"""Speaker embedding extractor."""
+"""Speaker verification and embedding extraction."""

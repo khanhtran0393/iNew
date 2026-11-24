@@ -1,4 +1,8 @@
+import os
+import json
+import base64
 import logging
+import mimetypes
 from typing import Optional, Dict, Any, List
 import httpx
 
@@ -116,8 +120,10 @@ async def complete(
     else:
         model = str(model).strip()
 
-    if not api_key and provider != "ollama":
-        return "Chưa cấu hình API Key AI trong hệ thống. Vui lòng vào Cài đặt AI để thêm key."
+    image_path = kwargs.get("image_path")
+
+    if not api_key and prov != "ollama":
+        raise LLMError(f"Chưa cấu hình API Key AI cho nhà cung cấp {prov}. Vui lòng vào Cài đặt AI để thêm key.")
 
     if prov == "gemini":
         g_model = model
@@ -129,8 +135,23 @@ async def complete(
         if not root.endswith("/v1beta"):
             root = f"{root}/v1beta"
         url = f"{root}/models/{g_model}:generateContent?key={api_key}"
+        parts: List[Dict[str, Any]] = []
+        if image_path and os.path.isfile(image_path):
+            mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+            try:
+                with open(image_path, "rb") as f:
+                    img_b64 = base64.b64encode(f.read()).decode("utf-8")
+                parts.append({
+                    "inlineData": {
+                        "mimeType": mime,
+                        "data": img_b64
+                    }
+                })
+            except Exception as e:
+                logger.warning(f"Failed to read image for Gemini vision: {e}")
+        parts.append({"text": prompt})
         payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"parts": parts}],
             "generationConfig": {
                 "temperature": temperature,
                 "maxOutputTokens": max_tokens
@@ -190,9 +211,22 @@ async def complete(
             headers["HTTP-Referer"] = "https://inew.vn"
             headers["X-Title"] = "iNew AI Studio"
 
+        user_content: Any = prompt
+        if image_path and os.path.isfile(image_path):
+            mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+            try:
+                with open(image_path, "rb") as f:
+                    img_b64 = base64.b64encode(f.read()).decode("utf-8")
+                user_content = [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img_b64}"}}
+                ]
+            except Exception as e:
+                logger.warning(f"Failed to read image for vision: {e}")
+
         payload = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": user_content}],
             "temperature": temperature,
             "max_tokens": max_tokens
         }
@@ -235,9 +269,29 @@ async def complete(
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json"
         }
+        user_content: Any = prompt
+        if image_path and os.path.isfile(image_path):
+            mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+            try:
+                with open(image_path, "rb") as f:
+                    img_b64 = base64.b64encode(f.read()).decode("utf-8")
+                user_content = [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": mime,
+                            "data": img_b64
+                        }
+                    },
+                    {"type": "text", "text": prompt}
+                ]
+            except Exception as e:
+                logger.warning(f"Failed to read image for Anthropic vision: {e}")
+
         payload = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": user_content}],
             "max_tokens": max_tokens,
             "temperature": temperature
         }

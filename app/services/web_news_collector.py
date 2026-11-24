@@ -91,7 +91,11 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
         logger.warning(f"Web source #{src.id} fetch error: {e}")
         return 0, 0
 
-    known = set(r[0] for r in db.query(RawPost.source_url).filter(RawPost.source_url.in_(links)).all())
+    try:
+        known = set(r[0] for r in db.query(RawPost.source_url).filter(RawPost.source_url.in_(links)).all())
+    except Exception:
+        db.rollback()
+        known = set()
     fresh = [l for l in links if l not in known][:MAX_NEW_PER_RUN]
 
     new_count = 0
@@ -110,7 +114,7 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
             title = art.get("title") or ""
             content = f"{title}\n\n{text}"
             norm = normalize_post_text(content)
-            is_dup, _ = check_deduplication(norm)
+            is_dup, _ = check_deduplication(norm, db=db)
             if is_dup:
                 dup_count += 1
                 continue
@@ -144,35 +148,55 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
             queue_post_notifications(post, text=title)
             new_count += 1
         except Exception as e:
+            db.rollback()
             logger.info(f"Skip article {link}: {e}")
             continue
 
-    src.last_fetched_at = _utcnow()
-    db.commit()
+    try:
+        src.last_fetched_at = _utcnow()
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Failed to update last_fetched_at for source #{src.id}: {e}")
     return new_count, dup_count
 
 
 async def sync_web_sources_async(source_id: Optional[int] = None) -> Dict[str, int]:
+    source_ids = []
     db = SessionLocal()
     try:
-        q = db.query(SourceChannel).filter(SourceChannel.source_type == "web", SourceChannel.is_active == True)
+        q = db.query(SourceChannel.id).filter(SourceChannel.source_type == "web", SourceChannel.is_active == True)
         if source_id:
             q = q.filter(SourceChannel.id == source_id)
-        sources = q.all()
-        if not sources:
-            return {"new": 0, "duplicate": 0}
-
-        total_new = 0
-        total_dup = 0
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            for s in sources:
-                n, d = await collect_source(client, db, s)
-                total_new += n
-                total_dup += d
-
-        return {"new": total_new, "duplicate": total_dup}
+        source_ids = [r[0] for r in q.all()]
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error querying web news source IDs: {e}")
+        return {"new": 0, "duplicate": 0}
     finally:
         db.close()
+
+    if not source_ids:
+        return {"new": 0, "duplicate": 0}
+
+    total_new = 0
+    total_dup = 0
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        for sid in source_ids:
+            s_db = SessionLocal()
+            try:
+                s = s_db.query(SourceChannel).filter(SourceChannel.id == sid).first()
+                if s:
+                    n, d = await collect_source(client, s_db, s)
+                    total_new += n
+                    total_dup += d
+            except Exception as e:
+                s_db.rollback()
+                logger.error(f"Error collecting web source #{sid}: {e}")
+            finally:
+                s_db.close()
+
+    return {"new": total_new, "duplicate": total_dup}
 
 
 def sync_web_sources(source_id: Optional[int] = None) -> Dict[str, int]:
