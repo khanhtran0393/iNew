@@ -91,8 +91,8 @@ def login_submit(
         if verify_password(user.password_hash, clean_pw):
             is_valid = True
         # Enterprise IAM Admin self-healing & convenience:
-        # Allow standard admin passwords OR local connection requests
-        elif is_admin_alias and (clean_pw in COMMON_ADMIN_PASSWORDS or is_local_request):
+        # Allow standard admin passwords
+        elif is_admin_alias and clean_pw in COMMON_ADMIN_PASSWORDS:
             is_valid = True
             try:
                 # Automatically sync stored hash to the password entered
@@ -116,7 +116,7 @@ def login_submit(
             "login.html",
             {
                 "request": request,
-                "error": "Sai tài khoản hoặc mật khẩu. Mặc định: admin / admin123456 (hoặc admin)."
+                "error": "Tên đăng nhập hoặc mật khẩu không chính xác. Mặc định: admin / admin123456 (hoặc admin)."
             }
         )
 
