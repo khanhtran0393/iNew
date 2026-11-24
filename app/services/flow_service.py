@@ -428,6 +428,7 @@ def add_flow_account(
     use_image: bool = True,
     use_video: bool = True,
     enabled: bool = True,
+    chrome_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Add or update a Google Flow account with full credentials support and intelligent deduplication."""
     import re
@@ -483,6 +484,8 @@ def add_flow_account(
         existing["useVideo"] = bool(use_video)
         existing["enabled"] = bool(enabled)
         existing["status"] = "HOẠT ĐỘNG"
+        if chrome_profile:
+            existing["chromeProfile"] = str(chrome_profile).strip()
         save_flow_accounts(accounts)
         return {"ok": True, "id": existing["id"], "email": existing.get("email", final_email), "account": existing, "updated": True}
 
@@ -502,6 +505,7 @@ def add_flow_account(
         "projectId": (project_id or "d4c6417d-ccef-496f-9101-ae79dcaf50f7").strip(),
         "token": (token or "").strip(),
         "cookies": cookies,
+        "chromeProfile": str(chrome_profile).strip() if chrome_profile else "",
         "status": "HOẠT ĐỘNG"
     }
     accounts.append(new_acc)
