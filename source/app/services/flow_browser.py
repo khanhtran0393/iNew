@@ -61,10 +61,10 @@ SCENE_TAIL_FLAG = 4
 CTX_ENTITY_TYPE = 22
 
 CHROME_CANDIDATES = [
-    Path(os.path.expandvars(r"%APPDATA%\AI Video Studio Independent\cft\chrome-win64\chrome.exe")),
     Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-    Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
     Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")),
+    Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+    Path(os.path.expandvars(r"%APPDATA%\AI Video Studio Independent\cft\chrome-win64\chrome.exe")),
 ]
 
 # Chrome flags that hide automation traces and ensure generation NEVER steals user focus or tabs.

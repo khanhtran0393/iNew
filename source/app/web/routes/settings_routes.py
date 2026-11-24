@@ -1,7 +1,10 @@
 import time
+import logging
 import httpx
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
+
+logger = logging.getLogger("inew.settings_routes")
 from fastapi import APIRouter, Request, Depends, Form, HTTPException, Body
 from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy.orm import Session
