@@ -104,7 +104,7 @@ def change_own_password(
 ):
     if new_password != new_password_confirm:
         return RedirectResponse(url="/change-password?err=M%E1%BA%ADt+kh%E1%BA%A9u+nh%E1%BA%ADp+l%E1%BA%A1i+kh%C3%B4ng+kh%E1%BB%9Bp", status_code=303)
-    if not verify_password(old_password, user.password_hash):
+    if not verify_password(user.password_hash, old_password):
         return RedirectResponse(url="/change-password?err=M%E1%BA%ADt+kh%E1%BA%A9u+c%C5%A9+kh%C3%B4ng+%C4%91%C3%BAng", status_code=303)
 
     user.password_hash = hash_password(new_password)

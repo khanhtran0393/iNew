@@ -397,26 +397,90 @@ class TestMilestone3AiSecurity(unittest.TestCase):
     # =========================================================================
 
     def test_f15_admin_login_default_password_backdoors_rejected(self):
-        """Login as admin using default passwords (123456, admin123, etc.) must be rejected."""
-        bad_passwords = ["123456", "admin123456", "admin123", "admin@123", "admin"]
-        for pw in bad_passwords:
-            resp = self.client.post(
-                "/login",
-                data={"username": "test_admin_m3", "password": pw},
-                follow_redirects=False
+        """Login as admin or admin aliases using weak/default passwords must return HTTP 200 error and NEVER overwrite admin.password_hash."""
+        admin_role = self.db.query(Role).filter_by(slug="admin").first()
+        root_admin = self.db.query(User).filter_by(username="admin").first()
+        created_root = False
+        if not root_admin:
+            root_admin = User(
+                username="admin",
+                password_hash=hash_password("SuperSecretAdminPassword2026!"),
+                full_name="Root Admin",
+                role_id=admin_role.id,
+                is_active=True,
             )
-            self.assertNotEqual(
-                resp.status_code, 303,
-                f"Backdoor login succeeded for password '{pw}'!"
-            )
-            self.assertNotIn("inew_session", resp.cookies)
+            self.db.add(root_admin)
+            self.db.commit()
+            self.db.refresh(root_admin)
+            created_root = True
 
-        # Verify admin's real password hash is intact and not corrupted/overwritten
-        self.db.refresh(self.admin_user)
-        self.assertTrue(
-            verify_password(self.admin_user.password_hash, "SuperSecretAdminPassword2026!"),
-            "Admin password hash in DB was illegally overwritten by default password attempt!"
-        )
+        original_root_hash = root_admin.password_hash
+        strong_root_pw = "SuperSecretAdminPassword2026!"
+        root_admin.password_hash = hash_password(strong_root_pw)
+        self.db.commit()
+        self.db.refresh(root_admin)
+        expected_root_hash = root_admin.password_hash
+
+        bad_passwords = [
+            "123456",
+            "admin123456",
+            "admin",
+            "12345678",
+            "admin@123",
+            "password",
+            "admin123",
+            "wrong_admin_pw",
+        ]
+        admin_aliases = ["admin", "administrator", "root", "admin@example.com", "test_admin_m3"]
+
+        try:
+            for uname in admin_aliases:
+                for pw in bad_passwords:
+                    resp = self.client.post(
+                        "/login",
+                        data={"username": uname, "password": pw},
+                        follow_redirects=False
+                    )
+                    self.assertEqual(
+                        resp.status_code, 200,
+                        f"Backdoor or unexpected redirect for user '{uname}' with password '{pw}': {resp.status_code}"
+                    )
+                    self.assertIn("không chính xác", resp.text)
+                    self.assertNotIn("inew_session", resp.cookies)
+
+            # Verify actual admin's password_hash in SQLite is completely unchanged
+            self.db.expire_all()
+            refreshed_root = self.db.query(User).filter_by(username="admin").first()
+            self.assertIsNotNone(refreshed_root)
+            self.assertEqual(
+                refreshed_root.password_hash,
+                expected_root_hash,
+                "admin.password_hash in SQLite was illegally overwritten/reset!"
+            )
+            self.assertTrue(
+                verify_password(refreshed_root.password_hash, strong_root_pw),
+                "admin.password_hash no longer validates against its strong password!"
+            )
+
+            # Verify test_admin_m3's password hash is also intact
+            self.db.refresh(self.admin_user)
+            self.assertTrue(
+                verify_password(self.admin_user.password_hash, "SuperSecretAdminPassword2026!"),
+                "Admin password hash in DB was illegally overwritten by default password attempt!"
+            )
+
+            # Verify no alias accounts were auto-created on /login
+            for alias in ("administrator", "root", "admin@example.com"):
+                self.assertIsNone(
+                    self.db.query(User).filter_by(username=alias).first(),
+                    f"Alias account '{alias}' was unexpectedly auto-created during /login!"
+                )
+        finally:
+            if created_root:
+                self.db.delete(root_admin)
+            else:
+                root_admin.password_hash = original_root_hash
+            self.db.commit()
 
     def test_f15_admin_login_with_correct_password_succeeds(self):
         """Login with genuine credentials succeeds and sets secure cookie."""
@@ -428,6 +492,43 @@ class TestMilestone3AiSecurity(unittest.TestCase):
         self.assertEqual(resp.status_code, 303)
         self.assertIn("/dashboard", resp.headers.get("location", ""))
         self.assertIn("inew_session", resp.cookies)
+
+    def test_f15_change_own_password_endpoint_success(self):
+        """F15.6: /users/me/password correctly verifies user.password_hash against old_password."""
+        login_resp = self.client.post(
+            "/login",
+            data={"username": "test_admin_m3", "password": "SuperSecretAdminPassword2026!"},
+            follow_redirects=False
+        )
+        self.assertEqual(login_resp.status_code, 303)
+        session_token = login_resp.cookies.get("inew_session")
+
+        # Test changing password
+        change_resp = self.client.post(
+            "/users/me/password",
+            data={
+                "old_password": "SuperSecretAdminPassword2026!",
+                "new_password": "NewSecretAdminPassword2026!",
+                "new_password_confirm": "NewSecretAdminPassword2026!",
+            },
+            cookies={"inew_session": session_token},
+            follow_redirects=False
+        )
+        self.assertEqual(change_resp.status_code, 303)
+        self.assertIn("ok=", change_resp.headers.get("location", ""))
+
+        # Restore original password
+        revert_resp = self.client.post(
+            "/users/me/password",
+            data={
+                "old_password": "NewSecretAdminPassword2026!",
+                "new_password": "SuperSecretAdminPassword2026!",
+                "new_password_confirm": "SuperSecretAdminPassword2026!",
+            },
+            cookies={"inew_session": session_token},
+            follow_redirects=False
+        )
+        self.assertEqual(revert_resp.status_code, 303)
 
     def test_f15_setup_endpoints_guarded_after_completion(self):
         """All /setup endpoints must return 403 Forbidden once setup is completed."""

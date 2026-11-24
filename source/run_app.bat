@@ -17,8 +17,12 @@ if exist ".\.env.example" (
 )
 
 set "PYTHON_EXE=python"
-if exist "venv\Scripts\python.exe" (
+if exist ".venv\Scripts\python.exe" (
+    set "PYTHON_EXE=.venv\Scripts\python.exe"
+) else if exist "venv\Scripts\python.exe" (
     set "PYTHON_EXE=venv\Scripts\python.exe"
+) else if exist "..\.venv\Scripts\python.exe" (
+    set "PYTHON_EXE=..\.venv\Scripts\python.exe"
 ) else if exist "..\venv\Scripts\python.exe" (
     set "PYTHON_EXE=..\venv\Scripts\python.exe"
 )
