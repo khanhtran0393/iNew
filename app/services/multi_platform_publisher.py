@@ -60,6 +60,13 @@ async def publish_video_to_telegram(post: RawPost, target: PublishTarget, video_
             db.commit()
         return False, msg
 
+    target_chat: Any = chat_id
+    if isinstance(chat_id, str) and not chat_id.startswith("@"):
+        try:
+            target_chat = int(chat_id)
+        except ValueError:
+            target_chat = chat_id
+
     caption = build_telegram_caption(post, target, script_data)
     try:
         from aiogram import Bot
@@ -68,7 +75,7 @@ async def publish_video_to_telegram(post: RawPost, target: PublishTarget, video_
         try:
             video_file = FSInputFile(video_abs_path)
             sent = await bot.send_video(
-                chat_id=chat_id,
+                chat_id=target_chat,
                 video=video_file,
                 caption=caption,
                 parse_mode="HTML",

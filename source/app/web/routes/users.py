@@ -32,8 +32,30 @@ def users_view(
 
 @router.get("/users/change-password")
 @router.get("/change-password")
-def change_password_page(request: Request, user: User = Depends(get_current_user)):
-    return templates.TemplateResponse("change_password.html", {"request": request, "current_user": user})
+def change_password_page(
+    request: Request,
+    tg_token: Optional[str] = None,
+    err: Optional[str] = None,
+    ok: Optional[str] = None,
+    user: User = Depends(get_current_user)
+):
+    tg_link = None
+    tg_ttl = 30
+    if tg_token:
+        from app.config import settings
+        bot_user = getattr(settings, "TELEGRAM_BOT_USERNAME", "") or "iNew_bot"
+        tg_link = f"https://t.me/{bot_user}?start={tg_token}"
+    return templates.TemplateResponse(
+        "change_password.html",
+        {
+            "request": request,
+            "current_user": user,
+            "error": err,
+            "success": ok,
+            "tg_link": tg_link,
+            "tg_ttl": tg_ttl,
+        }
+    )
 
 
 @router.post("/users/create")
@@ -41,23 +63,29 @@ def create_user(
     username: str = Form(...),
     password: str = Form(...),
     full_name: str = Form(""),
-    role: str = Form("editor"),
+    role_slug: Optional[str] = Form(None),
+    role: Optional[str] = Form(None),
+    telegram_user_id: Optional[str] = Form(None),
     user: User = Depends(require_roles(["admin"])),
     db: Session = Depends(get_db)
 ):
     u_clean = username.strip().lower()
     existing = db.query(User).filter(User.username == u_clean).first()
     if not existing and u_clean and password:
-        role_slug = role.strip().lower()
-        role_obj = db.query(Role).filter_by(slug=role_slug).first()
+        slug = (role_slug or role or "editor").strip().lower()
+        role_obj = db.query(Role).filter_by(slug=slug).first()
         if not role_obj:
             role_obj = db.query(Role).filter_by(slug="editor").first()
         role_id = role_obj.id if role_obj else 2
+        tg_uid = (telegram_user_id or "").strip() or None
+        tg_id = int(tg_uid) if tg_uid and tg_uid.lstrip("-").isdigit() else None
         new_u = User(
             username=u_clean,
             password_hash=hash_password(password),
             full_name=full_name.strip() or u_clean,
             role_id=role_id,
+            telegram_id=tg_id,
+            telegram_user_id=tg_uid,
             is_active=True
         )
         db.add(new_u)
@@ -96,15 +124,19 @@ def reset_user_password(
 
 @router.post("/users/me/password")
 def change_own_password(
-    old_password: str = Form(...),
+    old_password: Optional[str] = Form(None),
+    current_password: Optional[str] = Form(None),
     new_password: str = Form(...),
-    new_password_confirm: str = Form(...),
+    new_password_confirm: Optional[str] = Form(None),
+    confirm_password: Optional[str] = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    if new_password != new_password_confirm:
+    curr_pass = old_password if old_password is not None else (current_password or "")
+    conf_pass = new_password_confirm if new_password_confirm is not None else (confirm_password or "")
+    if new_password != conf_pass:
         return RedirectResponse(url="/change-password?err=M%E1%BA%ADt+kh%E1%BA%A9u+nh%E1%BA%ADp+l%E1%BA%A1i+kh%C3%B4ng+kh%E1%BB%9Bp", status_code=303)
-    if not verify_password(user.password_hash, old_password):
+    if not verify_password(user.password_hash, curr_pass):
         return RedirectResponse(url="/change-password?err=M%E1%BA%ADt+kh%E1%BA%A9u+c%C5%A9+kh%C3%B4ng+%C4%91%C3%BAng", status_code=303)
 
     user.password_hash = hash_password(new_password)
@@ -114,13 +146,21 @@ def change_own_password(
 
 @router.post("/users/me/telegram-link")
 def link_own_telegram(
-    telegram_user_id: str = Form(...),
+    telegram_user_id: Optional[str] = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    user.telegram_user_id = telegram_user_id.strip()
-    db.commit()
-    return RedirectResponse(url="/change-password?ok=%C4%90%C3%A3+li%C3%AAn+k%E1%BA%BFt+Telegram", status_code=303)
+    if telegram_user_id and telegram_user_id.strip():
+        tid_str = telegram_user_id.strip()
+        user.telegram_user_id = tid_str
+        if tid_str.lstrip("-").isdigit():
+            user.telegram_id = int(tid_str)
+        db.commit()
+        return RedirectResponse(url="/change-password?ok=%C4%90%C3%A3+li%C3%AAn+k%E1%BA%BFt+Telegram", status_code=303)
+    else:
+        from app.services.staff_notify import create_link_token
+        tok = create_link_token(user.id)
+        return RedirectResponse(url=f"/change-password?tg_token={tok}", status_code=303)
 
 
 @router.post("/users/me/telegram-unlink")
@@ -129,5 +169,6 @@ def unlink_own_telegram(
     db: Session = Depends(get_db)
 ):
     user.telegram_user_id = None
+    user.telegram_id = None
     db.commit()
     return RedirectResponse(url="/change-password?ok=%C4%90%C3%A3+h%E1%BB%A7y+li%C3%AAn+k%E1%BA%BFt+Telegram", status_code=303)

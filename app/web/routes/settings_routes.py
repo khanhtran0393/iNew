@@ -852,6 +852,43 @@ def telegram_settings_page(
     })
 
 
+@router.post("/settings/telegram/api")
+def settings_telegram_api_save(
+    api_id: str = Form(...),
+    api_hash: str = Form(...),
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    for key, val in [("telegram_api_id", api_id.strip()), ("telegram_api_hash", api_hash.strip())]:
+        row = db.query(AppSetting).filter_by(key=key).first()
+        if not row:
+            db.add(AppSetting(key=key, value=val))
+        else:
+            row.value = val
+    db.commit()
+    settings.TELEGRAM_API_ID = api_id.strip()
+    settings.TELEGRAM_API_HASH = api_hash.strip()
+    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C3%A3+l%C6%B0u+c%E1%BA%A5u+h%C3%ACnh+API+Telegram", status_code=303)
+
+
+@router.post("/settings/telegram/bot")
+def settings_telegram_bot_save(
+    bot_token: str = Form(...),
+    public_base_url: Optional[str] = Form(""),
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    for key, val in [("telegram_bot_token", bot_token.strip()), ("public_base_url", (public_base_url or "").strip())]:
+        row = db.query(AppSetting).filter_by(key=key).first()
+        if not row:
+            db.add(AppSetting(key=key, value=val))
+        else:
+            row.value = val
+    db.commit()
+    settings.TELEGRAM_BOT_TOKEN = bot_token.strip()
+    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C3%A3+k%E1%BA%BFt+n%E1%BB%91i+Bot+th%C3%A0nh+c%C3%B4ng", status_code=303)
+
+
 @router.post("/settings/telegram/send-code")
 async def settings_telegram_send_code(phone: str = Form(...)):
     api_id = int(settings.TELEGRAM_API_ID or 0)

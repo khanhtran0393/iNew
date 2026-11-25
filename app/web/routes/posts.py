@@ -12,6 +12,7 @@ from app.models import RawPost, SourceChannel, Topic, User, WorkflowStatus, RawP
 from app.web.templating import templates
 from app.web.auth import get_current_user
 from app.services.editorial_workflow import claim_post_atomic, update_post_status
+from app.services.multi_platform_publisher import PUBLISHABLE_STATUSES
 
 router = APIRouter(prefix="", tags=["posts"])
 
@@ -29,17 +30,23 @@ def news_feed_view(
     assignee: str = Query(""),
     status: str = Query(""),
     source_id: str = Query(""),
+    topic_id: str = Query(""),
     media: str = Query(""),
     q: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    from app.models import TopicSource
     query = db.query(RawPost)
 
     if assignee == "me":
         query = query.filter(RawPost.assigned_to == user.id)
     elif assignee == "none":
         query = query.filter(RawPost.assigned_to.is_(None))
+    elif assignee and assignee.isdigit():
+        query = query.filter(RawPost.assigned_to == int(assignee))
 
     if status and status != "all":
         if status == "active":
@@ -56,8 +63,37 @@ def news_feed_view(
             query = query.filter(RawPost.workflow_status == status)
         else:
             query = query.filter((RawPost.status == status) | (RawPost.workflow_status == status))
+
     if source_id and source_id.isdigit():
         query = query.filter(RawPost.source_channel_id == int(source_id))
+
+    t_id = int(topic_id) if topic_id and topic_id.isdigit() else None
+    if t_id:
+        topic_srcs = db.query(TopicSource.source_channel_id).filter_by(topic_id=t_id).all()
+        src_ids = [ts[0] for ts in topic_srcs]
+        if src_ids:
+            query = query.filter(RawPost.source_channel_id.in_(src_ids))
+        else:
+            query = query.filter(RawPost.source_channel_id == -1)
+
+    if media == "yes":
+        query = query.filter(RawPost.has_media)
+    elif media == "no":
+        query = query.filter(~RawPost.has_media)
+
+    if date_from:
+        try:
+            d_from = datetime.fromisoformat(date_from).replace(tzinfo=timezone.utc)
+            query = query.filter(RawPost.created_at >= d_from)
+        except Exception:
+            pass
+    if date_to:
+        try:
+            d_to = datetime.fromisoformat(date_to).replace(tzinfo=timezone.utc) + timedelta(days=1)
+            query = query.filter(RawPost.created_at < d_to)
+        except Exception:
+            pass
+
     if q.strip():
         query = query.filter(RawPost.title.contains(q.strip()) | RawPost.original_text.contains(q.strip()))
 
@@ -70,10 +106,11 @@ def news_feed_view(
         "assignee": assignee,
         "status": status,
         "source_id": source_id,
+        "topic_id": topic_id,
         "media": media,
         "q": q,
-        "date_from": "",
-        "date_to": "",
+        "date_from": date_from,
+        "date_to": date_to,
     }
 
     def page_qs(target_page: int) -> str:
@@ -108,6 +145,8 @@ def news_feed_view(
         "sources": sources,
         "topics": topics,
         "users": users,
+        "staff": users,
+        "selected_topic_id": t_id,
     })
 
 
@@ -160,6 +199,7 @@ def post_detail_view(
     can_edit = can_work
     can_approve = is_lead
     can_assign = is_lead
+    can_publish = (post.status in PUBLISHABLE_STATUSES) or (post.workflow_status in PUBLISHABLE_STATUSES)
 
     status_labels = {
         "new": "Tin Mới",
@@ -196,6 +236,7 @@ def post_detail_view(
         "status_labels": status_labels,
         "can_approve": can_approve,
         "can_assign": can_assign,
+        "can_publish": can_publish,
         "can_edit": can_edit,
         "can_work": can_work,
         "is_owner": is_owner,
@@ -225,13 +266,30 @@ def claim_post_action(post_id: int, user: User = Depends(get_current_user)):
 
 
 @router.post("/posts/{post_id}/status")
-def update_status_action(post_id: int, status: str = Form(...), user: User = Depends(get_current_user)):
+async def update_status_action(
+    post_id: int,
+    status: str = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     update_post_status(post_id, status, user_id=user.id)
+    post = db.query(RawPost).filter(RawPost.id == post_id).first()
+    if post and post.assigned_to and post.assigned_to != user.id:
+        assigned_user = db.query(User).filter(User.id == post.assigned_to).first()
+        if assigned_user and assigned_user.telegram_id:
+            try:
+                from app.services.staff_notify import notify_user
+                await notify_user(
+                    assigned_user,
+                    f"📌 [Cập Nhật Trạng Thái] Bài #{post.id} ({post.title or ''}) đã chuyển sang: {status} bởi {user.username}."
+                )
+            except Exception:
+                pass
     return RedirectResponse(url=f"/posts/{post_id}", status_code=303)
 
 
 @router.post("/posts/{post_id}/assign")
-def assign_post_action(
+async def assign_post_action(
     post_id: int,
     assignee_id: int = Form(...),
     notes: Optional[str] = Form(None),
@@ -254,6 +312,17 @@ def assign_post_action(
         )
         db.add(audit)
         db.commit()
+
+        assignee = db.query(User).filter(User.id == assignee_id).first()
+        if assignee and assignee.telegram_id:
+            try:
+                from app.services.staff_notify import notify_user
+                await notify_user(
+                    assignee,
+                    f"📋 [Phân Công Bài Viết] Bạn được giao biên tập bài #{post.id}: {post.title or post.cleaned_text[:80] or ''}"
+                )
+            except Exception:
+                pass
     return RedirectResponse(url=f"/posts/{post_id}", status_code=303)
 
 

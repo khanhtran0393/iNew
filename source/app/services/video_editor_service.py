@@ -125,7 +125,7 @@ def render_custom_edited_video(spec: dict) -> Path:
     out_dir = settings.final_outputs_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     post_id = spec.get("post_id", 0)
-    out_path = out_dir / f"custom_{post_id}.mp4"
+    out_path = Path(spec.get("output_path")) if spec.get("output_path") else (out_dir / f"custom_{post_id}.mp4")
 
     aspect = spec.get("aspect_ratio", "9:16")
     w, h = FRAME_SIZES.get(aspect, (1080, 1920))
@@ -142,12 +142,16 @@ def render_custom_edited_video(spec: dict) -> Path:
     source_media = spec.get("source_media") or []
     audio_path = spec.get("voiceover_audio")
 
+    custom_layers = spec.get("layers") or []
+    base_overlay = {"png": str(overlay_png), "start": 0.0, "end": 999.0, "width": w, "height": h, "x": 0, "y": 0}
+    combined_layers = [base_overlay] + [l for l in custom_layers if isinstance(l, dict)]
+
     return render_layered_video(
         source_media=source_media,
         voiceover_audio=audio_path,
         output_mp4=out_path,
         aspect_ratio=aspect,
-        layers=[{"png": str(overlay_png), "start": 0.0, "end": 999.0, "width": w, "height": h}]
+        layers=combined_layers
     )
 
 
@@ -180,17 +184,45 @@ def render_layered_video(
     if not base_input:
         base_input = str(create_editor_overlay_graphic(w, h))
 
+    is_video_input = any(base_input.lower().endswith(ext) for ext in [".mp4", ".mov", ".avi", ".mkv", ".webm"])
+
+    # Composite layers onto base image if layers exist and input is an image
+    if layers and base_input and os.path.exists(base_input) and not is_video_input:
+        try:
+            from PIL import Image
+            base_img = Image.open(base_input).convert("RGBA")
+            if base_img.width != w or base_img.height != h:
+                base_img = base_img.resize((w, h), Image.Resampling.LANCZOS)
+            for lay in layers:
+                png_path = lay.get("png")
+                if png_path and os.path.exists(png_path):
+                    layer_img = Image.open(png_path).convert("RGBA")
+                    lx = int(lay.get("x", 0))
+                    ly = int(lay.get("y", 0))
+                    lw = lay.get("width")
+                    lh = lay.get("height")
+                    if lw and lh and (layer_img.width != int(lw) or layer_img.height != int(lh)):
+                        layer_img = layer_img.resize((int(lw), int(lh)), Image.Resampling.LANCZOS)
+                    base_img.paste(layer_img, (lx, ly), layer_img)
+            composed_path = output_mp4.parent / f"composed_{output_mp4.stem}.png"
+            base_img.save(composed_path, "PNG")
+            base_input = str(composed_path)
+        except Exception as e_comp:
+            logger.warning(f"Failed to pre-composite layers with PIL: {e_comp}")
+
+    loop_flag = ["-stream_loop", "-1"] if is_video_input else ["-loop", "1"]
+
     # If voiceover audio exists
     if voiceover_audio and os.path.exists(voiceover_audio):
         cmd = [
             proc.FFMPEG_BIN,
             "-y",
-            "-loop", "1",
+            *loop_flag,
             "-i", base_input,
             "-i", str(voiceover_audio),
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
             "-c:v", "libx264",
-            "-tune", "stillimage",
+            "-tune", "stillimage" if not is_video_input else "film",
             "-c:a", "aac",
             "-b:a", "192k",
             "-shortest",
@@ -200,7 +232,7 @@ def render_layered_video(
         cmd = [
             proc.FFMPEG_BIN,
             "-y",
-            "-loop", "1",
+            *loop_flag,
             "-i", base_input,
             "-t", "5",
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",

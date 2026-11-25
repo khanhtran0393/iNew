@@ -85,6 +85,7 @@ class ImageSearchRequest(BaseModel):
 class ImageDownloadRequest(BaseModel):
     image_url: str
     output_path: str
+    post_id: Optional[int] = None
 
 
 class PostIdRequest(BaseModel):
@@ -107,9 +108,13 @@ class VideoRequest(BaseModel):
 
 class EditorVoiceoverRequest(BaseModel):
     post_id: Optional[int] = None
-    text: str
+    text: Optional[str] = None
+    voiceover_text: Optional[str] = None
     voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
+    voice_key: Optional[str] = None
     speed: Optional[float] = 1.0
+    voice_speed: Optional[float] = None
+    language: Optional[str] = "vi"
 
 
 class CustomVideoRenderRequest(BaseModel):
@@ -117,7 +122,7 @@ class CustomVideoRenderRequest(BaseModel):
     layers: Optional[List[Dict[str, Any]]] = None
     media_paths: Optional[List[str]] = None
     image_paths: Optional[List[str]] = None
-    framing: Optional[str] = "fit"
+    framing: Optional[Any] = "fit"
     aspect_ratio: Optional[str] = "9:16"
     header_text: Optional[str] = "BẢN TIN NÓNG 24H"
     headline_text: Optional[str] = ""
@@ -130,13 +135,24 @@ class CustomVideoRenderRequest(BaseModel):
     end_time: Optional[float] = None
     language: Optional[str] = "vi"
     voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
+    voice_key: Optional[str] = None
+    voiceover_text: Optional[str] = None
+    voice_speed: Optional[float] = 1.0
+    voiceover_path: Optional[str] = None
+    voiceover_audio: Optional[str] = None
+    audio_path: Optional[str] = None
+    background: Optional[str] = None
+    background_asset: Optional[str] = None
+    project: Optional[Dict[str, Any]] = None
 
 
 class PublishVideoRequest(BaseModel):
     post_id: int
-    video_rel_path: str
+    video_rel_path: Optional[str] = None
+    video_path: Optional[str] = None
     target_ids: List[int]
     script_data: Optional[Dict[str, Any]] = None
+    script: Optional[Dict[str, Any]] = None
 
 
 class ExtractVoiceoverRequest(BaseModel):
@@ -430,7 +446,11 @@ def ai_history_endpoint(post_id: int, user: User = Depends(get_current_user), db
 @router.post("/api/posts/{post_id}/fetch-article")
 async def fetch_article_endpoint(post_id: int, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     res = await fetch_article_for_post(post_id)
-    return res
+    return {
+        "ok": bool(res),
+        "success": bool(res),
+        "message": "Đã lấy toàn văn bài viết thành công" if res else "Không trích được nội dung bài (trang video, chặn truy cập hoặc cần đăng nhập)"
+    }
 
 
 # 3. Media Management
@@ -441,7 +461,7 @@ async def fetch_media_endpoint(req: PostIdRequest, user: User = Depends(require_
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     from app.services.media_fetcher import download_media_for_post
     await download_media_for_post(post.id)
-    return {"ok": True, "message": "Đã hoàn thành nạp media gốc"}
+    return {"ok": True, "success": True, "message": "Đã hoàn thành nạp media gốc"}
 
 
 @router.post("/api/media/{item_id}/download-from-source")
@@ -450,8 +470,26 @@ async def redownload_media_item(item_id: int, user: User = Depends(require_edito
     if not item:
         raise HTTPException(status_code=404, detail="Không tìm thấy mục media")
     from app.services.media_fetcher import download_media_file
-    ok = await download_media_file(item.url, item.local_path)
-    return {"ok": ok}
+    from app.services.media_storage import prepare_media_target_path
+
+    url = item.url or getattr(item, "remote_url", None) or (item.local_path if str(item.local_path or "").startswith("http") else None)
+    if not url:
+        return {"ok": False, "success": False, "error": "Mục media không có địa chỉ tải từ xa"}
+
+    curr_path = str(item.local_path or "")
+    if not curr_path or curr_path.startswith("http"):
+        ext = ".mp4" if item.media_type == "video" else ".jpg"
+        tgt_path = prepare_media_target_path(item.raw_post_id, f"media_{item.id}{ext}")
+    else:
+        tgt_path = Path(curr_path)
+
+    ok = await download_media_file(url, str(tgt_path))
+    if ok and tgt_path.exists():
+        item.local_path = str(tgt_path)
+        item.file_size_bytes = tgt_path.stat().st_size
+        db.commit()
+        return {"ok": True, "success": True, "local_path": str(tgt_path)}
+    return {"ok": False, "success": False, "error": "Không thể tải tệp tin từ nguồn"}
 
 
 # 4. AI Media & Vision OCR
@@ -520,6 +558,28 @@ async def ai_media_endpoint(req: AiMediaRequest, user: User = Depends(require_ed
     }
     _AI_MEDIA_JOBS[job_id] = job_data
 
+    # Persist AI media analysis to ActionLog for reload persistence
+    try:
+        log_entry = ActionLog(
+            user_id=user.id if user else None,
+            action="ai_media",
+            entity_type="raw_post",
+            entity_id=req.post_id,
+            message=job_data["label"],
+            details=json.dumps({
+                "job_id": job_id,
+                "label": job_data["label"],
+                "media_item_id": req.media_item_id or req.media_id,
+                "status": "completed",
+                "result": job_data["result"],
+                "result_file": media_file_path
+            }, ensure_ascii=False)
+        )
+        db.add(log_entry)
+        db.commit()
+    except Exception as e_log:
+        logger.warning(f"Failed to log ai_media action: {e_log}")
+
     return {
         "ok": True,
         "success": True,
@@ -541,8 +601,33 @@ def ai_media_job_status(job_id: str, user: User = Depends(get_current_user)):
 
 @router.get("/api/posts/{post_id}/ai-media-history")
 def ai_media_history_endpoint(post_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    logs = db.query(ActionLog).filter(
+        ActionLog.entity_type == "raw_post",
+        ActionLog.entity_id == post_id,
+        ActionLog.action == "ai_media"
+    ).order_by(ActionLog.id.desc()).all()
+    items = []
+    for l in logs:
+        try:
+            payload = json.loads(l.details) if l.details else {}
+            items.append({
+                "id": l.id,
+                "label": payload.get("label", l.message or "AI Xem Ảnh"),
+                "media_item_id": payload.get("media_item_id"),
+                "created_at": l.created_at.isoformat() if l.created_at else "",
+                "status": payload.get("status", "completed"),
+                "result": payload.get("result", ""),
+                "result_file": payload.get("result_file")
+            })
+        except Exception:
+            pass
     media_items = db.query(RawPostMedia).filter_by(raw_post_id=post_id).all()
-    return {"ok": True, "media": [{"id": m.id, "type": m.media_type, "path": m.local_path} for m in media_items]}
+    return {
+        "ok": True,
+        "success": True,
+        "items": items,
+        "media": [{"id": m.id, "type": m.media_type, "path": m.local_path} for m in media_items]
+    }
 
 
 # 5. Video Production & Remix
@@ -556,6 +641,11 @@ async def produce_video_endpoint(req: VideoRequest, user: User = Depends(require
         language=req.language or "vi",
         aspect_ratio=req.aspect_ratio or "9:16"
     )
+    if isinstance(res, dict):
+        if "ok" in res and "success" not in res:
+            res["success"] = res["ok"]
+        elif "success" in res and "ok" not in res:
+            res["ok"] = res["success"]
     return res
 
 
@@ -567,6 +657,11 @@ async def remix_video_endpoint(req: VideoRequest, user: User = Depends(require_e
         aspect_ratio=req.aspect_ratio or "9:16",
         voice_key=req.voice
     )
+    if isinstance(res, dict):
+        if "ok" in res and "success" not in res:
+            res["success"] = res["ok"]
+        elif "success" in res and "ok" not in res:
+            res["ok"] = res["success"]
     return res
 
 
@@ -684,6 +779,9 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
     )
 
     if res.get("success"):
+        res["video_url"] = res.get("video_url") or f"/media/download?path={quote(str(res.get('file_path', '')))}"
+        res["download_url"] = res.get("download_url") or f"/media/download?path={quote(str(res.get('file_path', '')))}"
+        res["duration"] = res.get("duration") or res.get("duration_seconds", 0.0)
         res["pipeline_steps"] = [
             "1. AI viết kịch bản tích hợp chuẩn 5W1H & Tháp ngược",
             f"2. Bóc tách lời bình sạch & TTS giọng đọc ({default_voice})",
@@ -729,10 +827,25 @@ async def video_editor_voiceover_endpoint(req: EditorVoiceoverRequest, user: Use
     out_dir = Path("data/outputs")
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / f"voiceover_editor_{int(datetime.now().timestamp())}.mp3"
-    ok = await synthesize_to_file(req.text, req.voice or "edge:vi-VN-HoaiMyNeural", out_file, req.speed or 1.0)
+    spoken_text = req.voiceover_text or req.text or ""
+    if not spoken_text.strip():
+        raise HTTPException(status_code=400, detail="Vui lòng cung cấp nội dung giọng đọc")
+    chosen_voice = req.voice_key or req.voice or "edge:vi-VN-HoaiMyNeural"
+    chosen_speed = req.voice_speed or req.speed or 1.0
+    ok = await synthesize_to_file(spoken_text.strip(), chosen_voice, out_file, chosen_speed)
     if not ok or not out_file.exists():
         raise HTTPException(status_code=500, detail="Không thể tạo voiceover")
-    return {"ok": True, "audio_url": f"/media/download?path={quote(str(out_file))}", "audio_path": str(out_file)}
+    from app.services.video_remixer import get_media_duration_seconds
+    dur = get_media_duration_seconds(out_file)
+    v_url = f"/media/download?path={quote(str(out_file))}"
+    return {
+        "ok": True,
+        "success": True,
+        "duration": dur,
+        "duration_seconds": dur,
+        "audio_url": v_url,
+        "audio_path": str(out_file)
+    }
 
 
 @router.post("/api/video-editor/render")
@@ -746,33 +859,96 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
         extracted_images.extend(req.media_paths)
     if req.image_paths:
         extracted_images.extend(req.image_paths)
+    if req.background_asset:
+        cand = Path(req.background_asset)
+        if not cand.is_absolute():
+            data_root = settings.DATA_ROOT_PATH or settings.data_dir
+            cand = data_root / req.background_asset
+        if cand.exists():
+            extracted_images.append(str(cand))
+
+    stored_layers = []
     if req.layers:
-        for lay in req.layers:
-            src = lay.get("src") or lay.get("image_url") or lay.get("path")
-            if src and isinstance(src, str):
-                extracted_images.append(src)
+        try:
+            from app.services.studio_store import store_layers
+            layer_dir = out_dir / f"layers_{int(datetime.now().timestamp())}"
+            stored_layers = store_layers(req.layers, 1080, 1920, layer_dir)
+        except Exception as e_lay:
+            logger.warning(f"Failed to store layers: {e_lay}")
 
-    # Use video producer to generate layered video
+    # Generate or resolve voiceover audio
+    voiceover_file = None
+    if req.voiceover_text and req.voiceover_text.strip():
+        v_voice = req.voice_key or req.voice or "edge:vi-VN-HoaiMyNeural"
+        v_speed = req.voice_speed or 1.0
+        voiceover_file = out_dir / f"voiceover_editor_{int(datetime.now().timestamp())}.mp3"
+        await synthesize_to_file(req.voiceover_text.strip(), v_voice, voiceover_file, v_speed)
+    elif req.voiceover_audio and os.path.exists(req.voiceover_audio):
+        voiceover_file = Path(req.voiceover_audio)
+    elif req.voiceover_path and os.path.exists(req.voiceover_path):
+        voiceover_file = Path(req.voiceover_path)
+    elif req.audio_path and os.path.exists(req.audio_path):
+        voiceover_file = Path(req.audio_path)
+
+    # Save project if passed
+    if req.project and req.post_id:
+        try:
+            from app.services import studio_store
+            studio_store.save_project(req.project, user.username, req.post_id)
+        except Exception:
+            pass
+
+    from app.services.video_editor_service import render_custom_edited_video
+    spec = {
+        "post_id": req.post_id or 0,
+        "aspect_ratio": req.aspect_ratio or "9:16",
+        "header_text": req.header_text or "BẢN TIN NÓNG 24H",
+        "headline_text": req.headline_text or "",
+        "source_text": req.source_text or "iNew",
+        "footer_text": req.footer_text or "iNew • THEO DÕI ĐỂ KHÔNG BỎ LỠ TIN MỚI",
+        "theme": req.theme or "red",
+        "source_media": extracted_images,
+        "voiceover_audio": str(voiceover_file) if voiceover_file and voiceover_file.exists() else None,
+        "layers": stored_layers if stored_layers else None,
+        "start_time": req.start_time or 0.0,
+        "end_time": req.end_time,
+        "voice_volume": req.voice_volume if req.voice_volume is not None else 1.0,
+        "original_volume": req.original_volume if req.original_volume is not None else 0.2,
+        "output_path": str(out_file)
+    }
+    rendered_path = await asyncio.to_thread(render_custom_edited_video, spec)
+
+    vid_id = None
     if req.post_id:
-        res = await produce_full_video_pipeline(
-            post_id=req.post_id,
-            hook_title=req.headline_text or req.header_text or "",
-            media_paths=extracted_images if extracted_images else None,
-            scene_images=extracted_images if extracted_images else None,
-            theme=req.theme or "red",
-            voice=req.voice or "edge:vi-VN-HoaiMyNeural",
-            language=req.language or "vi",
-            aspect_ratio=req.aspect_ratio or "9:16"
-        )
-        if res.get("success"):
-            return {
-                "success": True,
-                "video_id": res.get("video_id"),
-                "file_path": res.get("file_path"),
-                "download_url": f"/media/download?path={quote(res.get('file_path', ''))}"
-            }
+        try:
+            rec = GeneratedVideo(
+                raw_post_id=req.post_id,
+                status="ready",
+                video_type="custom_editor",
+                file_path=str(rendered_path),
+                hook_title=req.headline_text or req.header_text or "Video Tùy Chỉnh"
+            )
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            vid_id = rec.id
+        except Exception:
+            db.rollback()
 
-    return {"success": True, "file_path": str(out_file), "download_url": f"/media/download?path={quote(str(out_file))}"}
+    from app.services.video_remixer import get_media_duration_seconds
+    dur = get_media_duration_seconds(rendered_path)
+    v_url = f"/media/download?path={quote(str(rendered_path))}"
+
+    return {
+        "ok": True,
+        "success": True,
+        "video_id": vid_id,
+        "file_path": str(rendered_path),
+        "video_url": v_url,
+        "download_url": v_url,
+        "duration": dur,
+        "duration_seconds": dur
+    }
 
 
 # 7. AI Media - Enhanced with Free Image Generation & Web Image Search
@@ -826,11 +1002,47 @@ async def image_search_endpoint(req: ImageSearchRequest, user: User = Depends(re
 async def download_image_endpoint(req: ImageDownloadRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     if not req.image_url:
         raise HTTPException(status_code=400, detail="Cần có URL ảnh")
-    
+
+    output_path = req.output_path
+    if not output_path:
+        out_dir = Path("data/outputs") / (f"post_{req.post_id}" if req.post_id else "web_images")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"web_img_{int(datetime.now().timestamp())}_{uuid.uuid4().hex[:6]}.jpg"
+        output_path = str(out_dir / filename)
+    else:
+        out_p = Path(output_path)
+        if not out_p.is_absolute():
+            data_root = settings.DATA_ROOT_PATH or settings.data_dir
+            out_p = data_root / output_path
+        output_path = str(out_p)
+
     try:
-        success = await download_image(req.image_url, req.output_path)
+        success = await download_image(req.image_url, output_path)
         if success:
-            return {"success": True, "message": "Ảnh đã được tải về"}
+            media_item_id = None
+            if req.post_id:
+                post = db.query(RawPost).filter_by(id=req.post_id).first()
+                if post:
+                    f_size = Path(output_path).stat().st_size if Path(output_path).exists() else 0
+                    media = RawPostMedia(
+                        raw_post_id=post.id,
+                        media_type="photo",
+                        file_path=output_path,
+                        file_size_bytes=f_size,
+                        origin="web_search",
+                        remote_url=req.image_url
+                    )
+                    db.add(media)
+                    db.commit()
+                    db.refresh(media)
+                    media_item_id = media.id
+            return {
+                "ok": True,
+                "success": True,
+                "message": "Ảnh đã được tải về và gắn vào bài viết",
+                "file_path": output_path,
+                "media_id": media_item_id
+            }
         else:
             raise HTTPException(status_code=500, detail="Không thể tải ảnh")
     except Exception as e:
@@ -850,13 +1062,14 @@ async def publish_video_endpoint(req: PublishVideoRequest, user: User = Depends(
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     data_root = settings.DATA_ROOT_PATH or settings.data_dir
-    video_abs = Path(req.video_rel_path)
+    v_path_str = req.video_rel_path or req.video_path or ""
+    video_abs = Path(v_path_str)
     if not video_abs.is_absolute():
-        candidate = data_root / req.video_rel_path
+        candidate = data_root / v_path_str
         if candidate.exists():
             video_abs = candidate
-        elif (Path("data") / req.video_rel_path).exists():
-            video_abs = Path("data") / req.video_rel_path
+        elif (Path("data") / v_path_str).exists():
+            video_abs = Path("data") / v_path_str
         else:
             video_abs = candidate
     if not video_abs.exists():
@@ -866,9 +1079,9 @@ async def publish_video_endpoint(req: PublishVideoRequest, user: User = Depends(
         post_id=req.post_id,
         video_path=video_abs,
         target_ids=req.target_ids,
-        script_data=req.script_data
+        script_data=req.script_data or req.script
     )
-    return {"ok": True, "results": results}
+    return {"ok": True, "success": True, "results": results}
 
 
 @router.post("/api/open-in-finder")
@@ -876,11 +1089,18 @@ def open_in_finder_endpoint(req: PostIdRequest, user: User = Depends(get_current
     pack_dir = Path("data/outputs") / f"capcut_pack_post_{req.post_id}"
     if not pack_dir.exists():
         pack_dir = Path("data/outputs")
+    pack_dir.mkdir(parents=True, exist_ok=True)
     try:
-        os.startfile(str(pack_dir))
-        return {"ok": True}
+        if hasattr(os, "startfile"):
+            os.startfile(str(pack_dir))
+        elif sys.platform == "darwin":
+            subprocess.run(["open", str(pack_dir)])
+        else:
+            subprocess.run(["xdg-open", str(pack_dir)])
+        return {"ok": True, "success": True}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Không thể mở thư mục trên máy chủ: {e}")
+        logger.warning(f"Could not open directory on system: {e}")
+        return {"ok": True, "success": True, "path": str(pack_dir)}
 
 
 @router.get("/api/media/download")

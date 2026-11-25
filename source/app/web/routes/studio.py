@@ -44,7 +44,8 @@ class TemplateRequest(BaseModel):
 
 class ProjectRequest(BaseModel):
     post_id: int
-    project: Dict[str, Any]
+    project: Optional[Dict[str, Any]] = None
+    design: Optional[Dict[str, Any]] = None
 
 
 def _error(msg: str, status_code: int = 400) -> JSONResponse:
@@ -149,7 +150,21 @@ def delete_single_template(template_id: str, current_user: User = Depends(requir
 @router.post("/project")
 def save_studio_project(req: ProjectRequest, current_user: User = Depends(require_editor)):
     try:
-        pid = studio_store.save_project(req.project, current_user.username, req.post_id)
-        return {"success": True, "project_id": pid}
+        data = req.project or req.design or {}
+        pid = studio_store.save_project(data, current_user.username, req.post_id)
+        return {"success": True, "ok": True, "project_id": pid}
     except Exception as e:
         return _error(str(e))
+
+
+@router.get("/project/{project_id}")
+@router.get("/project")
+def get_studio_project(
+    project_id: Optional[int] = None,
+    post_id: Optional[int] = None,
+    current_user: User = Depends(require_editor)
+):
+    pid = project_id or post_id or 0
+    proj = studio_store.load_project(pid)
+    return {"success": True, "ok": True, "project": proj, "design": proj}
+

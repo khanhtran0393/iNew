@@ -168,6 +168,11 @@
                             {% endif %}
                         </td>
                         <td class="py-3 px-3 text-right space-x-1.5 whitespace-nowrap">
+                            <form action="/sources/{{ s.id }}/sync" method="POST" class="inline">
+                                <button type="submit" title="Quét cập nhật nguồn này ngay" class="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px]">
+                                    Quét
+                                </button>
+                            </form>
                             {% if current_user.role.slug == 'admin' %}
                             {% set pc = post_counts.get(s.id, (0, 0)) %}
                             <form action="/sources/{{ s.id }}/toggle" method="POST" class="inline">

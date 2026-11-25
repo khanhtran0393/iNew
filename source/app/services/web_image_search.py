@@ -90,27 +90,46 @@ def parse_image_results(html: str, engine: str, max_results: int) -> List[Dict[s
 
 
 def parse_bing_images(soup: BeautifulSoup, max_results: int) -> List[Dict[str, Any]]:
-    """Parse Bing Images search results."""
+    """Parse Bing Images search results with HD resolution recovery."""
     results = []
-    
-    # Bing uses different selectors
-    # Look for image elements in the results
-    img_elements = soup.select("img.mimg, .iusc, .imgpt")
-    
-    for elem in img_elements[:max_results]:
+    seen = set()
+
+    # 1. Parse high-resolution image details from iusc JSON data
+    for a in soup.select("a.iusc"):
         try:
-            # Try to get the full image URL from data attributes
+            m_raw = a.get("m")
+            if m_raw:
+                import json
+                m_data = json.loads(m_raw)
+                murl = m_data.get("murl")
+                if murl and murl.startswith("http") and murl not in seen:
+                    seen.add(murl)
+                    results.append({
+                        "image_url": murl,
+                        "thumbnail_url": m_data.get("turl") or murl,
+                        "title": m_data.get("t") or a.get("aria-label") or "",
+                        "source_url": m_data.get("purl") or "",
+                        "source_engine": "bing",
+                        "width": m_data.get("width"),
+                        "height": m_data.get("height")
+                    })
+                    if len(results) >= max_results:
+                        return results
+        except Exception:
+            continue
+
+    # 2. Fallback to image tag inspection
+    img_elements = soup.select("img.mimg, .iusc, .imgpt")
+    for elem in img_elements:
+        try:
             img_url = elem.get("data-src") or elem.get("src") or elem.get("data-srcset", "").split()[0]
             thumb_url = elem.get("src") or elem.get("data-src")
-            
-            # Get title/alt text
             title = elem.get("alt") or elem.get("title") or ""
-            
-            # Get source page link
             parent_link = elem.find_parent("a")
             source_url = parent_link.get("href") if parent_link else ""
-            
-            if img_url and img_url.startswith("http"):
+
+            if img_url and img_url.startswith("http") and img_url not in seen:
+                seen.add(img_url)
                 results.append({
                     "image_url": img_url,
                     "thumbnail_url": thumb_url or img_url,
@@ -120,9 +139,11 @@ def parse_bing_images(soup: BeautifulSoup, max_results: int) -> List[Dict[str, A
                     "width": None,
                     "height": None
                 })
+                if len(results) >= max_results:
+                    break
         except Exception:
             continue
-    
+
     return results
 
 
@@ -233,7 +254,7 @@ async def download_image(url: str, output_path: str) -> bool:
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
             }
             resp = await client.get(url, headers=headers)
-            if resp.status_code == 200:
+            if resp.status_code == 200 and resp.content:
                 from pathlib import Path
                 out_path = Path(output_path)
                 out_path.parent.mkdir(parents=True, exist_ok=True)

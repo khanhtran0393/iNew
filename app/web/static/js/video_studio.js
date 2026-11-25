@@ -1460,15 +1460,15 @@
                     const res = await fetch(`/api/lipsync/jobs/${job.job_id}`);
                     if (!res.ok) return;
                     const st = await res.json();
-                    if (st.status === 'done') {
+                    if (st.status === 'done' || st.status === 'completed' || st.job?.status === 'completed' || st.job?.status === 'done') {
                         clearInterval(poll);
                         btn.disabled = false;
                         mcStatus('');
-                        MC.anchorPath = st.output_path;
-                        $('anchor-duration-text').textContent = `${(st.duration_seconds || 0).toFixed(1)}s`;
-                        $('anchor-preview-video').src = st.video_url;
+                        MC.anchorPath = st.output_path || st.job?.output_path;
+                        $('anchor-duration-text').textContent = `${(st.duration_seconds || st.job?.duration_seconds || 0).toFixed(1)}s`;
+                        $('anchor-preview-video').src = st.video_url || st.job?.video_url;
                         $('anchor-result-card').classList.remove('hidden');
-                    } else if (st.status === 'failed') {
+                    } else if (st.status === 'failed' || st.job?.status === 'failed') {
                         clearInterval(poll);
                         btn.disabled = false;
                         mcStatus(`❌ ${st.error || 'Không tạo được khẩu hình.'}`);

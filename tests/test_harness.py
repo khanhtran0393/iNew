@@ -248,6 +248,11 @@ class IsolatedDatabaseHarness:
             shutil.rmtree(self.temp_dir, ignore_errors=True)
         except Exception:
             pass
+        try:
+            from app.main import app as fastapi_app
+            fastapi_app.dependency_overrides.clear()
+        except Exception:
+            pass
 
 
 class MockOfflineTTS:

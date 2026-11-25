@@ -154,8 +154,8 @@ async function downloadFromSource(itemId, postId, isTelegram, btn) {
         const data = isTelegram
             ? await postJson('/api/media/' + itemId + '/download-from-source', {})
             : await postJson('/api/fetch-original-media', {post_id: postId});
-        if (data.success) location.reload();
-        else alert('Không tải được: ' + (data.error || data.message));
+        if (data.success || data.ok) location.reload();
+        else alert('Không tải được: ' + (data.error || data.message || 'Lỗi không xác định'));
     } catch (e) {
         alert('Lỗi kết nối máy chủ: ' + e);
     } finally {
@@ -171,8 +171,8 @@ async function createVideo(postId, btn) {
     btn.innerText = '⚙️ Đang dựng...';
     try {
         const data = await postJson('/api/remix-video', {post_id: postId});
-        if (data.success) location.href = '/videos?tab=generated';
-        else alert('Lỗi tạo video: ' + data.error);
+        if (data.success || data.ok) location.href = '/videos?tab=generated';
+        else alert('Lỗi tạo video: ' + (data.error || 'Lỗi không xác định'));
     } catch (e) {
         alert('Lỗi kết nối máy chủ: ' + e);
     } finally {

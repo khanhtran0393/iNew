@@ -31,8 +31,8 @@ async def outbox_worker_loop():
     logger.info("Outbox Dispatcher background worker started.")
     while True:
         try:
-            from app.services.telegram_bot import dispatch_pending_outbox
-            await dispatch_pending_outbox()
+            from app.services.outbox_dispatcher import dispatch_pending_outbox
+            await dispatch_pending_outbox(check_backoff=True)
         except asyncio.CancelledError:
             break
         except Exception as e:

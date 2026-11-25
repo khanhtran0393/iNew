@@ -111,7 +111,7 @@ def store_layers(layers: List[Dict[str, Any]], width: int, height: int, folder: 
     out = []
     total_bytes = 0
     for idx, layer in enumerate(layers):
-        raw = layer.get("data", "")
+        raw = layer.get("data", "") or layer.get("png", "")
         if isinstance(raw, str) and raw.startswith("data:"):
             try:
                 comma = raw.find(",")
@@ -130,12 +130,16 @@ def store_layers(layers: List[Dict[str, Any]], width: int, height: int, folder: 
 
         out_path = folder / f"layer_{idx:02d}.png"
         out_path.write_bytes(b_data)
+        lay_w = layer.get("width")
+        lay_h = layer.get("height")
         out.append({
             "png": out_path.as_posix(),
+            "x": int(layer.get("x", 0)),
+            "y": int(layer.get("y", 0)),
             "start": round(float(layer.get("start", 0)), 2),
-            "end": round(float(layer.get("end", 0)), 2),
-            "width": width,
-            "height": height
+            "end": round(float(layer.get("end", 0)), 2) if layer.get("end") is not None else 999.0,
+            "width": int(lay_w) if lay_w is not None else None,
+            "height": int(lay_h) if lay_h is not None else None
         })
     return out
 

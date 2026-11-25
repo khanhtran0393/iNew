@@ -89,6 +89,7 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
 
     db = SessionLocal()
     try:
+        new_posts = []
         for it in items:
             title = it["title"]
             desc = it["description"]
@@ -113,8 +114,15 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
                 created_at=datetime.now(timezone.utc)
             )
             db.add(post)
+            new_posts.append(post)
             new_count += 1
         db.commit()
+        for p in new_posts:
+            try:
+                from app.services.outbox_dispatcher import queue_post_notifications
+                queue_post_notifications(p)
+            except Exception as e_notif:
+                logger.debug(f"Could not queue outbox notification for post #{p.id}: {e_notif}")
     except Exception as e:
         db.rollback()
         logger.error(f"Error ingesting RSS items for {source.title}: {e}")

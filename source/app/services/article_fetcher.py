@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import RawPost, SourceChannel, AppSetting
+from app.models import RawPost, SourceChannel, AppSetting, MediaItem, MediaType, MediaOrigin
 from app.services.media_fetcher import is_public_http_url
 
 logger = logging.getLogger("ak_news.article_fetcher")
@@ -278,6 +278,16 @@ async def fetch_for_post(post_id: int, client: Optional[httpx.AsyncClient] = Non
                 post.title = details["title"]
             if details.get("image") and not post.has_media:
                 post.has_media = True
+                img_url = details["image"]
+                media_item = MediaItem(
+                    raw_post_id=post.id,
+                    media_type=MediaType.PHOTO.value,
+                    file_path=img_url,
+                    remote_url=img_url,
+                    file_size_bytes=0,
+                    origin=MediaOrigin.SOURCE.value
+                )
+                db.add(media_item)
             logger.info(f"Đã lấy toàn văn ({len(text)} ký tự) cho post #{post.id}")
         else:
             post.article_status = "failed"

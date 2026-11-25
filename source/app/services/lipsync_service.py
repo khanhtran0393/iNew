@@ -238,7 +238,8 @@ def dispatch_lipsync_job(
     speed: float = 1.0,
     source_media_path: Optional[str] = None,
     layout: str = LAYOUT_PIP_BR,
-    post_id: Optional[int] = None
+    post_id: Optional[int] = None,
+    audio_path: Optional[str] = None
 ) -> Any:
     from app.database import SessionLocal
     from app.models import LipsyncJob
@@ -247,7 +248,7 @@ def dispatch_lipsync_job(
     db = SessionLocal()
     out_dir = settings.lipsync_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    planned_audio = str(out_dir / f"lipsync_voice_{post_id or uuid.uuid4().hex[:8]}.mp3")
+    planned_audio = audio_path or str(out_dir / f"lipsync_voice_{post_id or uuid.uuid4().hex[:8]}.mp3")
     job = LipsyncJob(
         source_media_path=avatar_path or "local",
         audio_path=planned_audio,
@@ -270,13 +271,18 @@ def dispatch_lipsync_job(
         out_file = out_dir / f"lipsync_{job_id}.mp4"
 
         try:
-            # 1. Synthesize voice
-            await synthesize_to_file(text, voice, audio_file, speed=speed)
+            # 1. Synthesize voice or copy existing audio
+            if audio_path and os.path.exists(audio_path):
+                if os.path.abspath(audio_path) != os.path.abspath(str(audio_file)):
+                    import shutil
+                    shutil.copy2(audio_path, str(audio_file))
+            else:
+                await synthesize_to_file(text, voice, audio_file, speed=speed)
 
             # 2. Resolve avatar
-            resolved_avatar = avatar_path
-            if avatar_path.startswith("upload:"):
-                resolved_avatar = str(settings.data_dir / "avatars" / avatar_path.replace("upload:", ""))
+            resolved_avatar = avatar_path or "local"
+            if resolved_avatar.startswith("upload:"):
+                resolved_avatar = str(settings.data_dir / "avatars" / resolved_avatar.replace("upload:", ""))
             elif not os.path.exists(resolved_avatar):
                 # Use default icon as talking photo avatar
                 from app.resources import get_asset_path
@@ -311,7 +317,8 @@ def dispatch_lipsync_job(
             finally:
                 db.close()
 
-    asyncio.create_task(_async_worker())
+    from app.services.tasks import spawn
+    spawn(_async_worker())
     return job
 
 
@@ -355,15 +362,17 @@ def composite_video(
         # PiP Overlay
         overlay_pos = "30:H-h-100" if layout == LAYOUT_PIP_BL else "W-w-30:H-h-100"
         filter_complex = f"[1:v]scale={w//3}:{h//3}[mc];[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2[bg];[bg][mc]overlay={overlay_pos}:shortest=1[v]"
+        is_bg_img = background_media_path.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp", ".bmp"]
+        loop_flag = ["-loop", "1"] if is_bg_img else ["-stream_loop", "-1"]
         cmd = [
             FFMPEG_BIN,
             "-y",
-            "-stream_loop", "-1",
+            *loop_flag,
             "-i", str(background_media_path),
             "-i", str(talking_video_path),
             "-filter_complex", filter_complex,
             "-map", "[v]",
-            "-map", "1:a:0",
+            "-map", "1:a?",
             "-c:v", "libx264",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",

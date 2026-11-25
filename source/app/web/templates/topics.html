@@ -60,9 +60,16 @@
                             </div>
                             <p class="text-xs text-[#8A8A8E] mt-1">{{ topic.description or 'Chưa có mô tả' }}</p>
                         </div>
-                        <span class="text-xs px-2.5 py-1 rounded-lg bg-[#EFEFF4] text-[#3C3C43] border border-[#D9D9DE] font-medium">
-                            {{ topic.topic_sources | length }} kênh
-                        </span>
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs px-2.5 py-1 rounded-lg bg-[#EFEFF4] text-[#3C3C43] border border-[#D9D9DE] font-medium">
+                                {{ topic.topic_sources | length }} kênh
+                            </span>
+                            {% if current_user.role.slug == 'admin' %}
+                            <form action="/topics/{{ topic.id }}/delete" method="POST" onsubmit="return confirm('Xóa chủ đề này?');" class="inline">
+                                <button type="submit" class="text-[10px] px-2 py-1 rounded bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100">Xóa</button>
+                            </form>
+                            {% endif %}
+                        </div>
                     </div>
                     {% else %}
                     <p class="text-xs text-[#AEAEB2]">Chưa có chủ đề nào.</p>

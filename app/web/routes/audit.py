@@ -1,4 +1,5 @@
 from typing import Optional
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Request, Depends, Query
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -15,6 +16,8 @@ def audit_view(
     page: int = Query(1),
     action: str = Query(""),
     user_id: str = Query(""),
+    post_id: Optional[str] = Query(""),
+    days: Optional[str] = Query(""),
     user = Depends(require_roles(["admin", "lead"])),
     db: Session = Depends(get_db)
 ):
@@ -23,6 +26,11 @@ def audit_view(
         query = query.filter(WorkflowAuditLog.action == action)
     if user_id and user_id.isdigit():
         query = query.filter(WorkflowAuditLog.user_id == int(user_id))
+    if post_id and str(post_id).strip().isdigit():
+        query = query.filter(WorkflowAuditLog.raw_post_id == int(str(post_id).strip()))
+    if days and str(days).strip().isdigit():
+        since = datetime.now(timezone.utc) - timedelta(days=int(str(days).strip()))
+        query = query.filter(WorkflowAuditLog.created_at >= since)
 
     total = query.count()
     limit = 50
@@ -51,6 +59,8 @@ def audit_view(
     f = {
         "action": action,
         "user_id": user_id,
+        "post_id": post_id,
+        "days": days,
     }
 
     return templates.TemplateResponse(

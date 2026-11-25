@@ -1,3 +1,4 @@
+from typing import Optional
 import re
 from fastapi import APIRouter, Request, Depends, Form
 from fastapi.responses import RedirectResponse
@@ -26,6 +27,7 @@ def topics_view(
             "current_user": user,
             "topics": topics,
             "groups": groups,
+            "editorial_groups": groups,
             "notice": notice,
         }
     )
@@ -34,19 +36,21 @@ def topics_view(
 @router.post("/topics/create")
 def create_topic(
     name: str = Form(...),
-    slug: str = Form(""),
-    keywords: str = Form(""),
+    slug: Optional[str] = Form(""),
+    description: Optional[str] = Form(None),
+    keywords: Optional[str] = Form(None),
     user: User = Depends(require_roles(["admin", "lead"])),
     db: Session = Depends(get_db)
 ):
     clean_name = name.strip()
-    clean_slug = slug.strip().lower()
+    clean_slug = (slug or "").strip().lower()
     if not clean_slug:
         clean_slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-")
 
+    desc = (description or keywords or "").strip()
     existing = db.query(Topic).filter((Topic.name == clean_name) | (Topic.slug == clean_slug)).first()
     if not existing:
-        topic = Topic(name=clean_name, slug=clean_slug, keywords=keywords.strip())
+        topic = Topic(name=clean_name, slug=clean_slug, description=desc or None)
         db.add(topic)
         db.commit()
     return RedirectResponse(url="/topics", status_code=303)
@@ -69,13 +73,18 @@ def delete_topic(
 # Editorial Groups Handlers
 @router.post("/editorial-groups/create")
 def create_editorial_group(
-    title: str = Form(...),
+    title: Optional[str] = Form(None),
+    name: Optional[str] = Form(None),
     telegram_chat_id: int = Form(...),
+    topic_id: Optional[int] = Form(None),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
+    grp_title = (title or name or "").strip()
+    if not grp_title:
+        grp_title = f"Nhóm Telegram {telegram_chat_id}"
     grp = EditorialGroup(
-        title=title.strip(),
+        title=grp_title,
         telegram_chat_id=telegram_chat_id,
         is_active=True
     )

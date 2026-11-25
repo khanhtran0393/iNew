@@ -648,6 +648,9 @@ async def produce_full_video_pipeline(
     finally:
         db.close()
 
+    from urllib.parse import quote
+    v_url = f"/media/download?path={quote(str(rel_path if 'rel_path' in locals() else final_video_path))}"
+
     return {
         "ok": True,
         "success": True,
@@ -658,11 +661,14 @@ async def produce_full_video_pipeline(
         "file_path": str(final_video_path),
         "video_path": str(rel_path) if "rel_path" in locals() else str(final_video_path),
         "video_rel": str(rel_path) if "rel_path" in locals() else str(final_video_path),
+        "video_url": v_url,
+        "download_url": v_url,
         "audio_path": str(audio_path),
         "title_card": str(card_path),
         "subtitles_srt": str(sub_srt_path),
         "capcut_guide": str(doc_file),
         "scene_count": len(target_scenes),
+        "duration": dur,
         "duration_seconds": dur,
         "script": {
             "hook_title": title_text,

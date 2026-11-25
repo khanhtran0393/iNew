@@ -104,7 +104,7 @@ async def execute_smart_video_remix(
     try:
         post = db.query(RawPost).filter_by(id=post_id).first()
         if not post:
-            return {"ok": False, "error": "Không tìm thấy bài viết."}
+            return {"ok": False, "success": False, "error": "Không tìm thấy bài viết."}
 
         local_video, local_photos = _local_media_paths(post)
         hook_title = post.title or "Tin tức mới"
@@ -240,7 +240,7 @@ async def execute_smart_video_remix(
                     final_mp4.unlink()
                 except Exception:
                     pass
-            return {"ok": False, "error": f"FFmpeg video remix failed: {stderr or 'Tạo video không thành công'}"}
+            return {"ok": False, "success": False, "error": f"FFmpeg video remix failed: {stderr or 'Tạo video không thành công'}"}
 
         data_root = settings.DATA_ROOT_PATH or settings.data_dir
         try:
@@ -272,10 +272,19 @@ async def execute_smart_video_remix(
             db.rollback()
             logger.error(f"Error saving GeneratedVideo record in remixer: {e_db}")
 
+        from urllib.parse import quote
+        v_url = f"/media/download?path={quote(str(rel_path))}"
+
         return {
             "ok": True,
             "success": True,
+            "file_path": str(final_mp4),
+            "video_path": str(final_mp4),
             "video_rel": rel_path,
+            "video_url": v_url,
+            "download_url": v_url,
+            "duration": dur,
+            "duration_seconds": dur,
             "hook_title": hook_title,
             "script": {
                 "hook_title": hook_title,

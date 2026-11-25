@@ -195,6 +195,9 @@ class TopicSource(Base):
 class EditorialGroup(Base):
     __tablename__ = "editorial_groups"
 
+    name = synonym("title")
+    enabled = synonym("is_active")
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
@@ -311,6 +314,7 @@ class MediaItem(Base):
     local_path = synonym("file_path")
     post_id = synonym("raw_post_id")
     file_size = synonym("file_size_bytes")
+    url = synonym("remote_url")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     raw_post_id: Mapped[int] = mapped_column(Integer, ForeignKey("raw_posts.id", ondelete="CASCADE"), nullable=False)

@@ -101,6 +101,7 @@ async def image_studio_generate_single(
 
         return JSONResponse({
             "ok": True,
+            "success": True,
             "filename": filename,
             "url": f"/outputs/image_studio/{filename}",
             "download_url": f"/api/media/download?path=outputs/image_studio/{filename}",
@@ -243,8 +244,9 @@ async def image_studio_create_video(
             prompts=prompts
         )
         return JSONResponse({
-            "ok": res.get("success", False),
-            "success": res.get("success", False),
+            "ok": bool(res.get("success", False)),
+            "success": bool(res.get("success", False)),
+            "error": res.get("error"),
             "video_id": res.get("video_id"),
             "file_path": res.get("file_path", ""),
             "video_url": res.get("video_url", ""),

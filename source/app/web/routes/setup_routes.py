@@ -8,7 +8,7 @@ from app.config import settings
 from app.database import get_db, SessionLocal
 from app.models import User, AppSetting, Role
 from app.web.templating import templates
-from app.web.auth import hash_password, set_session_cookie, get_current_user
+from app.web.auth import hash_password, set_session_cookie, get_current_user_optional, get_current_user
 from app.services.runtime_config import setup_completed, mark_setup_completed
 from app.telegram_login import send_code_request, verify_login_code
 
@@ -86,9 +86,11 @@ def setup_telegram_api(
     api_id: str = Form(...),
     api_hash: str = Form(...),
     next: str = Form("/setup"),
+    request: Request = None,
     db: Session = Depends(get_db)
 ):
-    if setup_completed():
+    user = get_current_user_optional(request, db) if request else None
+    if setup_completed() and (not user or not getattr(user, "is_admin", False)):
         raise HTTPException(status_code=403, detail="Setup already completed")
     for key, val in [("telegram_api_id", api_id.strip()), ("telegram_api_hash", api_hash.strip())]:
         row = db.query(AppSetting).filter_by(key=key).first()
@@ -105,9 +107,11 @@ def setup_telegram_api(
 @router.post("/telegram-code")
 async def setup_telegram_code(
     phone: str = Form(...),
+    request: Request = None,
     db: Session = Depends(get_db)
 ):
-    if setup_completed():
+    user = get_current_user_optional(request, db) if request else None
+    if setup_completed() and (not user or not getattr(user, "is_admin", False)):
         raise HTTPException(status_code=403, detail="Setup already completed")
     api_id_row = db.query(AppSetting).filter_by(key="telegram_api_id").first()
     api_hash_row = db.query(AppSetting).filter_by(key="telegram_api_hash").first()
@@ -126,9 +130,12 @@ async def setup_telegram_code(
 @router.post("/telegram-login")
 async def setup_telegram_login(
     code: str = Form(""),
-    password: Optional[str] = Form(None)
+    password: Optional[str] = Form(None),
+    request: Request = None,
+    db: Session = Depends(get_db)
 ):
-    if setup_completed():
+    user = get_current_user_optional(request, db) if request else None
+    if setup_completed() and (not user or not getattr(user, "is_admin", False)):
         raise HTTPException(status_code=403, detail="Setup already completed")
     res = await verify_login_code(code, password)
     if not res.get("ok"):
@@ -141,9 +148,11 @@ def setup_bot(
     bot_token: str = Form(...),
     public_base_url: Optional[str] = Form(""),
     next: str = Form("/setup"),
+    request: Request = None,
     db: Session = Depends(get_db)
 ):
-    if setup_completed():
+    user = get_current_user_optional(request, db) if request else None
+    if setup_completed() and (not user or not getattr(user, "is_admin", False)):
         raise HTTPException(status_code=403, detail="Setup already completed")
     for key, val in [("telegram_bot_token", bot_token.strip()), ("public_base_url", (public_base_url or "").strip())]:
         row = db.query(AppSetting).filter_by(key=key).first()

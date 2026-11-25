@@ -19,20 +19,27 @@ router = APIRouter(prefix="", tags=["lipsync"])
 class LipsyncRenderRequest(BaseModel):
     mode: str = lipsync_service.MODE_TALKING_PHOTO
     avatar_id: Optional[str] = "local"
-    text: str = ""
-    voice: str = "edge:vi-VN-HoaiMyNeural"
-    speed: float = 1.0
-    layout: str = lipsync_service.LAYOUT_PIP_BR
+    text: Optional[str] = ""
+    voice: Optional[str] = "edge:vi-VN-HoaiMyNeural"
+    speed: Optional[float] = 1.0
+    layout: Optional[str] = lipsync_service.LAYOUT_PIP_BR
     source_media_url: Optional[str] = None
+    source_media_path: Optional[str] = None
     post_id: Optional[int] = None
+    raw_post_id: Optional[int] = None
+    audio_path: Optional[str] = None
+    engine: Optional[str] = "local"
 
 
 class CompositeRequest(BaseModel):
-    talking_video_path: str
+    talking_video_path: Optional[str] = None
+    anchor_video_path: Optional[str] = None
     background_media_path: Optional[str] = None
-    layout: str = lipsync_service.LAYOUT_PIP_BR
-    aspect_ratio: str = "9:16"
+    news_video_path: Optional[str] = None
+    layout: Optional[str] = lipsync_service.LAYOUT_PIP_BR
+    aspect_ratio: Optional[str] = "9:16"
     post_id: Optional[int] = None
+    raw_post_id: Optional[int] = None
 
 
 @router.get("/editor/video")
@@ -77,6 +84,14 @@ def lipsync_view(
     raw_text = post.resolved_text or ""
     clean_voice = clean_voiceover_script(raw_text)
 
+    saved_studio = {}
+    if post.id:
+        try:
+            from app.services import studio_store
+            saved_studio = studio_store.load_project(post.id)
+        except Exception:
+            pass
+
     return templates.TemplateResponse(
         "video_editor.html",
         {
@@ -89,7 +104,7 @@ def lipsync_view(
             "voices": voices_flat,
             "default_voice": "vi-VN-HoaiMyNeural",
             "voiceover_text": clean_voice,
-            "studio": {},
+            "studio": saved_studio,
             "latest_video": latest_video,
             "source_video_item": source_media,
             "app_version": getattr(settings, "APP_VERSION", "1.0.0")
@@ -133,25 +148,52 @@ async def render_lipsync_job(
     user: User = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
+    avatar = req.avatar_id or req.source_media_path or req.source_media_url or "local"
     job = lipsync_service.dispatch_lipsync_job(
         mode=req.mode,
-        avatar_path=req.avatar_id or "local",
-        text=req.text,
-        voice=req.voice,
-        speed=req.speed,
-        source_media_path=req.source_media_url,
-        layout=req.layout,
-        post_id=req.post_id
+        avatar_path=avatar,
+        text=req.text or "",
+        voice=req.voice or "edge:vi-VN-HoaiMyNeural",
+        speed=req.speed or 1.0,
+        source_media_path=req.source_media_path or req.source_media_url,
+        layout=req.layout or lipsync_service.LAYOUT_PIP_BR,
+        post_id=req.post_id or req.raw_post_id,
+        audio_path=req.audio_path
     )
-    return {"ok": True, "job_id": job.id, "status": job.status}
+    return {"ok": True, "success": True, "job_id": job.id, "status": job.status}
 
 
 @router.get("/api/lipsync/jobs/{job_id}")
 def get_lipsync_job_status(job_id: int, user: User = Depends(get_current_user)):
-    status = lipsync_service.get_job_status(job_id)
-    if not status:
+    status_info = lipsync_service.get_job_status(job_id)
+    if not status_info:
         raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ lipsync")
-    return {"ok": True, "job": status}
+
+    st_val = status_info.get("status", "")
+    norm_status = "done" if st_val == "completed" else st_val
+    output_path = status_info.get("output_path", "")
+
+    duration = 0.0
+    video_url = ""
+    if output_path and os.path.exists(output_path):
+        from app.services.video_remixer import get_media_duration_seconds
+        duration = get_media_duration_seconds(output_path)
+        from urllib.parse import quote
+        video_url = f"/media/download?path={quote(str(output_path))}"
+
+    response_data = {
+        "ok": True,
+        "success": True,
+        "job": status_info,
+        "status": norm_status,
+        "raw_status": st_val,
+        "output_path": output_path,
+        "duration_seconds": duration,
+        "duration": duration,
+        "video_url": video_url,
+        "error": status_info.get("error")
+    }
+    return response_data
 
 
 @router.post("/api/lipsync/composite")
@@ -160,20 +202,26 @@ async def composite_talking_video(
     user: User = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
-    out_video = Path("data/outputs") / f"composite_{Path(req.talking_video_path).stem}.mp4"
+    anchor = req.talking_video_path or req.anchor_video_path or ""
+    bg = req.background_media_path or req.news_video_path or ""
+    pid = req.post_id or req.raw_post_id
+    if not anchor:
+        raise HTTPException(status_code=400, detail="Thiếu đường dẫn video MC (anchor_video_path)")
+
+    out_video = Path("data/outputs") / f"composite_{Path(anchor).stem}.mp4"
     ok = lipsync_service.composite_video(
-        talking_video_path=Path(req.talking_video_path),
-        background_media_path=Path(req.background_media_path) if req.background_media_path else None,
+        talking_video_path=Path(anchor),
+        background_media_path=Path(bg) if bg else None,
         output_path=out_video,
-        layout=req.layout,
-        aspect_ratio=req.aspect_ratio
+        layout=req.layout or lipsync_service.LAYOUT_PIP_BR,
+        aspect_ratio=req.aspect_ratio or "9:16"
     )
     if not ok or not out_video.exists():
         raise HTTPException(status_code=500, detail="Không thể ghép nối video nhân vật ảo")
 
-    if req.post_id:
+    if pid:
         record = GeneratedVideo(
-            raw_post_id=req.post_id,
+            raw_post_id=pid,
             status="ready",
             video_type="composite_lipsync",
             file_path=str(out_video)
@@ -181,4 +229,17 @@ async def composite_talking_video(
         db.add(record)
         db.commit()
 
-    return {"ok": True, "video_path": str(out_video)}
+    from app.services.video_remixer import get_media_duration_seconds
+    from urllib.parse import quote
+    dur = get_media_duration_seconds(out_video)
+    v_url = f"/media/download?path={quote(str(out_video))}"
+
+    return {
+        "ok": True,
+        "success": True,
+        "video_path": str(out_video),
+        "output_path": str(out_video),
+        "video_url": v_url,
+        "duration_seconds": dur,
+        "duration": dur
+    }
