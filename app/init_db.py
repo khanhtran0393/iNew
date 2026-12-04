@@ -1,15 +1,18 @@
 import os
 import hmac
 import hashlib
-from typing import List, Dict, Any
+import logging
+from typing import List, Dict, Any, Optional
 from sqlalchemy import inspect, text
 from app.database import Base, engine, SessionLocal
 from app.config import settings
 from app.models import (
     Role, User, Topic, AppSetting, RoleSlug,
     SourceChannel, TopicSource, RawPost, RawPostStatus, WorkflowStatus,
-    EditorialGroup, MediaItem, MediaType
+    EditorialGroup, MediaItem, MediaType, AiApiKey, PublishTarget
 )
+
+logger = logging.getLogger("ak_news.init_db")
 
 
 def hash_password(password: str) -> str:
@@ -137,9 +140,39 @@ def seed_database(db) -> None:
 
 
 def encrypt_plaintext_secrets(db) -> None:
-    """Ensure any plaintext secrets in DB are encrypted with application key."""
-    # Placeholder for runtime encryption verification
-    pass
+    """Ensure any plaintext secrets in DB are encrypted with application key (idempotent)."""
+    from cryptography.fernet import Fernet
+    from app.services.security_crypto import _get_fernet_key, encrypt_secret
+
+    fernet = Fernet(_get_fernet_key())
+    changed = False
+
+    def _migrate_value(val: Optional[str], label: str) -> Optional[str]:
+        if not val or not isinstance(val, str) or not val.strip():
+            return None
+        try:
+            fernet.decrypt(val.encode("utf-8"))
+            return None  # Already encrypted with current Fernet key
+        except Exception:
+            if val.startswith("gAAAAA"):
+                logger.warning(f"Skipping {label}: already Fernet-encrypted with a different key.")
+                return None
+            return encrypt_secret(val)
+
+    for key_row in db.query(AiApiKey).all():
+        new_val = _migrate_value(key_row.api_key_encrypted, f"AiApiKey#{key_row.id}")
+        if new_val is not None:
+            key_row.api_key_encrypted = new_val
+            changed = True
+
+    for target_row in db.query(PublishTarget).all():
+        new_val = _migrate_value(target_row.access_token_encrypted, f"PublishTarget#{target_row.id}")
+        if new_val is not None:
+            target_row.access_token_encrypted = new_val
+            changed = True
+
+    if changed:
+        db.commit()
 
 
 def ensure_schema_columns(engine) -> None:

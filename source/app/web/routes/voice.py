@@ -83,6 +83,8 @@ async def voice_job_start(
 ):
     from app.services.voice_studio import clean_voiceover_script
     cleaned_text = clean_voiceover_script(text)
+    if not cleaned_text or not cleaned_text.strip():
+        raise HTTPException(status_code=400, detail="Văn bản giọng nói không được để trống")
     job = voice_studio.start_job(db, user.id, cleaned_text, voice_key, post_id)
     return {"ok": True, "job": voice_studio.job_dict(job), "job_id": job.id}
 

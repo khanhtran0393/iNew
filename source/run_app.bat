@@ -27,15 +27,11 @@ if exist ".venv\Scripts\python.exe" (
     set "PYTHON_EXE=..\venv\Scripts\python.exe"
 )
 
-start "Backend Service [Port 8000]" /b "%PYTHON_EXE%" -B "main.py" --port 8000
-
-timeout /t 2 /nobreak >nul
-
 echo [*] Đang mở ứng dụng chính...
 "%PYTHON_EXE%" -B "main.py"
 
 echo.
 echo [*] Đang dọn dẹp tiến trình backend trên cổng 8000...
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8000') do (
+for /f "tokens=5" %%a in ('netstat -aon ^| findstr /C:":8000 " ^| findstr "LISTENING"') do (
     taskkill /f /pid %%a >nul 2>&1
 )

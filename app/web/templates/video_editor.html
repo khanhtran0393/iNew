@@ -389,6 +389,49 @@ async function run1ClickVideoFromStudio() {
     statusBox.classList.remove('hidden');
     errBox.classList.add('hidden');
 
+    {
+        try {
+            const transferKey = 'inew_auto_video_{{ post.id }}';
+            let transfer = {};
+            try { transfer = JSON.parse(sessionStorage.getItem(transferKey) || '{}'); } catch (_) {}
+            statusText.textContent = 'Bước 1/5: Tạo kịch bản, lời bình, TTS và phân cảnh...';
+            const voice = window.inewStudio?.voiceSettings?.() || {};
+            const response = await fetch('/api/video-editor/prepare-auto', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    post_id: {{ post.id }}, script_text: transfer.script_text || '',
+                    language: transfer.language || voice.language || 'vi',
+                    aspect_ratio: window.inewStudio?.state?.aspect || transfer.aspect_ratio || '9:16',
+                    script_length: transfer.script_length || 'shorts_60s',
+                    custom_minutes: transfer.custom_minutes || 1,
+                    headline_style: transfer.headline_style || 'sensational',
+                    voice_key: window.STUDIO_DEFAULT_VOICE || voice.voice_key,
+                    voice_speed: voice.speed || 1,
+                }),
+            });
+            const prepared = await response.json();
+            if (!response.ok || !prepared.success) throw new Error(prepared.detail || prepared.error || 'Không chuẩn bị được các tài nguyên video.');
+            statusText.textContent = 'Bước 2/5: Đưa ảnh, lời bình và phụ đề vào timeline Video Studio...';
+            await window.inewStudio.applyAutoProject(prepared);
+            sessionStorage.removeItem(transferKey);
+            statusText.textContent = 'Bước 3/5: Lưu bản dựng và xuất video theo cấu hình Studio...';
+            const rendered = await window.inewStudio.renderVideo({ throwOnError: true });
+            if (!rendered?.success) throw new Error('Studio chưa xác nhận video đầu ra.');
+            statusText.textContent = `✓ Hoàn thành: video ${Number(rendered.duration || 0).toFixed(1)} giây, ${prepared.timeline_images.length} cảnh và ${prepared.subtitle_cues.length} đoạn phụ đề SRT.`;
+            statusText.className = 'text-emerald-700 font-bold';
+            statusBox.classList.remove('hidden');
+            resBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (err) {
+            statusBox.classList.add('hidden');
+            errBox.textContent = `Lỗi 1-Click Video: ${err.message}`;
+            errBox.classList.remove('hidden');
+        } finally {
+            btn.disabled = false;
+            btn.classList.remove('opacity-50');
+        }
+        return;
+    }
+
     const steps = [
         "Bước 1/5: Tối ưu kịch bản 5W1H & Tháp Ngược...",
         "Bước 2/5: Trích xuất lời bình & Tổng hợp giọng đọc phát thanh (TTS)...",
@@ -438,5 +481,17 @@ async function run1ClickVideoFromStudio() {
         btn.classList.remove('opacity-50');
     }
 }
+
+document.addEventListener('DOMContentLoaded', async () => {
+    if (new URLSearchParams(location.search).get('auto') !== '1') return;
+    const deadline = Date.now() + 30000;
+    while (!window.inewStudio?.ready && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!window.inewStudio?.ready) {
+        const err = document.getElementById('render-error');
+        if (err) { err.textContent = 'Video Studio chưa tải xong.'; err.classList.remove('hidden'); }
+        return;
+    }
+    run1ClickVideoFromStudio();
+});
 </script>
 {% endblock %}

@@ -196,7 +196,7 @@ static_dir = get_asset_path("app/web/static")
 if static_dir.is_dir():
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
-outputs_dir = Path("data/outputs")
+outputs_dir = settings.outputs_dir
 outputs_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/outputs", StaticFiles(directory=str(outputs_dir)), name="outputs")
 
@@ -297,4 +297,5 @@ def _include_routes():
 try:
     _include_routes()
 except Exception as e:
-    logger.warning(f"Deferred router inclusion: {e}")
+    logger.exception(f"CRITICAL: Failed to include application routers: {e}")
+    raise

@@ -171,6 +171,32 @@ def _find_chrome_profile_dir(account_id: Any) -> str:
     return ""
 
 
+def _resolve_account_profile_dir(account: Dict[str, Any]) -> str:
+    """Resolve the on-disk Chrome profile folder belonging to an account.
+
+    A stored ``chromeProfile`` may point at a directory that no longer exists
+    (data-root relocation, profile cleanup), so fall back to the canonical
+    per-account profile folder resolved from the account id.
+    """
+    stored = str(account.get("chromeProfile") or "").strip()
+    if stored:
+        try:
+            if Path(stored).is_dir():
+                return stored
+        except OSError:
+            pass
+    account_id = account.get("id")
+    if account_id is not None:
+        for base in (FLOW_PROFILES_DIR, DATA_DIR / "flow_browser_profile", AI_STUDIO_CHROME_PROFILES):
+            try:
+                candidate = base / ("acc-%s" % account_id)
+                if candidate.is_dir():
+                    return str(candidate)
+            except OSError:
+                continue
+    return stored
+
+
 def _import_from_ai_video_studio() -> List[Dict[str, Any]]:
     imported = []
     # Try reading chrome-accounts.json
@@ -194,7 +220,7 @@ def _import_from_ai_video_studio() -> List[Dict[str, Any]]:
                     "proxy": acc.get("proxy") or "",
                     "projectId": acc.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
                     "token": acc.get("token") or "",
-                    "chromeProfile": acc.get("chromeProfile") or _find_chrome_profile_dir(acc.get("id")),
+                    "chromeProfile": _resolve_account_profile_dir(acc),
                     "status": "HOẠT ĐỘNG"
                 })
         except Exception as e:
@@ -1517,7 +1543,7 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
         aspect_enum = ASPECT_MAP_FLOW.get(aspect, "IMAGE_ASPECT_RATIO_LANDSCAPE")
         project_id = acc.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
         token = acc.get("token") or ""
-        profile_dir = acc.get("chromeProfile") or _find_chrome_profile_dir(acc.get("id"))
+        profile_dir = _resolve_account_profile_dir(acc)
         if not profile_dir or not Path(profile_dir).is_dir():
             fb_dir = FLOW_PROFILES_DIR
             fb_dir.mkdir(parents=True, exist_ok=True)

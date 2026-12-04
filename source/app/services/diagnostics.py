@@ -7,9 +7,9 @@ import platform
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
-from app.config import settings
+from app.config import settings, PROJECT_ROOT
 from app.services.proc import FFMPEG_BIN, FFPROBE_BIN, run
 
 logger = logging.getLogger("ak_news.diagnostics")
@@ -38,6 +38,19 @@ def check_ffmpeg_presence() -> Dict[str, Any]:
     return res
 
 
+def _resolve_sqlite_db_path() -> Optional[Path]:
+    db_url = getattr(settings, "DATABASE_URL", "") or ""
+    if db_url.startswith("sqlite:///"):
+        raw = db_url[len("sqlite:///"):].split("?", 1)[0]
+        if raw and raw != ":memory:":
+            p = Path(raw)
+            if not p.is_absolute():
+                p = (PROJECT_ROOT / p).resolve()
+            return p
+        return None
+    return settings.data_dir / "ak_news.db"
+
+
 def get_system_diagnostics() -> Dict[str, Any]:
     # Disk space check
     data_root = settings.data_dir
@@ -50,9 +63,12 @@ def get_system_diagnostics() -> Dict[str, Any]:
 
     # DB stats
     db_size = 0
-    db_file = data_root / "ak_news.db"
-    if db_file.exists():
+    db_file = _resolve_sqlite_db_path()
+    if db_file and db_file.exists():
         db_size = db_file.stat().st_size
+        wal_file = Path(str(db_file) + "-wal")
+        if wal_file.exists():
+            db_size += wal_file.stat().st_size
 
     # Python & OS environment
     info = {

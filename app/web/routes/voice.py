@@ -8,8 +8,8 @@ from app.database import get_db
 from app.config import settings
 from app.models import User, VoiceProfile, VoiceJob
 from app.web.templating import templates
-from app.web.auth import get_current_user
-from app.services.video_languages import choices as video_languages, default_voice_for
+from app.web.auth import get_current_user, require_admin
+from app.services.video_languages import choices as video_languages
 from app.services import voice_studio
 
 router = APIRouter(prefix="", tags=["voice"])
@@ -47,7 +47,7 @@ def voice_studio_view(
             "post": post,
             "prefill": prefill,
             "voices": voices,
-            "default_voice": default_voice_for("vi"),
+            "default_voice": voice_studio.get_default_video_voice(db),
             "video_languages": video_languages,
             "ref_min": getattr(settings, "VOICE_REF_MIN_SECONDS", 3),
             "ref_max": getattr(settings, "VOICE_REF_MAX_SECONDS", 30),
@@ -83,6 +83,8 @@ async def voice_job_start(
 ):
     from app.services.voice_studio import clean_voiceover_script
     cleaned_text = clean_voiceover_script(text)
+    if not cleaned_text or not cleaned_text.strip():
+        raise HTTPException(status_code=400, detail="Văn bản giọng nói không được để trống")
     job = voice_studio.start_job(db, user.id, cleaned_text, voice_key, post_id)
     return {"ok": True, "job": voice_studio.job_dict(job), "job_id": job.id}
 
@@ -210,6 +212,16 @@ def voice_profile_test(profile_id: int, user: User = Depends(get_current_user), 
 
 
 @router.post("/api/voice/default")
-def voice_set_default(voice_key: str = Body(..., embed=True), user: User = Depends(get_current_user)):
-    res = voice_studio.resolve_voice(voice_key)
-    return {"ok": True, "default_voice": res}
+def voice_set_default(
+    voice_key: str = Body(..., embed=True),
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    visible_keys = {str(item.get("key")) for item in voice_studio.list_voices(user)}
+    if voice_key not in visible_keys:
+        raise HTTPException(status_code=422, detail="Giọng đã chọn không còn khả dụng")
+    try:
+        label = voice_studio.save_default_video_voice(db, voice_key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"ok": True, "default_voice": voice_key, "label": label}

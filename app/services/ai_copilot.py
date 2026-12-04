@@ -1,3 +1,4 @@
+import os
 import re
 import json
 import logging
@@ -6,11 +7,39 @@ from typing import Dict, List, Any, Optional
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import AiUsageLog, RawPost
-from app.services.ai_key_router import resolve_candidates, record_key_usage, trip_circuit_breaker
+from app.models import AiUsageLog, RawPost, TopicSource
+from app.services.ai_key_router import (
+    resolve_candidates,
+    record_key_usage,
+    trip_circuit_breaker,
+    TASK_CAPABILITY_MAP,
+    TEXT_CAPABLE_PROVIDERS,
+)
 from app.services.llm_providers import complete, LLMError
 
 logger = logging.getLogger("inew.ai_copilot")
+
+
+def _topic_id_for_post(post: Optional[RawPost]) -> Optional[int]:
+    if not post:
+        return None
+    try:
+        tid = getattr(post, "topic_id", None)
+        if tid:
+            return int(tid)
+    except Exception:
+        pass
+    sc_id = getattr(post, "source_channel_id", None)
+    if not sc_id:
+        return None
+    db = SessionLocal()
+    try:
+        row = db.query(TopicSource).filter_by(source_channel_id=sc_id).first()
+        return int(row.topic_id) if row else None
+    except Exception:
+        return None
+    finally:
+        db.close()
 
 
 def _vn_day_start_utc() -> datetime:
@@ -43,22 +72,70 @@ def wrap_source(text: str, source_title: str) -> str:
     return f"{header}{clean}"
 
 
-def _collect_ai_candidates(task: Optional[str] = None) -> List[Dict[str, Any]]:
-    candidates = resolve_candidates(task=task)
-    if not candidates:
-        if settings.GEMINI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "gemini", "api_key": settings.GEMINI_API_KEY, "model": "gemini-2.5-flash"})
-        if settings.OPENAI_API_KEY:
-            candidates.append({"key_id": 0, "provider": "openai", "api_key": settings.OPENAI_API_KEY, "model": "gpt-4o-mini"})
-        if settings.ANTHROPIC_API_KEY:
-            candidates.append({"key_id": 0, "provider": "anthropic", "api_key": settings.ANTHROPIC_API_KEY, "model": "claude-3-5-sonnet-20241022"})
-        if settings.DEEPSEEK_API_KEY:
-            candidates.append({"key_id": 0, "provider": "deepseek", "api_key": settings.DEEPSEEK_API_KEY, "model": "deepseek-chat"})
-        if getattr(settings, "GROQ_API_KEY", ""):
-            candidates.append({"key_id": 0, "provider": "groq", "api_key": settings.GROQ_API_KEY, "model": "llama-3.3-70b-versatile"})
-        if getattr(settings, "OPENROUTER_API_KEY", ""):
-            candidates.append({"key_id": 0, "provider": "openrouter", "api_key": settings.OPENROUTER_API_KEY, "model": "anthropic/claude-3.5-sonnet"})
+def _collect_ai_candidates(task: Optional[str] = None, topic_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    candidates = list(resolve_candidates(task=task, topic_id=topic_id) or [])
+    task_code = (task or "").strip().lower() if task else None
+    capable = TASK_CAPABILITY_MAP.get(task_code, TEXT_CAPABLE_PROVIDERS) if task_code else TEXT_CAPABLE_PROVIDERS
+
+    seen = {((c.get("provider") or "").strip().lower(), c.get("api_key") or "") for c in candidates}
+    env_specs = [
+        ("gemini", getattr(settings, "GEMINI_API_KEY", ""), "gemini-2.5-flash", None),
+        ("openai", getattr(settings, "OPENAI_API_KEY", ""), "gpt-4o-mini", None),
+        ("anthropic", getattr(settings, "ANTHROPIC_API_KEY", ""), "claude-3-5-sonnet-20241022", None),
+        ("deepseek", getattr(settings, "DEEPSEEK_API_KEY", ""), "deepseek-chat", None),
+        ("groq", getattr(settings, "GROQ_API_KEY", ""), "llama-3.3-70b-versatile", None),
+        ("openrouter", getattr(settings, "OPENROUTER_API_KEY", ""), "anthropic/claude-3.5-sonnet", None),
+        ("pollinations", getattr(settings, "POLLINATIONS_API_KEY", ""), "openai", "https://text.pollinations.ai/openai"),
+    ]
+    for prov, key_val, model_name, base_url in env_specs:
+        if key_val and prov in capable and (prov, key_val) not in seen:
+            item = {"key_id": 0, "provider": prov, "api_key": key_val, "model": model_name}
+            if base_url:
+                item["base_url"] = base_url
+            candidates.append(item)
+            seen.add((prov, key_val))
+
+    if task_code not in ("image_gen", "media_describe", "smart_crop") and "pollinations" in capable:
+        if not any((c.get("provider") or "").strip().lower() == "pollinations" for c in candidates):
+            candidates.append({
+                "key_id": 0,
+                "provider": "pollinations",
+                "api_key": getattr(settings, "POLLINATIONS_API_KEY", "") or "",
+                "model": "openai",
+                "base_url": "https://text.pollinations.ai/openai",
+            })
     return candidates
+
+
+def _log_copilot_usage(
+    user_id: Optional[int],
+    provider: str,
+    model: str,
+    task: str,
+    key_id: Optional[int],
+    input_chars: int,
+    output_chars: int,
+) -> None:
+    db = SessionLocal()
+    try:
+        log = AiUsageLog(
+            user_id=user_id,
+            provider=provider or "unknown",
+            model=model or "default",
+            task=task or "rewrite",
+            action=task or "rewrite",
+            ai_key_id=key_id or None,
+            status="done",
+            success=True,
+            input_chars=input_chars,
+            output_chars=output_chars,
+        )
+        db.add(log)
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
 
 
 async def _complete_with_fallback(
@@ -66,6 +143,8 @@ async def _complete_with_fallback(
     prompt: str,
     max_tokens: int = 2048,
     image_path: Optional[str] = None,
+    task: str = "rewrite",
+    user_id: Optional[int] = None,
     **kwargs
 ) -> str:
     errors = []
@@ -83,6 +162,16 @@ async def _complete_with_fallback(
             )
             if cand.get("key_id"):
                 record_key_usage(cand["key_id"], success=True)
+            if res:
+                _log_copilot_usage(
+                    user_id=user_id,
+                    provider=cand.get("provider") or "unknown",
+                    model=cand.get("model") or "default",
+                    task=task,
+                    key_id=cand.get("key_id"),
+                    input_chars=len(prompt or ""),
+                    output_chars=len(res or ""),
+                )
             return res
         except Exception as e:
             errors.append(f"{cand.get('provider')}: {e}")
@@ -196,7 +285,7 @@ Ngôn ngữ đầu ra: {lang_label}
         return {"title": "Chưa cấu hình API key AI", "summary": "Vui lòng vào mục Cài đặt AI để thêm key (Google Gemini, OpenAI, Claude hoặc DeepSeek)."}
 
     prompt_full = f"{system_prompt}\n\nNỘI DUNG NGUỒN:\n{text}"
-    res = await _complete_with_fallback(candidates, prompt_full, max_tokens=512)
+    res = await _complete_with_fallback(candidates, prompt_full, max_tokens=512, task="rewrite")
     if not res:
         return {"title": "Lỗi kết nối AI", "summary": "Không thể kết nối tới các nhà cung cấp AI đã cấu hình."}
 
@@ -340,7 +429,7 @@ YÊU CẦU ĐỊNH DẠNG ĐẦU RA (Rõ ràng, chuyên nghiệp, dễ sử dụ
 
     prompt_full = f"{system_prompt}\n\nNỘI DUNG NGUỒN CẦN XỬ LÝ:\n{text}"
     max_tokens = 4096 if script_length in ("podcast_10_15m", "custom") else 2048
-    res = await _complete_with_fallback(candidates, prompt_full, max_tokens=max_tokens)
+    res = await _complete_with_fallback(candidates, prompt_full, max_tokens=max_tokens, task="auto_video", user_id=user_id)
     return res or "Lỗi kết nối tới nhà cung cấp AI."
 
 
@@ -411,19 +500,25 @@ Trả về ĐÚNG VÀ DUY NHẤT một mảng JSON nằm trong khối ```json ..
         return []
 
     prompt_full = f"{system_prompt}\n\nKỊCH BẢN ĐẦU VÀO:\n{script_text}"
-    raw = await _complete_with_fallback(candidates, prompt_full, max_tokens=3000)
+    raw = await _complete_with_fallback(candidates, prompt_full, max_tokens=3000, task="video_summary", user_id=user_id)
     if not raw:
         return []
 
     # Extract JSON array
     try:
+        json_candidate = None
         match = re.search(r"```(?:json)?\s*(\[[\s\S]*?\])\s*```", raw, re.IGNORECASE)
         if match:
-            return json.loads(match.group(1))
-        # Direct bracket matching
-        match2 = re.search(r"(\[[\s\S]*?\])", raw)
-        if match2:
-            return json.loads(match2.group(1))
+            json_candidate = match.group(1)
+        else:
+            match2 = re.search(r"(\[[\s\S]*?\])", raw)
+            if match2:
+                json_candidate = match2.group(1)
+        if json_candidate:
+            cleaned_json = re.sub(r",\s*([}\]])", r"\1", json_candidate)
+            parsed = json.loads(cleaned_json)
+            if isinstance(parsed, list):
+                return [item for item in parsed if isinstance(item, dict)]
     except Exception as e:
         logger.warning(f"Failed to parse scenes JSON: {e}. Raw: {raw[:200]}")
     return []
@@ -465,7 +560,7 @@ async def run_ai_action(action: str, text: str, user_id: Optional[int] = None, *
     if not candidates:
         return "Chưa cấu hình API key AI. Vui lòng vào mục Cài đặt AI để thêm key."
 
-    res = await _complete_with_fallback(candidates, f"{prompt_prefix}{text}", max_tokens=2048)
+    res = await _complete_with_fallback(candidates, f"{prompt_prefix}{text}", max_tokens=2048, task=task_code, user_id=user_id)
     return res or "Lỗi kết nối tới nhà cung cấp AI."
 
 
@@ -480,9 +575,21 @@ async def describe_media(
     Extracts visual descriptions, text via OCR, significant journalistic details,
     and recommended photo captions.
     """
+    has_real_file = bool(media_path and os.path.isfile(media_path))
     candidates = _collect_ai_candidates("media_describe")
-    if not candidates:
+    if not candidates and not has_real_file:
         candidates = _collect_ai_candidates()
+    if not candidates and has_real_file:
+        msg = "Chưa có tài khoản AI hỗ trợ đọc ảnh (Vision/OCR). Vui lòng cấu hình Gemini, OpenAI, Anthropic hoặc OpenRouter trong Cài đặt AI."
+        return {
+            "ok": False,
+            "success": False,
+            "action": action,
+            "media_path": media_path,
+            "description": msg,
+            "result": msg,
+            "status": "failed"
+        }
 
     default_instruction = (
         "Bạn là biên tập viên ảnh và chuyên gia thị giác máy tính (Vision/OCR) của tòa soạn báo. "
@@ -502,10 +609,21 @@ async def describe_media(
         candidates=candidates,
         prompt=combined_prompt,
         max_tokens=2048,
-        image_path=media_path
+        image_path=media_path,
+        task="media_describe",
+        user_id=user_id,
     )
     if not res:
-        res = "Không thể phân tích tệp media bằng AI. Vui lòng kiểm tra lại cấu hình API key cho nhiệm vụ 'media_describe'."
+        msg = "Không thể phân tích tệp media bằng AI. Vui lòng kiểm tra lại cấu hình API key cho nhiệm vụ 'media_describe'."
+        return {
+            "ok": False,
+            "success": False,
+            "action": action,
+            "media_path": media_path,
+            "description": msg,
+            "result": msg,
+            "status": "failed"
+        }
 
     return {
         "ok": True,

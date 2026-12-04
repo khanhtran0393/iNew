@@ -1,6 +1,8 @@
-"""Core audio mathematics, framing and crossfading utilities."""
+"""Core audio mathematics, framing, text chunking, and crossfading utilities."""
 
 import math
+import re
+from typing import List, Tuple
 import numpy as np
 
 CODEC_SAMPLES_PER_FRAME = 320
@@ -25,12 +27,13 @@ def strip_encoder_pad_frame(codes: np.ndarray) -> np.ndarray:
 
 
 def is_cue_only(phonemes: str) -> bool:
-    clean = phonemes.replace("<|emotion_", "").replace("|>", "").strip()
+    clean = re.sub(r"<\|.*?\|>", "", phonemes or "")
+    clean = re.sub(r"\[[^\]]*\]", "", clean).strip()
     return not any(c.isalpha() for c in clean)
 
 
 def max_expected_frames(phonemes: str) -> int:
-    stripped = phonemes.replace("<|emotion_", "").replace("|>", "")
+    stripped = re.sub(r"<\|.*?\|>", "", phonemes or "")
     eff_len = len(stripped.split())
     if eff_len <= 1:
         return SINGLE_WORD_MAX_FRAMES
@@ -59,3 +62,81 @@ def join_audio_chunks(chunks: list, sr: int = 24000, silence_p: float = 0.1) -> 
         if i < len(chunks) - 1:
             out.append(silence)
     return np.concatenate(out)
+
+
+def split_into_sentences(text: str) -> List[str]:
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return []
+    parts = re.split(r"(?<=[.?!;…])\s+", cleaned)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def split_text_into_chunks(text: str, max_chars: int = 220) -> List[str]:
+    text = (text or "").strip()
+    if not text:
+        return []
+    paragraphs = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+    chunks: List[str] = []
+    for para in paragraphs:
+        if len(para) <= max_chars:
+            chunks.append(para)
+            continue
+        sentences = split_into_sentences(para)
+        cur = ""
+        for s in sentences:
+            if len(s) > max_chars:
+                if cur:
+                    chunks.append(cur)
+                    cur = ""
+                clauses = [c.strip() for c in re.split(r"(?<=[,:])\s+", s) if c.strip()]
+                for c in clauses:
+                    if len(c) > max_chars:
+                        for w in c.split():
+                            if len(cur) + len(w) + 1 <= max_chars:
+                                cur = f"{cur} {w}".strip()
+                            else:
+                                if cur:
+                                    chunks.append(cur)
+                                cur = w
+                    elif len(cur) + len(c) + 1 <= max_chars:
+                        cur = f"{cur} {c}".strip()
+                    else:
+                        if cur:
+                            chunks.append(cur)
+                        cur = c
+            elif len(cur) + len(s) + 1 <= max_chars:
+                cur = f"{cur} {s}".strip()
+            else:
+                if cur:
+                    chunks.append(cur)
+                cur = s
+        if cur:
+            chunks.append(cur)
+    return chunks
+
+
+def split_text_into_chunks_with_gaps(
+    text: str,
+    max_chars: int = 220,
+    sentence_gap: float = 0.12,
+    paragraph_gap: float = 0.28,
+) -> List[Tuple[str, float]]:
+    text = (text or "").strip()
+    if not text:
+        return []
+    paragraphs = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+    items: List[Tuple[str, float]] = []
+    for pi, para in enumerate(paragraphs):
+        sub_chunks = split_text_into_chunks(para, max_chars=max_chars)
+        for ci, chunk in enumerate(sub_chunks):
+            is_last_in_para = ci == len(sub_chunks) - 1
+            is_last_para = pi == len(paragraphs) - 1
+            if is_last_para and is_last_in_para:
+                gap = 0.0
+            elif is_last_in_para:
+                gap = paragraph_gap
+            else:
+                gap = sentence_gap
+            items.append((chunk, gap))
+    return items

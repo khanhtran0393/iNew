@@ -71,6 +71,28 @@ def generate_srt_subtitles(text_script: str, total_duration: float, srt_path: Pa
     srt_path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def parse_srt_subtitles(srt_text: str) -> List[Dict[str, Any]]:
+    """Parse standard SRT cues into the time ranges used by the Studio timeline."""
+    cue_re = re.compile(
+        r"(?:^|\n)\s*\d+\s*\n"
+        r"(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*"
+        r"(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*\n"
+        r"([\s\S]*?)(?=\n\s*\n|\Z)"
+    )
+
+    def to_seconds(h: str, m: str, s: str, ms: str) -> float:
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+    cues = []
+    for match in cue_re.finditer(srt_text or ""):
+        start = to_seconds(*match.group(1, 2, 3, 4))
+        end = to_seconds(*match.group(5, 6, 7, 8))
+        text = " ".join(line.strip() for line in match.group(9).splitlines() if line.strip())
+        if text and end > start:
+            cues.append({"start": start, "end": end, "text": text})
+    return cues
+
+
 def _local_media_paths(post: RawPost) -> Tuple[Optional[str], List[str]]:
     local_video = None
     local_photos = []
@@ -283,8 +305,9 @@ async def execute_smart_video_remix(
             "video_rel": rel_path,
             "video_url": v_url,
             "download_url": v_url,
-            "duration": dur,
-            "duration_seconds": dur,
+            "srt_path": str(srt_path),
+            "duration": total_duration,
+            "duration_seconds": total_duration,
             "hook_title": hook_title,
             "script": {
                 "hook_title": hook_title,

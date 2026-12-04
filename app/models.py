@@ -3,12 +3,14 @@ import json
 from pathlib import Path
 from datetime import datetime, timezone
 from enum import Enum
-from typing import List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     BigInteger, Boolean, DateTime, Float, ForeignKey,
-    Integer, String, Text, UniqueConstraint
+    Integer, String, Text, UniqueConstraint, event as sa_event,
+    select as sa_select, insert as sa_insert, update as sa_update, delete as sa_delete
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym, object_session
 from sqlalchemy.ext.hybrid import hybrid_property
 from app.database import Base
 
@@ -414,6 +416,190 @@ class AppSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
+def _parse_dt(val: Any) -> Optional[datetime]:
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val
+    if isinstance(val, str):
+        try:
+            s = val.strip()
+            if s.endswith("Z"):
+                s = s[:-1]
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt
+        except Exception:
+            return None
+    return None
+
+
+def _dt_to_iso(val: Any) -> Optional[str]:
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val.isoformat()
+    return str(val)
+
+
+def _find_app_setting_in_session(sess, meta_key: str) -> Optional["AppSetting"]:
+    for obj in list(sess.new):
+        if isinstance(obj, AppSetting) and obj.key == meta_key:
+            return obj
+    with sess.no_autoflush:
+        return sess.query(AppSetting).filter_by(key=meta_key).first()
+
+
+def _read_meta_dict(obj: Any, prefix: str, defaults: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(defaults)
+    obj_id = getattr(obj, "id", None)
+    if obj_id is not None:
+        meta_key = f"{prefix}:{obj_id}"
+        sess = object_session(obj)
+        row_val = None
+        try:
+            if sess is not None:
+                row = _find_app_setting_in_session(sess, meta_key)
+                if row is not None:
+                    row_val = row.value
+            else:
+                from app.database import SessionLocal
+                tmp_db = SessionLocal()
+                try:
+                    row = tmp_db.query(AppSetting).filter_by(key=meta_key).first()
+                    if row is not None:
+                        row_val = row.value
+                finally:
+                    tmp_db.close()
+        except Exception:
+            row_val = None
+        if row_val:
+            try:
+                parsed = json.loads(row_val)
+                if isinstance(parsed, dict):
+                    data.update(parsed)
+            except Exception:
+                pass
+    pending = obj.__dict__.get("_pending_meta")
+    if isinstance(pending, dict):
+        data.update(pending)
+    return data
+
+
+def _write_meta_dict(obj: Any, prefix: str, updates: Dict[str, Any], defaults: Dict[str, Any]) -> None:
+    obj_id = getattr(obj, "id", None)
+    if obj_id is None:
+        pending = obj.__dict__.setdefault("_pending_meta", {})
+        pending.update(updates)
+        return
+
+    meta_key = f"{prefix}:{obj_id}"
+    sess = object_session(obj)
+    if sess is not None:
+        try:
+            row = _find_app_setting_in_session(sess, meta_key)
+            current = dict(defaults)
+            if row is not None and row.value:
+                try:
+                    parsed = json.loads(row.value)
+                    if isinstance(parsed, dict):
+                        current.update(parsed)
+                except Exception:
+                    pass
+            current.update(updates)
+            encoded = json.dumps(current, ensure_ascii=False)
+            if row is None:
+                sess.add(AppSetting(key=meta_key, value=encoded))
+            else:
+                row.value = encoded
+            return
+        except Exception:
+            pass
+
+    try:
+        from app.database import SessionLocal
+        tmp_db = SessionLocal()
+        try:
+            row = tmp_db.query(AppSetting).filter_by(key=meta_key).first()
+            current = dict(defaults)
+            if row is not None and row.value:
+                try:
+                    parsed = json.loads(row.value)
+                    if isinstance(parsed, dict):
+                        current.update(parsed)
+                except Exception:
+                    pass
+            current.update(updates)
+            encoded = json.dumps(current, ensure_ascii=False)
+            if row is None:
+                tmp_db.add(AppSetting(key=meta_key, value=encoded))
+            else:
+                row.value = encoded
+            tmp_db.commit()
+        except Exception:
+            tmp_db.rollback()
+        finally:
+            tmp_db.close()
+    except Exception:
+        pass
+
+
+def _flush_pending_meta_on_insert(connection, target: Any, prefix: str, defaults: Dict[str, Any]) -> None:
+    pending = target.__dict__.pop("_pending_meta", None)
+    if not pending or target.id is None:
+        return
+    meta_key = f"{prefix}:{target.id}"
+    tbl = AppSetting.__table__
+    try:
+        existing = connection.execute(
+            sa_select(tbl.c.id, tbl.c.value).where(tbl.c.key == meta_key)
+        ).first()
+        merged = dict(defaults)
+        if existing and existing[1]:
+            try:
+                parsed = json.loads(existing[1])
+                if isinstance(parsed, dict):
+                    merged.update(parsed)
+            except Exception:
+                pass
+        merged.update(pending)
+        encoded = json.dumps(merged, ensure_ascii=False)
+        now = _utcnow()
+        if existing:
+            connection.execute(
+                sa_update(tbl).where(tbl.c.key == meta_key).values(value=encoded, updated_at=now)
+            )
+        else:
+            connection.execute(
+                sa_insert(tbl).values(key=meta_key, value=encoded, created_at=now, updated_at=now)
+            )
+    except Exception:
+        pass
+
+
+def _delete_meta_on_delete(connection, target: Any, prefix: str) -> None:
+    if target.id is None:
+        return
+    meta_key = f"{prefix}:{target.id}"
+    tbl = AppSetting.__table__
+    try:
+        connection.execute(sa_delete(tbl).where(tbl.c.key == meta_key))
+    except Exception:
+        pass
+
+
+_AI_KEY_META_DEFAULTS: Dict[str, Any] = {
+    "usage_count": 0,
+    "priority": 1,
+    "last_used_at": None,
+    "last_test_status": None,
+    "last_test_message": None,
+    "topic_id": None,
+    "custom_system_instruction": None,
+}
+
+
 class AiApiKey(Base):
     __tablename__ = "ai_api_keys"
 
@@ -427,37 +613,147 @@ class AiApiKey(Base):
     failure_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
+    def __init__(self, *args, **kwargs):
+        if "name" in kwargs and "label" not in kwargs:
+            kwargs["label"] = kwargs.pop("name")
+        else:
+            kwargs.pop("name", None)
+        pending: Dict[str, Any] = {}
+        for k in ("usage_count", "priority", "last_used_at", "last_test_status", "last_test_message", "topic_id", "custom_system_instruction"):
+            if k in kwargs:
+                val = kwargs.pop(k)
+                if k == "last_used_at":
+                    val = _dt_to_iso(val)
+                elif k == "usage_count":
+                    val = int(val or 0)
+                elif k == "priority":
+                    val = int(val if val is not None else 1)
+                pending[k] = val
+        if "topic" in kwargs:
+            t_obj = kwargs.pop("topic")
+            if t_obj is not None and "topic_id" not in pending:
+                pending["topic_id"] = getattr(t_obj, "id", None)
+        super().__init__(*args, **kwargs)
+        if pending:
+            self.__dict__["_pending_meta"] = pending
+
+    def _get_meta(self) -> Dict[str, Any]:
+        return _read_meta_dict(self, "ai_key_meta", _AI_KEY_META_DEFAULTS)
+
+    def _set_meta(self, **updates: Any) -> None:
+        _write_meta_dict(self, "ai_key_meta", updates, _AI_KEY_META_DEFAULTS)
+
     @property
     def name(self) -> str:
         return self.label
 
+    @name.setter
+    def name(self, value: str) -> None:
+        self.label = value
+
     @property
     def usage_count(self) -> int:
-        return 0
+        try:
+            return int(self._get_meta().get("usage_count") or 0)
+        except Exception:
+            return 0
+
+    @usage_count.setter
+    def usage_count(self, value: int) -> None:
+        self._set_meta(usage_count=int(value or 0))
 
     @property
     def priority(self) -> int:
-        return 1
+        try:
+            v = self._get_meta().get("priority")
+            return int(1 if v is None else v)
+        except Exception:
+            return 1
+
+    @priority.setter
+    def priority(self, value: int) -> None:
+        self._set_meta(priority=int(1 if value is None else value))
 
     @property
-    def last_used_at(self):
-        return None
+    def last_used_at(self) -> Optional[datetime]:
+        return _parse_dt(self._get_meta().get("last_used_at"))
+
+    @last_used_at.setter
+    def last_used_at(self, value: Any) -> None:
+        self._set_meta(last_used_at=_dt_to_iso(value))
 
     @property
-    def last_test_status(self):
-        return None
+    def last_test_status(self) -> Optional[str]:
+        return self._get_meta().get("last_test_status")
+
+    @last_test_status.setter
+    def last_test_status(self, value: Optional[str]) -> None:
+        self._set_meta(last_test_status=value)
 
     @property
-    def last_test_message(self):
-        return None
+    def last_test_message(self) -> Optional[str]:
+        return self._get_meta().get("last_test_message")
+
+    @last_test_message.setter
+    def last_test_message(self, value: Optional[str]) -> None:
+        self._set_meta(last_test_message=value)
 
     @property
-    def topic(self):
-        return None
+    def topic_id(self) -> Optional[int]:
+        val = self._get_meta().get("topic_id")
+        return int(val) if val is not None else None
+
+    @topic_id.setter
+    def topic_id(self, value: Optional[int]) -> None:
+        self._set_meta(topic_id=int(value) if value is not None else None)
 
     @property
-    def custom_system_instruction(self):
-        return None
+    def topic(self) -> Optional[SimpleNamespace]:
+        tid = self.topic_id
+        if not tid:
+            return None
+        sess = object_session(self)
+        try:
+            if sess is not None:
+                with sess.no_autoflush:
+                    t = sess.query(Topic).filter_by(id=tid).first()
+                    if t is not None:
+                        return SimpleNamespace(id=t.id, name=t.name, slug=t.slug)
+                return None
+            from app.database import SessionLocal
+            tmp_db = SessionLocal()
+            try:
+                t = tmp_db.query(Topic).filter_by(id=tid).first()
+                if t is not None:
+                    return SimpleNamespace(id=t.id, name=t.name, slug=t.slug)
+                return None
+            finally:
+                tmp_db.close()
+        except Exception:
+            return None
+
+    @topic.setter
+    def topic(self, value: Any) -> None:
+        tid = getattr(value, "id", None) if value is not None else None
+        self.topic_id = tid
+
+    @property
+    def custom_system_instruction(self) -> Optional[str]:
+        return self._get_meta().get("custom_system_instruction")
+
+    @custom_system_instruction.setter
+    def custom_system_instruction(self, value: Optional[str]) -> None:
+        self._set_meta(custom_system_instruction=value)
+
+
+@sa_event.listens_for(AiApiKey, "after_insert")
+def _ai_api_key_after_insert(mapper, connection, target):
+    _flush_pending_meta_on_insert(connection, target, "ai_key_meta", _AI_KEY_META_DEFAULTS)
+
+
+@sa_event.listens_for(AiApiKey, "after_delete")
+def _ai_api_key_after_delete(mapper, connection, target):
+    _delete_meta_on_delete(connection, target, "ai_key_meta")
 
 
 class AiTaskRoute(Base):
@@ -468,6 +764,21 @@ class AiTaskRoute(Base):
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     custom_system_instruction: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+_AI_USAGE_META_DEFAULTS: Dict[str, Any] = {
+    "raw_post_id": None,
+    "media_item_id": None,
+    "ai_key_id": None,
+    "action": None,
+    "status": "done",
+    "success": True,
+    "input_chars": 0,
+    "output_chars": 0,
+    "output_text": None,
+    "error_message": None,
+    "result_file": None,
+}
 
 
 class AiUsageLog(Base):
@@ -482,6 +793,145 @@ class AiUsageLog(Base):
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+
+    def __init__(self, *args, **kwargs):
+        if "action" in kwargs and "task" not in kwargs:
+            kwargs["task"] = kwargs["action"]
+        elif "task" in kwargs and "action" not in kwargs:
+            kwargs["action"] = kwargs["task"]
+        pending: Dict[str, Any] = {}
+        for k in (
+            "raw_post_id",
+            "media_item_id",
+            "ai_key_id",
+            "action",
+            "status",
+            "success",
+            "input_chars",
+            "output_chars",
+            "output_text",
+            "error_message",
+            "result_file",
+        ):
+            if k in kwargs:
+                val = kwargs.pop(k)
+                if k in ("input_chars", "output_chars"):
+                    val = int(val or 0)
+                elif k == "success":
+                    val = bool(val)
+                pending[k] = val
+        super().__init__(*args, **kwargs)
+        if pending:
+            self.__dict__["_pending_meta"] = pending
+
+    def _get_meta(self) -> Dict[str, Any]:
+        return _read_meta_dict(self, "ai_usage_meta", _AI_USAGE_META_DEFAULTS)
+
+    def _set_meta(self, **updates: Any) -> None:
+        _write_meta_dict(self, "ai_usage_meta", updates, _AI_USAGE_META_DEFAULTS)
+
+    @property
+    def raw_post_id(self) -> Optional[int]:
+        val = self._get_meta().get("raw_post_id")
+        return int(val) if val is not None else None
+
+    @raw_post_id.setter
+    def raw_post_id(self, value: Optional[int]) -> None:
+        self._set_meta(raw_post_id=int(value) if value is not None else None)
+
+    @property
+    def media_item_id(self) -> Optional[int]:
+        val = self._get_meta().get("media_item_id")
+        return int(val) if val is not None else None
+
+    @media_item_id.setter
+    def media_item_id(self, value: Optional[int]) -> None:
+        self._set_meta(media_item_id=int(value) if value is not None else None)
+
+    @property
+    def ai_key_id(self) -> Optional[int]:
+        val = self._get_meta().get("ai_key_id")
+        return int(val) if val is not None else None
+
+    @ai_key_id.setter
+    def ai_key_id(self, value: Optional[int]) -> None:
+        self._set_meta(ai_key_id=int(value) if value is not None else None)
+
+    @property
+    def action(self) -> Optional[str]:
+        val = self._get_meta().get("action")
+        return val if val is not None else self.task
+
+    @action.setter
+    def action(self, value: Optional[str]) -> None:
+        self._set_meta(action=value)
+
+    @property
+    def status(self) -> str:
+        return str(self._get_meta().get("status") or "done")
+
+    @status.setter
+    def status(self, value: str) -> None:
+        self._set_meta(status=str(value))
+
+    @property
+    def success(self) -> bool:
+        val = self._get_meta().get("success")
+        return True if val is None else bool(val)
+
+    @success.setter
+    def success(self, value: bool) -> None:
+        self._set_meta(success=bool(value))
+
+    @property
+    def input_chars(self) -> int:
+        return int(self._get_meta().get("input_chars") or 0)
+
+    @input_chars.setter
+    def input_chars(self, value: int) -> None:
+        self._set_meta(input_chars=int(value or 0))
+
+    @property
+    def output_chars(self) -> int:
+        return int(self._get_meta().get("output_chars") or 0)
+
+    @output_chars.setter
+    def output_chars(self, value: int) -> None:
+        self._set_meta(output_chars=int(value or 0))
+
+    @property
+    def output_text(self) -> Optional[str]:
+        return self._get_meta().get("output_text")
+
+    @output_text.setter
+    def output_text(self, value: Optional[str]) -> None:
+        self._set_meta(output_text=value)
+
+    @property
+    def error_message(self) -> Optional[str]:
+        return self._get_meta().get("error_message")
+
+    @error_message.setter
+    def error_message(self, value: Optional[str]) -> None:
+        self._set_meta(error_message=value)
+
+    @property
+    def result_file(self) -> Optional[str]:
+        return self._get_meta().get("result_file")
+
+    @result_file.setter
+    def result_file(self, value: Optional[str]) -> None:
+        self._set_meta(result_file=value)
+
+
+@sa_event.listens_for(AiUsageLog, "after_insert")
+def _ai_usage_log_after_insert(mapper, connection, target):
+    _flush_pending_meta_on_insert(connection, target, "ai_usage_meta", _AI_USAGE_META_DEFAULTS)
+
+
+@sa_event.listens_for(AiUsageLog, "after_delete")
+def _ai_usage_log_after_delete(mapper, connection, target):
+    _delete_meta_on_delete(connection, target, "ai_usage_meta")
 
 
 class PublishTarget(Base):

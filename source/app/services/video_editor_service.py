@@ -181,6 +181,8 @@ def render_layered_video(
                 base_input = str(m)
                 break
 
+    if source_media and not any(m and os.path.exists(m) for m in source_media):
+        raise FileNotFoundError("Không tìm thấy tệp source media nào tồn tại")
     if not base_input:
         base_input = str(create_editor_overlay_graphic(w, h))
 

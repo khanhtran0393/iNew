@@ -92,8 +92,22 @@ async def render_talking_photo_clip(
         str(output_path)
     ]
     code, stdout, stderr = await run_process_async(cmd)
+    out = Path(output_path)
     if code != 0:
         logger.error(f"Error in render_talking_photo_clip: {stderr}")
+        try:
+            if out.is_file() and out.stat().st_size == 0:
+                out.unlink()
+        except OSError:
+            pass
+        return False
+    if not out.is_file() or out.stat().st_size == 0:
+        logger.error(f"Render produced empty/missing output: {output_path}")
+        try:
+            if out.is_file():
+                out.unlink()
+        except OSError:
+            pass
         return False
     return True
 
@@ -276,8 +290,14 @@ def dispatch_lipsync_job(
                 if os.path.abspath(audio_path) != os.path.abspath(str(audio_file)):
                     import shutil
                     shutil.copy2(audio_path, str(audio_file))
+                if not audio_file.exists() or audio_file.stat().st_size == 0:
+                    raise RuntimeError("Lipsync audio file is missing or empty after copy")
             else:
-                await synthesize_to_file(text, voice, audio_file, speed=speed)
+                ok_tts = await synthesize_to_file(text, voice, audio_file, speed=speed)
+                if not ok_tts:
+                    raise RuntimeError("Lipsync voice synthesis failed")
+            if not audio_file.exists() or audio_file.stat().st_size == 0:
+                raise RuntimeError("Lipsync audio file is missing or empty")
 
             # 2. Resolve avatar
             resolved_avatar = avatar_path or "local"

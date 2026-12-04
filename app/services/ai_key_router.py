@@ -1,6 +1,8 @@
 import time
 import threading
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
+import httpx
 from app.config import settings
 from app.database import SessionLocal
 from app.models import AiApiKey
@@ -58,6 +60,12 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
 
         # Filter active keys by capability domain to prevent cross-domain pollution
         keys = [k for k in raw_keys if (k.provider or "").strip().lower() in capable_providers]
+        keys.sort(key=lambda k: (
+            0 if (topic_id is not None and k.topic_id == topic_id) else 1,
+            int(k.priority if k.priority is not None else 1),
+            int(k.failure_count or 0),
+            int(k.id or 0),
+        ))
 
         routed_cands = []
         if task:
@@ -158,6 +166,16 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
                 "id": 0, "key_id": 0, "provider": "openrouter",
                 "api_key": settings.OPENROUTER_API_KEY, "model": "anthropic/claude-3.5-sonnet", "models": ["anthropic/claude-3.5-sonnet"], "base_url": None
             })
+        if getattr(settings, "POLLINATIONS_API_KEY", "") and "pollinations" in capable_providers and ai_prov != "pollinations":
+            cands.append({
+                "id": 0, "key_id": 0, "provider": "pollinations",
+                "api_key": settings.POLLINATIONS_API_KEY, "model": "openai", "models": ["openai"], "base_url": "https://text.pollinations.ai/openai"
+            })
+        if not cands and task_code not in ("image_gen", "media_describe", "smart_crop") and "pollinations" in capable_providers:
+            cands.append({
+                "id": 0, "key_id": 0, "provider": "pollinations",
+                "api_key": "", "model": "openai", "models": ["openai"], "base_url": "https://text.pollinations.ai/openai"
+            })
     active_cands = [c for c in cands if not (c.get("key_id") and is_key_cooling_off(c["key_id"]))]
     if active_cands:
         return active_cands
@@ -173,8 +191,11 @@ def record_key_usage(key_id: int, success: bool = True, *args, **kwargs):
         db = SessionLocal()
         try:
             k = db.query(AiApiKey).filter_by(id=key_id).first()
-            if k and (k.failure_count or 0) > 0:
-                k.failure_count = 0
+            if k:
+                if (k.failure_count or 0) > 0:
+                    k.failure_count = 0
+                k.usage_count = (k.usage_count or 0) + 1
+                k.last_used_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 db.commit()
         except Exception:
             db.rollback()
@@ -288,6 +309,11 @@ def get_purpose_meta(purpose: str) -> dict:
                 "capabilities": ["offline", "zero_cost", "private_data", "airgapped"],
                 "limitations": ["local_hardware_dependent"],
             },
+            "pollinations": {
+                "description": "Pollinations AI Free Text",
+                "capabilities": ["text_completion", "summarization", "zero_key_fallback"],
+                "limitations": ["rate_limited_45s_anonymous", "text_only"],
+            },
         }
         return metadata.get(purpose_lower, {"error": "unknown purpose"})
     finally:
@@ -308,18 +334,99 @@ def is_circuit_open(key_id: int) -> bool:
         db.close()
 
 
+def _probe_key_live(provider: str, raw_key: str, base_url: Optional[str] = None) -> tuple[bool, str]:
+    prov = (provider or "gemini").strip().lower()
+    t0 = time.monotonic()
+    try:
+        with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+            if prov == "gemini":
+                if not raw_key or not raw_key.startswith("AIza") or len(raw_key) < 20:
+                    return False, "Định dạng Gemini API Key không hợp lệ"
+                root = (base_url or "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
+                if not root.startswith(("http://", "https://")):
+                    root = "https://" + root
+                if not root.endswith("/v1beta"):
+                    root = f"{root}/v1beta"
+                resp = client.get(f"{root}/models", params={"key": raw_key})
+            elif prov == "pollinations":
+                resp = client.get("https://text.pollinations.ai/models")
+            elif prov == "ollama":
+                root = (base_url or "http://localhost:11434").strip().rstrip("/")
+                if not root.startswith(("http://", "https://")):
+                    root = "http://" + root
+                if root.endswith("/v1"):
+                    root = root[:-3]
+                resp = client.get(f"{root}/api/tags")
+            elif prov == "anthropic":
+                if not raw_key:
+                    return False, "Thiếu Anthropic API Key"
+                root = (base_url or "https://api.anthropic.com/v1").strip().rstrip("/")
+                if not root.startswith(("http://", "https://")):
+                    root = "https://" + root
+                resp = client.get(
+                    f"{root}/models",
+                    headers={"x-api-key": raw_key, "anthropic-version": "2023-06-01"},
+                )
+            elif prov in ("openai", "deepseek", "openrouter", "groq", "custom", "local"):
+                if not raw_key and prov != "local":
+                    return False, f"Thiếu {prov.upper()} API Key"
+                default_roots = {
+                    "openai": "https://api.openai.com/v1",
+                    "deepseek": "https://api.deepseek.com/v1",
+                    "openrouter": "https://openrouter.ai/api/v1",
+                    "groq": "https://api.groq.com/openai/v1",
+                }
+                root = (base_url or default_roots.get(prov, "https://api.openai.com/v1")).strip().rstrip("/")
+                if not root.startswith(("http://", "https://")):
+                    root = "http://" + root
+                headers = {"Authorization": f"Bearer {raw_key}"} if raw_key else {}
+                resp = client.get(f"{root}/models", headers=headers)
+            else:
+                return False, f"Nhà cung cấp không được hỗ trợ: {prov}"
+
+        ms = int((time.monotonic() - t0) * 1000)
+        if resp.status_code == 200:
+            return True, f"Kết nối {prov.title()} OK ({ms}ms)"
+        return False, f"HTTP {resp.status_code} ({ms}ms)"
+    except httpx.TimeoutException:
+        return False, "Hết thời gian kết nối (Timeout)"
+    except Exception as e:
+        return False, f"Lỗi kết nối: {str(e)[:120]}"
+
+
 def test_ai_key(key_id: int) -> bool:
-    """Test if the AI key is functional."""
+    """Test if the AI key is functional using a lightweight live HTTP probe and persist status."""
     db = SessionLocal()
     try:
         key = db.query(AiApiKey).filter_by(id=key_id).first()
-        if not key:
+        if not key or not key.is_active:
             return False
-        return key.is_active
+        raw_key = (decrypt_secret(key.api_key_encrypted) or "").strip()
+        ok, msg = _probe_key_live(key.provider, raw_key, key.base_url)
+        key.last_test_status = "success" if ok else "failed"
+        key.last_test_message = msg
+        db.commit()
+        return ok
+    except Exception:
+        db.rollback()
+        return False
     finally:
         db.close()
 
 
 def test_gemini_api_key(api_key: str) -> bool:
-    """Test if a Gemini API key is valid."""
-    return api_key and api_key.startswith("AIza")
+    """Test if a Gemini API key is valid via fast-fail format check + lightweight live /models probe."""
+    if not isinstance(api_key, str):
+        return False
+    cleaned = api_key.strip()
+    if not cleaned.startswith("AIza") or len(cleaned) < 20:
+        return False
+    try:
+        with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+            resp = client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                params={"key": cleaned},
+            )
+            return resp.status_code == 200
+    except Exception:
+        return False

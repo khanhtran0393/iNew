@@ -1,8 +1,17 @@
 import os
+import sys
+
+sys.dont_write_bytecode = True
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+
 import secrets
 from pathlib import Path
 from typing import Optional, List
+from urllib.parse import unquote
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+LEGACY_DATA_ROOT = Path("D:\\AK_News_Data")
 
 
 def get_default_data_root() -> Path:
@@ -17,7 +26,7 @@ def get_default_data_root() -> Path:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(str(PROJECT_ROOT / ".env"), ".env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )
@@ -156,9 +165,17 @@ class Settings(BaseSettings):
     @property
     def data_dir(self) -> Path:
         if self.DATA_ROOT_PATH:
-            p = self.DATA_ROOT_PATH
+            p = Path(self.DATA_ROOT_PATH)
+            if not p.is_absolute():
+                p = (PROJECT_ROOT / p).resolve()
         else:
             p = get_default_data_root()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def outputs_dir(self) -> Path:
+        p = self.data_dir / "outputs"
         p.mkdir(parents=True, exist_ok=True)
         return p
 
@@ -221,3 +238,157 @@ def _ensure_secret_key(settings: Settings) -> None:
 
 settings = Settings()
 _ensure_secret_key(settings)
+
+
+def _decode_path_str(raw_path: str) -> str:
+    s = raw_path.strip()
+    for _ in range(2):
+        decoded = unquote(s)
+        if decoded == s:
+            break
+        s = decoded
+    return s
+
+
+def has_path_traversal(raw_path: str) -> bool:
+    if not raw_path or not isinstance(raw_path, str):
+        return False
+    if "\x00" in raw_path:
+        return True
+    for candidate in (raw_path.strip(), _decode_path_str(raw_path)):
+        if "\x00" in candidate:
+            return True
+        parts = candidate.replace("\\", "/").split("/")
+        if ".." in parts:
+            return True
+    return False
+
+
+ALLOWED_MEDIA_SUBDIRS = frozenset({
+    "raw_media", "edited_media", "final_outputs", "outputs",
+    "voices", "lipsync", "avatars", "media",
+})
+BLOCKED_DATA_SUBDIRS = frozenset({
+    "backups", "flow_browser_profile", "logs", "tmp_ai",
+})
+BLOCKED_SENSITIVE_FILES = frozenset({
+    ".secret_key", ".install_id", ".restart_pending",
+    "flow_accounts.json", "flow_config.json", "desktop.json",
+    "license.json", "license_state.json", "diagnostics.zip",
+    "latest_backup_info.json",
+})
+ALLOWED_MEDIA_EXTENSIONS = frozenset({
+    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
+    ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif",
+    ".srt", ".vtt",
+})
+
+
+def _is_allowed_media_target(root: Path, cand: Path) -> bool:
+    try:
+        rel = cand.relative_to(root)
+    except ValueError:
+        return False
+    parts = [p.lower() for p in rel.parts]
+    if len(parts) < 2:
+        return False
+    if any(p.startswith(".") or p.startswith("flow_login_tmp_") for p in parts):
+        return False
+    if parts[0] in BLOCKED_DATA_SUBDIRS or parts[0].startswith("flow_"):
+        return False
+    fname = parts[-1]
+    if (
+        fname in BLOCKED_SENSITIVE_FILES
+        or fname.startswith("ak_news.db")
+        or (fname.startswith("license") and fname.endswith(".json"))
+        or ".session" in fname
+    ):
+        return False
+    in_allowed_subdir = (
+        parts[0] in ALLOWED_MEDIA_SUBDIRS
+        or (len(parts) >= 3 and parts[0] == "studio" and parts[1] == "assets")
+    )
+    if not in_allowed_subdir:
+        return False
+    ext = cand.suffix.lower()
+    if ext in ALLOWED_MEDIA_EXTENSIONS:
+        return True
+    if ext == ".txt" and (
+        parts[0] == "final_outputs"
+        or (parts[0] == "outputs" and len(parts) >= 3 and parts[1].startswith("capcut_pack_"))
+    ):
+        return True
+    return False
+
+
+def resolve_media_path(
+    raw_path: str,
+    *,
+    allow_legacy_root: bool = True,
+    media_only: bool = True,
+) -> Optional[Path]:
+    """Safely resolve a relative or absolute media path across authoritative data roots."""
+    if not raw_path or not isinstance(raw_path, str):
+        return None
+    if has_path_traversal(raw_path):
+        return None
+
+    decoded = _decode_path_str(raw_path)
+    if not decoded:
+        return None
+
+    allowed_roots: List[Path] = []
+    candidate_roots: List[Path] = [settings.data_dir, PROJECT_ROOT / "data"]
+    cwd_data = Path("data")
+    if cwd_data.exists():
+        candidate_roots.append(cwd_data)
+    for root in candidate_roots:
+        try:
+            r = root.resolve()
+            if r not in allowed_roots:
+                allowed_roots.append(r)
+        except Exception:
+            pass
+    if allow_legacy_root and os.name == "nt" and LEGACY_DATA_ROOT.exists():
+        try:
+            r = LEGACY_DATA_ROOT.resolve()
+            if r not in allowed_roots:
+                allowed_roots.append(r)
+        except Exception:
+            pass
+
+    p_raw = Path(decoded)
+    if p_raw.is_absolute():
+        try:
+            rp = p_raw.resolve()
+        except Exception:
+            return None
+        if not rp.is_file():
+            return None
+        for root in allowed_roots:
+            if rp.is_relative_to(root):
+                if not media_only or _is_allowed_media_target(root, rp):
+                    return rp
+        return None
+
+    norm = decoded.replace("\\", "/").lstrip("/")
+    if not norm:
+        return None
+
+    rel_variants = [norm]
+    if norm.lower().startswith("data/"):
+        stripped = norm[5:].lstrip("/")
+        if stripped:
+            rel_variants.append(stripped)
+
+    for root in allowed_roots:
+        for rel in rel_variants:
+            try:
+                cand = (root / rel).resolve()
+                if cand.is_relative_to(root) and cand.is_file():
+                    if not media_only or _is_allowed_media_target(root, cand):
+                        return cand
+            except Exception:
+                continue
+    return None

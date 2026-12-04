@@ -1949,6 +1949,51 @@ async function runFullAutoPipeline() {
         }
     };
 
+    {
+        try {
+            updateStatus('⏳ [1/5] Đang tạo kịch bản tích hợp theo cài đặt đã chọn...');
+            const generated = await postJson('/api/ai-assist', {
+                post_id: {{ post.id }}, action: 'integrated_script', language: lang,
+                script_length: scriptLen, custom_minutes: customMin,
+                headline_style: headlineStyle, aspect_ratio: aspect,
+            });
+            if (!generated.success || !generated.result || /^(Chưa cấu hình API key|Lỗi kết nối|Không thể kết nối)/i.test(generated.result.trim())) {
+                throw new Error(generated.error || generated.result || 'AI chưa tạo được kịch bản.');
+            }
+            const rawScript = generated.result.trim();
+            const extracted = await postJson('/api/ai/extract-voiceover', {
+                post_id: {{ post.id }}, script_text: rawScript, save_to_post: true,
+            });
+            if (!extracted.success || !extracted.voiceover) {
+                throw new Error(extracted.error || 'Không tách được lời bình để đưa sang Video Studio.');
+            }
+            const resultText = document.getElementById('ai-result-text');
+            const resultBox = document.getElementById('ai-result-box');
+            if (resultText) resultText.value = rawScript;
+            if (resultBox) resultBox.classList.remove('hidden');
+            try { localStorage.setItem('inew_ai_script_{{ post.id }}', rawScript); } catch (_) {}
+            const editor = document.getElementById('editor-text');
+            if (editor) {
+                editor.value = extracted.voiceover;
+                editor.dispatchEvent(new Event('input', { bubbles: true }));
+                editor.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            sessionStorage.setItem('inew_auto_video_{{ post.id }}', JSON.stringify({
+                script_text: rawScript, language: lang, script_length: scriptLen,
+                custom_minutes: customMin, headline_style: headlineStyle, aspect_ratio: aspect,
+            }));
+            updateStatus('🎙️ [2/5] Kịch bản đã lưu; đang mở Video Studio để tạo TTS, cảnh, ảnh và dựng timeline...');
+            window.location.href = '/editor/video?post_id={{ post.id }}&auto=1';
+        } catch (error) {
+            alert('Không thể khởi chạy 1-Click Video: ' + error.message);
+            progBox.classList.add('hidden');
+        } finally {
+            btn.disabled = false;
+            btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+        return;
+    }
+
     try {
         // =========================================================================
         // BƯỚC 1: TỰ ĐỘNG VIẾT KỊCH BẢN TÍCH HỢP 5W1H & THÁP NGƯỢC

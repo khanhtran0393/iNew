@@ -283,8 +283,9 @@ async def execute_smart_video_remix(
             "video_rel": rel_path,
             "video_url": v_url,
             "download_url": v_url,
-            "duration": dur,
-            "duration_seconds": dur,
+            "srt_path": str(srt_path),
+            "duration": total_duration,
+            "duration_seconds": total_duration,
             "hook_title": hook_title,
             "script": {
                 "hook_title": hook_title,

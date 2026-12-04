@@ -140,6 +140,7 @@ def render_custom_edited_video(spec: dict) -> Path:
     )
 
     source_media = spec.get("source_media") or []
+    scene_timeline = spec.get("scene_timeline") or []
     audio_path = spec.get("voiceover_audio")
 
     custom_layers = spec.get("layers") or []
@@ -151,7 +152,10 @@ def render_custom_edited_video(spec: dict) -> Path:
         voiceover_audio=audio_path,
         output_mp4=out_path,
         aspect_ratio=aspect,
-        layers=combined_layers
+        layers=combined_layers,
+        scene_timeline=scene_timeline,
+        voice_volume=spec.get("voice_volume", 1.0),
+        original_volume=spec.get("original_volume", 0.0),
     )
 
 
@@ -167,13 +171,21 @@ def render_layered_video(
     voice_volume: float = 1.0,
     original_volume: float = 0.3,
     subtitle_text: Optional[str] = None,
-    out_dir: Optional[Path] = None
+    out_dir: Optional[Path] = None,
+    scene_timeline: Optional[List[Dict[str, Any]]] = None
 ) -> Path:
     output_mp4 = Path(output_mp4)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     w, h = FRAME_SIZES.get(aspect_ratio, (1080, 1920))
 
     # Base media or fallback graphic
+    scene_timeline = [
+        scene for scene in (scene_timeline or [])
+        if isinstance(scene, dict)
+        and scene.get("path")
+        and os.path.isfile(str(scene.get("path")))
+        and float(scene.get("end", 0) or 0) > float(scene.get("start", 0) or 0)
+    ]
     base_input = None
     if source_media:
         for m in source_media:
@@ -181,80 +193,89 @@ def render_layered_video(
                 base_input = str(m)
                 break
 
+    if source_media and not any(m and os.path.exists(m) for m in source_media):
+        raise FileNotFoundError("Không tìm thấy tệp source media nào tồn tại")
     if not base_input:
         base_input = str(create_editor_overlay_graphic(w, h))
 
     is_video_input = any(base_input.lower().endswith(ext) for ext in [".mp4", ".mov", ".avi", ".mkv", ".webm"])
 
-    # Composite layers onto base image if layers exist and input is an image
-    if layers and base_input and os.path.exists(base_input) and not is_video_input:
-        try:
-            from PIL import Image
-            base_img = Image.open(base_input).convert("RGBA")
-            if base_img.width != w or base_img.height != h:
-                base_img = base_img.resize((w, h), Image.Resampling.LANCZOS)
-            for lay in layers:
-                png_path = lay.get("png")
-                if png_path and os.path.exists(png_path):
-                    layer_img = Image.open(png_path).convert("RGBA")
-                    lx = int(lay.get("x", 0))
-                    ly = int(lay.get("y", 0))
-                    lw = lay.get("width")
-                    lh = lay.get("height")
-                    if lw and lh and (layer_img.width != int(lw) or layer_img.height != int(lh)):
-                        layer_img = layer_img.resize((int(lw), int(lh)), Image.Resampling.LANCZOS)
-                    base_img.paste(layer_img, (lx, ly), layer_img)
-            composed_path = output_mp4.parent / f"composed_{output_mp4.stem}.png"
-            base_img.save(composed_path, "PNG")
-            base_input = str(composed_path)
-        except Exception as e_comp:
-            logger.warning(f"Failed to pre-composite layers with PIL: {e_comp}")
-
-    loop_flag = ["-stream_loop", "-1"] if is_video_input else ["-loop", "1"]
-
-    # If voiceover audio exists
-    if voiceover_audio and os.path.exists(voiceover_audio):
-        cmd = [
-            proc.FFMPEG_BIN,
-            "-y",
-            *loop_flag,
-            "-i", base_input,
-            "-i", str(voiceover_audio),
-            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
-            "-c:v", "libx264",
-            "-tune", "stillimage" if not is_video_input else "film",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-shortest",
-            str(output_mp4)
-        ]
+    cmd = [proc.FFMPEG_BIN, "-y"]
+    filter_parts: List[str] = []
+    if scene_timeline:
+        for scene in scene_timeline:
+            scene_duration = float(scene["end"]) - float(scene.get("start", 0))
+            cmd.extend(["-loop", "1", "-framerate", "30", "-t", f"{scene_duration:.3f}", "-i", str(scene["path"])])
+        scene_labels = []
+        for idx in range(len(scene_timeline)):
+            label = f"scene{idx}"
+            filter_parts.append(
+                f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
+                f"crop={w}:{h},setsar=1,fps=30,format=yuv420p[{label}]"
+            )
+            scene_labels.append(f"[{label}]")
+        current_video = "base"
+        filter_parts.append(f"{''.join(scene_labels)}concat=n={len(scene_labels)}:v=1:a=0[{current_video}]")
+        video_input_count = len(scene_timeline)
+        duration_limit = max(float(scene["end"]) for scene in scene_timeline)
+        has_video = True
     else:
-        cmd = [
-            proc.FFMPEG_BIN,
-            "-y",
-            *loop_flag,
-            "-i", base_input,
-            "-t", "5",
-            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
-            str(output_mp4)
-        ]
+        loop_flag = ["-stream_loop", "-1"] if is_video_input else ["-loop", "1"]
+        cmd.extend([*loop_flag, "-i", base_input])
+        filter_parts.append(
+            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[base]"
+        )
+        current_video = "base"
+        video_input_count = 1
+        duration_limit = None
+        has_video = True
+
+    usable_layers = [
+        lay for lay in (layers or [])
+        if isinstance(lay, dict) and lay.get("png") and os.path.isfile(str(lay["png"]))
+    ]
+    for idx, lay in enumerate(usable_layers):
+        input_idx = video_input_count + idx
+        cmd.extend(["-loop", "1", "-framerate", "30", "-i", str(lay["png"])])
+        start = max(0.0, float(lay.get("start", 0) or 0))
+        end = float(lay.get("end")) if lay.get("end") is not None else (duration_limit or 999999.0)
+        end = max(start, end)
+        label = f"layer{idx}"
+        x, y = int(lay.get("x", 0)), int(lay.get("y", 0))
+        enable = f"between(t,{start:.3f},{end:.3f})"
+        filter_parts.append(
+            f"[{current_video}][{input_idx}:v]overlay=x={x}:y={y}:"
+            f"eof_action=pass:shortest=0:enable='{enable}'[{label}]"
+        )
+        current_video = label
+
+    audio_input_idx = video_input_count + len(usable_layers)
+    has_audio = bool(voiceover_audio and os.path.isfile(str(voiceover_audio)))
+    if has_audio:
+        cmd.extend(["-i", str(voiceover_audio)])
+    if has_audio:
+        filter_parts.append(
+            f"[{audio_input_idx}:a]volume={max(0.0, float(voice_volume)):.3f},"
+            f"aresample=async=1:first_pts=0[aout]"
+        )
+    cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", f"[{current_video}]"])
+    if has_audio:
+        cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"])
+    cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", "-tune", "stillimage" if not is_video_input else "film"])
+    if duration_limit:
+        cmd.extend(["-t", f"{duration_limit:.3f}"])
+    elif has_audio:
+        cmd.append("-shortest")
+    else:
+        cmd.extend(["-t", "5"])
+    cmd.append(str(output_mp4))
 
     try:
         proc.run(cmd)
     except Exception as e:
         logger.warning(f"render_layered_video error: {e}")
         if not output_mp4.exists():
-            emergency_cmd = [
-                proc.FFMPEG_BIN, "-y",
-                "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:d=3",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                str(output_mp4)
-            ]
-            try:
-                proc.run(emergency_cmd)
-            except Exception:
-                output_mp4.touch()
+            raise RuntimeError(f"FFmpeg failed to render {output_mp4}") from e
 
     return output_mp4

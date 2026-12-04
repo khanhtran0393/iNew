@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -7,6 +8,12 @@ from fastapi import APIRouter, Request, Depends, HTTPException, UploadFile, File
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.config import (
+    settings,
+    PROJECT_ROOT,
+    resolve_media_path,
+    has_path_traversal,
+)
 from app.database import get_db
 from app.models import User, LipsyncJob, GeneratedVideo
 from app.web.templating import templates
@@ -53,6 +60,7 @@ def lipsync_view(
     from app.models import RawPost, MediaItem
     from app.config import settings
     from app.services import video_languages
+    from app.services import voice_studio
 
     post = None
     if post_id:
@@ -65,14 +73,16 @@ def lipsync_view(
     avatars = lipsync_service.list_preset_avatars()
     langs = list(video_languages.LANGUAGES.values())
     default_lang = "vi"
-    voices_flat = []
-    for lcode, ldata in video_languages.LANGUAGES.items():
-        for v in ldata.get("voices", []):
-            voices_flat.append({
-                "lang": lcode,
-                "key": v["id"],
-                "label": v["name"]
-            })
+    voices_flat = voice_studio.list_voices(user)
+    saved_voice = voice_studio.get_default_video_voice(db)
+    visible_voice_keys = {voice.get("key") for voice in voices_flat}
+    if saved_voice not in visible_voice_keys:
+        saved_voice = "edge:vi-VN-HoaiMyNeural"
+    voice_info = voice_studio.resolve_voice(saved_voice, db)
+    if voice_info.get("type") in ("profile", "vieneu"):
+        default_lang = "vi"
+    else:
+        default_lang = video_languages.language_of_voice(voice_info.get("key") or saved_voice.removeprefix("edge:"))
 
     latest_video = None
     source_media = None
@@ -102,7 +112,7 @@ def lipsync_view(
             "languages": langs,
             "video_language": default_lang,
             "voices": voices_flat,
-            "default_voice": "vi-VN-HoaiMyNeural",
+            "default_voice": saved_voice,
             "voiceover_text": clean_voice,
             "studio": saved_studio,
             "latest_video": latest_video,
@@ -118,16 +128,69 @@ def get_avatars(user: User = Depends(get_current_user)):
     return {"ok": True, "avatars": presets}
 
 
+def _resolve_lipsync_media_file(raw_path: str, label: str) -> Path:
+    if has_path_traversal(raw_path):
+        raise HTTPException(status_code=403, detail=f"Đường dẫn {label} không hợp lệ")
+    rp = resolve_media_path(raw_path, media_only=True)
+    if rp:
+        return rp
+    if (
+        Path(raw_path).is_absolute()
+        or os.path.exists(raw_path)
+        or resolve_media_path(raw_path, media_only=False) is not None
+    ):
+        raise HTTPException(status_code=403, detail=f"Đường dẫn {label} nằm ngoài thư mục media được phép")
+    raise HTTPException(status_code=404, detail=f"Không tìm thấy tệp {label}")
+
+
+def _validate_lipsync_media_ref(val: Optional[str], label: str) -> Optional[str]:
+    if not val:
+        return val
+    s = val.strip()
+    if not s:
+        return s
+    if has_path_traversal(s):
+        raise HTTPException(status_code=403, detail=f"Đường dẫn {label} không hợp lệ")
+    if s.startswith("upload:"):
+        sub = s[len("upload:"):]
+        if not sub or "/" in sub or "\\" in sub or has_path_traversal(sub):
+            raise HTTPException(status_code=403, detail=f"Đường dẫn {label} không hợp lệ")
+        avatar_dir = settings.avatars_dir.resolve()
+        cand = (avatar_dir / sub).resolve()
+        if not cand.is_relative_to(avatar_dir) or cand.name.startswith("."):
+            raise HTTPException(status_code=403, detail=f"Đường dẫn {label} nằm ngoài thư mục avatars")
+        return f"upload:{cand.name}"
+    if s.startswith("http://") or s.startswith("https://"):
+        return s
+    is_path_like = ("/" in s or "\\" in s or ":" in s or Path(s).is_absolute())
+    resolved = resolve_media_path(s, media_only=True)
+    if resolved:
+        return str(resolved)
+    if not is_path_like:
+        avatar_cand = (settings.avatars_dir / s).resolve()
+        if avatar_cand.is_relative_to(settings.avatars_dir.resolve()) and avatar_cand.is_file():
+            resolved_av = resolve_media_path(str(avatar_cand), media_only=True)
+            if resolved_av:
+                return str(resolved_av)
+    if is_path_like or os.path.exists(s) or resolve_media_path(s, media_only=False) is not None:
+        raise HTTPException(status_code=403, detail=f"Đường dẫn {label} nằm ngoài thư mục media được phép")
+    return s
+
+
 @router.post("/api/lipsync/avatars/upload")
 async def upload_avatar(
     file: UploadFile = File(...),
     name: Optional[str] = Form(None),
     user: User = Depends(require_editor)
 ):
-    avatar_dir = Path("data/avatars")
+    avatar_dir = settings.avatars_dir.resolve()
     avatar_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"user_{user.id}_{file.filename}"
-    out_path = avatar_dir / filename
+    orig_name = Path(file.filename or "avatar.png").name
+    safe_name = orig_name if orig_name and orig_name not in (".", "..") else "avatar.png"
+    filename = f"user_{user.id}_{safe_name}"
+    out_path = (avatar_dir / filename).resolve()
+    if not out_path.is_relative_to(avatar_dir) or out_path.name.startswith("."):
+        raise HTTPException(status_code=403, detail="Đường dẫn ảnh đại diện không hợp lệ")
     with open(out_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
@@ -135,7 +198,7 @@ async def upload_avatar(
         "ok": True,
         "avatar": {
             "id": f"upload:{filename}",
-            "name": name or file.filename,
+            "name": name or safe_name,
             "image_path": str(out_path),
             "custom": True
         }
@@ -148,17 +211,39 @@ async def render_lipsync_job(
     user: User = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
-    avatar = req.avatar_id or req.source_media_path or req.source_media_url or "local"
+    safe_source_path = _validate_lipsync_media_ref(req.source_media_path, "nguồn media")
+    safe_source_url = _validate_lipsync_media_ref(req.source_media_url, "URL media")
+    raw_avatar = req.avatar_id or safe_source_path or safe_source_url or "local"
+    avatar = _validate_lipsync_media_ref(raw_avatar, "ảnh đại diện") or "local"
+    if not (req.text or "").strip() and not req.audio_path:
+        raise HTTPException(status_code=400, detail="Văn bản lipsync không được để trống")
+
+    safe_audio_path: Optional[str] = None
+    if req.audio_path:
+        if has_path_traversal(req.audio_path):
+            raise HTTPException(status_code=403, detail="Đường dẫn âm thanh không hợp lệ")
+        resolved_audio = resolve_media_path(req.audio_path, media_only=True)
+        if resolved_audio:
+            safe_audio_path = str(resolved_audio)
+        elif (
+            Path(req.audio_path).is_absolute()
+            or os.path.exists(req.audio_path)
+            or resolve_media_path(req.audio_path, media_only=False) is not None
+        ):
+            raise HTTPException(status_code=403, detail="Đường dẫn âm thanh nằm ngoài thư mục media được phép")
+        else:
+            safe_audio_path = None
+
     job = lipsync_service.dispatch_lipsync_job(
         mode=req.mode,
         avatar_path=avatar,
         text=req.text or "",
         voice=req.voice or "edge:vi-VN-HoaiMyNeural",
         speed=req.speed or 1.0,
-        source_media_path=req.source_media_path or req.source_media_url,
+        source_media_path=safe_source_path or safe_source_url,
         layout=req.layout or lipsync_service.LAYOUT_PIP_BR,
         post_id=req.post_id or req.raw_post_id,
-        audio_path=req.audio_path
+        audio_path=safe_audio_path
     )
     return {"ok": True, "success": True, "job_id": job.id, "status": job.status}
 
@@ -175,11 +260,19 @@ def get_lipsync_job_status(job_id: int, user: User = Depends(get_current_user)):
 
     duration = 0.0
     video_url = ""
-    if output_path and os.path.exists(output_path):
+    resolved_out = resolve_media_path(output_path, media_only=True) if output_path else None
+    if resolved_out and resolved_out.exists():
         from app.services.video_remixer import get_media_duration_seconds
-        duration = get_media_duration_seconds(output_path)
+        duration = get_media_duration_seconds(resolved_out)
         from urllib.parse import quote
-        video_url = f"/media/download?path={quote(str(output_path))}"
+        try:
+            rel_url_path = str(resolved_out.resolve().relative_to(settings.data_dir.resolve()))
+        except ValueError:
+            try:
+                rel_url_path = str(resolved_out.resolve().relative_to((PROJECT_ROOT / "data").resolve()))
+            except ValueError:
+                rel_url_path = str(resolved_out)
+        video_url = f"/media/download?path={quote(rel_url_path)}"
 
     response_data = {
         "ok": True,
@@ -208,10 +301,14 @@ async def composite_talking_video(
     if not anchor:
         raise HTTPException(status_code=400, detail="Thiếu đường dẫn video MC (anchor_video_path)")
 
-    out_video = Path("data/outputs") / f"composite_{Path(anchor).stem}.mp4"
+    anchor_path = _resolve_lipsync_media_file(anchor, "video MC")
+    bg_path = _resolve_lipsync_media_file(bg, "media nền") if bg else None
+
+    safe_stem = re.sub(r"[^\w\-]", "_", anchor_path.stem).strip("_") or "anchor"
+    out_video = settings.outputs_dir / f"composite_{safe_stem}.mp4"
     ok = lipsync_service.composite_video(
-        talking_video_path=Path(anchor),
-        background_media_path=Path(bg) if bg else None,
+        talking_video_path=anchor_path,
+        background_media_path=bg_path,
         output_path=out_video,
         layout=req.layout or lipsync_service.LAYOUT_PIP_BR,
         aspect_ratio=req.aspect_ratio or "9:16"
@@ -219,12 +316,17 @@ async def composite_talking_video(
     if not ok or not out_video.exists():
         raise HTTPException(status_code=500, detail="Không thể ghép nối video nhân vật ảo")
 
+    try:
+        rel_out = str(out_video.resolve().relative_to(settings.data_dir.resolve()))
+    except ValueError:
+        rel_out = str(out_video)
+
     if pid:
         record = GeneratedVideo(
             raw_post_id=pid,
             status="ready",
             video_type="composite_lipsync",
-            file_path=str(out_video)
+            file_path=rel_out
         )
         db.add(record)
         db.commit()
@@ -232,13 +334,13 @@ async def composite_talking_video(
     from app.services.video_remixer import get_media_duration_seconds
     from urllib.parse import quote
     dur = get_media_duration_seconds(out_video)
-    v_url = f"/media/download?path={quote(str(out_video))}"
+    v_url = f"/media/download?path={quote(rel_out)}"
 
     return {
         "ok": True,
         "success": True,
-        "video_path": str(out_video),
-        "output_path": str(out_video),
+        "video_path": rel_out,
+        "output_path": rel_out,
         "video_url": v_url,
         "duration_seconds": dur,
         "duration": dur

@@ -1,12 +1,13 @@
 import json
-from pathlib import Path
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 from urllib.parse import urlencode
 from fastapi import APIRouter, Request, Depends, Form, Query, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from app.config import resolve_media_path
 from app.database import get_db
 from app.models import RawPost, SourceChannel, Topic, User, WorkflowStatus, RawPostStatus, GeneratedVideo, PublishTarget, WorkflowAuditLog, VoiceJob, RawPostEditHistory, ActionLog
 from app.web.templating import templates
@@ -83,13 +84,18 @@ def news_feed_view(
 
     if date_from:
         try:
-            d_from = datetime.fromisoformat(date_from).replace(tzinfo=timezone.utc)
+            d_from = datetime.fromisoformat(date_from)
+            if d_from.tzinfo is not None:
+                d_from = d_from.astimezone(timezone.utc).replace(tzinfo=None)
             query = query.filter(RawPost.created_at >= d_from)
         except Exception:
             pass
     if date_to:
         try:
-            d_to = datetime.fromisoformat(date_to).replace(tzinfo=timezone.utc) + timedelta(days=1)
+            d_to = datetime.fromisoformat(date_to)
+            if d_to.tzinfo is not None:
+                d_to = d_to.astimezone(timezone.utc).replace(tzinfo=None)
+            d_to = d_to + timedelta(days=1)
             query = query.filter(RawPost.created_at < d_to)
         except Exception:
             pass
@@ -177,13 +183,15 @@ def post_detail_view(
     voice_jobs = db.query(VoiceJob).filter_by(raw_post_id=post_id).order_by(VoiceJob.id.desc()).all()
 
     is_owner = (post.assigned_to == user.id)
-    can_work = is_owner or (user.role in ("admin", "lead"))
+    can_work = is_owner or (user.role_slug in ("admin", "lead"))
 
     voice_audio_rel = ""
     voice_file = None
-    if latest_video and latest_video.file_path and Path(latest_video.file_path).exists():
-        voice_file = latest_video.file_path
-        voice_audio_rel = Path(latest_video.file_path).name
+    if latest_video and latest_video.file_path:
+        resolved_vid = resolve_media_path(latest_video.file_path, media_only=True)
+        if resolved_vid and resolved_vid.exists():
+            voice_file = str(resolved_vid)
+            voice_audio_rel = resolved_vid.name
 
     # Fetch latest AI assist result for reload persistence
     latest_ai_log = db.query(ActionLog).filter(
@@ -272,6 +280,14 @@ async def update_status_action(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    from app.models import WorkflowStatus
+    valid_statuses = {s.value for s in WorkflowStatus}
+    if status not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Trạng thái không hợp lệ: {status}")
+    if user.role_slug not in ("admin", "lead"):
+        post = db.query(RawPost).filter(RawPost.id == post_id).first()
+        if not post or post.assigned_to != user.id:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền cập nhật trạng thái bài viết này")
     update_post_status(post_id, status, user_id=user.id)
     post = db.query(RawPost).filter(RawPost.id == post_id).first()
     if post and post.assigned_to and post.assigned_to != user.id:
@@ -319,14 +335,12 @@ async def assign_post_action(
                 from app.services.staff_notify import notify_user
                 await notify_user(
                     assignee,
-                    f"📋 [Phân Công Bài Viết] Bạn được giao biên tập bài #{post.id}: {post.title or post.cleaned_text[:80] or ''}"
+                    f"📋 [Phân Công Bài Viết] Bạn được giao biên tập bài #{post.id}: {post.title or (post.cleaned_text or '')[:80]}"
                 )
             except Exception:
                 pass
     return RedirectResponse(url=f"/posts/{post_id}", status_code=303)
 
-
-from fastapi.responses import RedirectResponse, JSONResponse
 
 @router.post("/posts/{post_id}/edit")
 @router.post("/posts/{post_id}/save")

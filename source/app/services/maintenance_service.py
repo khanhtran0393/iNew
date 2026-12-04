@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import asyncio
 import logging
@@ -7,9 +8,9 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List
 from sqlalchemy.orm import Session
 
-from app.config import settings
+from app.config import settings, PROJECT_ROOT, LEGACY_DATA_ROOT
 from app.database import SessionLocal
-from app.models import ActionLog, GeneratedVideo, MediaItem, RawPost, User, Role, WorkflowStatus
+from app.models import ActionLog, AppSetting, GeneratedVideo, MediaItem, RawPost, User, Role, WorkflowStatus
 from app.services.media_storage import (
     get_disk_usage,
     is_local_media_path,
@@ -22,10 +23,11 @@ logger = logging.getLogger("ak_news.maintenance")
 DISK_WATCHDOG_THRESHOLD_PERCENT = 90.0
 _last_disk_alert: Optional[datetime] = None
 _last_emergency_cleanup: Optional[datetime] = None
+_watchdog_active: Optional[bool] = None
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def send_disk_alert(disk: Dict[str, Any], db: Session) -> None:
@@ -35,8 +37,10 @@ def send_disk_alert(disk: Dict[str, Any], db: Session) -> None:
         return
 
     used_pct = disk.get("used_percent", 0)
-    free_gb = disk.get("free_bytes", 0) / (1024 ** 3)
-    path = disk.get("path", "")
+    free_gb = disk.get("free_gb")
+    if free_gb is None:
+        free_gb = disk.get("free_bytes", 0) / (1024 ** 3)
+    path = disk.get("path") or disk.get("root_path") or str(settings.data_dir)
 
     msg = (
         f"⚠️ <b>CẢNH BÁO DUNG LƯỢNG Ổ ĐĨA iNew</b>\n\n"
@@ -84,6 +88,7 @@ def _log_watchdog_transition(entered: bool, disk: Dict[str, Any], db: Session) -
 
 
 def check_disk_and_alert(db: Optional[Session] = None) -> Dict[str, Any]:
+    global _watchdog_active
     disk = get_disk_usage()
     used_pct = disk.get("used_percent", 0)
     entered = used_pct >= DISK_WATCHDOG_THRESHOLD_PERCENT
@@ -98,10 +103,15 @@ def check_disk_and_alert(db: Optional[Session] = None) -> Dict[str, Any]:
     try:
         if entered:
             send_disk_alert(disk, active_db)
-            _log_watchdog_transition(True, disk, active_db)
+            if _watchdog_active is not True:
+                _log_watchdog_transition(True, disk, active_db)
+                _watchdog_active = True
             if used_pct >= 95.0:
                 logger.warning(f"Disk critical ({used_pct:.1f}%): Triggering emergency cleanup!")
                 run_maintenance_once(media_days=7, video_days=3, emergency=True)
+        elif _watchdog_active is True:
+            _log_watchdog_transition(False, disk, active_db)
+            _watchdog_active = False
     except Exception as e:
         active_db.rollback()
         logger.error(f"Error in check_disk_and_alert: {e}")
@@ -109,6 +119,34 @@ def check_disk_and_alert(db: Optional[Session] = None) -> Dict[str, Any]:
         if owns_db:
             active_db.close()
     return disk
+
+
+def _resolve_existing_path(raw_path: str, data_root: Path) -> Optional[Path]:
+    if not raw_path:
+        return None
+    p = Path(raw_path)
+    if p.is_absolute():
+        return p if p.exists() else None
+    norm = raw_path.replace("\\", "/").lstrip("/")
+    candidates = [
+        data_root / norm,
+        PROJECT_ROOT / norm,
+        PROJECT_ROOT / "data" / norm,
+    ]
+    if norm.lower().startswith("data/"):
+        stripped = norm[5:].lstrip("/")
+        if stripped:
+            candidates.append(data_root / stripped)
+    if os.name == "nt" and LEGACY_DATA_ROOT.exists():
+        candidates.append(LEGACY_DATA_ROOT / norm)
+    candidates.append(p)
+    for cand in candidates:
+        try:
+            if cand.exists():
+                return cand
+        except OSError:
+            continue
+    return None
 
 
 def run_maintenance_once(media_days: int = 30, video_days: int = 14, emergency: bool = False) -> Dict[str, Any]:
@@ -132,24 +170,17 @@ def run_maintenance_once(media_days: int = 30, video_days: int = 14, emergency: 
             p.workflow_status = WorkflowStatus.ARCHIVED.value
             p.status = "archived"
 
-        data_root = Path(getattr(settings, "DATA_ROOT_PATH", None) or settings.data_dir)
+        data_root = settings.data_dir
 
         # 2. Cleanup old media items and eliminate ghost DB records
         old_media = db.query(MediaItem).filter(MediaItem.created_at < media_cutoff).all()
         for m in old_media:
             if m.file_path:
-                full_m_path = Path(m.file_path) if Path(m.file_path).is_absolute() else (data_root / m.file_path)
-                if full_m_path.exists():
+                full_m_path = _resolve_existing_path(m.file_path, data_root)
+                if full_m_path and full_m_path.exists():
                     try:
                         freed_bytes += full_m_path.stat().st_size
                         full_m_path.unlink()
-                        media_removed += 1
-                    except OSError:
-                        pass
-                elif os.path.exists(m.file_path):
-                    try:
-                        freed_bytes += os.path.getsize(m.file_path)
-                        os.remove(m.file_path)
                         media_removed += 1
                     except OSError:
                         pass
@@ -159,18 +190,11 @@ def run_maintenance_once(media_days: int = 30, video_days: int = 14, emergency: 
         old_videos = db.query(GeneratedVideo).filter(GeneratedVideo.created_at < video_cutoff).all()
         for v in old_videos:
             if v.file_path:
-                full_v_path = Path(v.file_path) if Path(v.file_path).is_absolute() else (data_root / v.file_path)
-                if full_v_path.exists():
+                full_v_path = _resolve_existing_path(v.file_path, data_root)
+                if full_v_path and full_v_path.exists():
                     try:
                         freed_bytes += full_v_path.stat().st_size
                         full_v_path.unlink()
-                        videos_removed += 1
-                    except OSError:
-                        pass
-                elif os.path.exists(v.file_path):
-                    try:
-                        freed_bytes += os.path.getsize(v.file_path)
-                        os.remove(v.file_path)
                         videos_removed += 1
                     except OSError:
                         pass
@@ -194,10 +218,21 @@ def run_maintenance_once(media_days: int = 30, video_days: int = 14, emergency: 
 
         res = {
             "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+            "archived": len(old_posts),
             "media_removed": media_removed,
             "videos_removed": videos_removed,
             "timestamp": now.isoformat()
         }
+        try:
+            row = db.query(AppSetting).filter_by(key="last_cleanup_result").first()
+            payload = json.dumps(res)
+            if not row:
+                db.add(AppSetting(key="last_cleanup_result", value=payload))
+            else:
+                row.value = payload
+            db.commit()
+        except Exception:
+            db.rollback()
         logger.info(f"Maintenance finished: {res}")
         return res
     except Exception as e:
