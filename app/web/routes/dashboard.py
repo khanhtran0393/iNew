@@ -2,11 +2,11 @@ import json
 from datetime import datetime, timezone
 from fastapi import APIRouter, Request, Depends
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import and_, not_, or_, func, case
 from app.config import settings
 from app.database import get_db
-from app.models import RawPost, SourceChannel, User, RawPostStatus, WorkflowStatus, OutboxNotification, AppSetting
+from app.models import MediaItem, RawPost, SourceChannel, User, RawPostStatus, WorkflowStatus, OutboxNotification, AppSetting
 from app.web.templating import templates
 from app.web.auth import get_current_user, require_admin
 from app.services.media_storage import get_disk_usage
@@ -185,6 +185,7 @@ def dashboard_view(
     health = {
         "telegram": _telegram_health_state(),
         "bot_running": bot_running,
+        "bot_configured": bool(settings.TELEGRAM_BOT_TOKEN),
         "auto_video": auto_video_enabled,
         "auto_publish": auto_publish_enabled,
         "outbox_pending": outbox_pending,
@@ -206,7 +207,10 @@ def dashboard_view(
         last_cleanup = None
 
     disk = get_disk_usage()
-    recent_posts = live_posts.order_by(RawPost.created_at.desc()).limit(15).all()
+    recent_posts = live_posts.options(
+        joinedload(RawPost.source_channel).load_only(SourceChannel.title),
+        selectinload(RawPost.media_items).load_only(MediaItem.id, MediaItem.raw_post_id),
+    ).order_by(RawPost.created_at.desc(), RawPost.id.desc()).limit(15).all()
 
     return templates.TemplateResponse("dashboard.html", {
         "request": request,

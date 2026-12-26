@@ -205,7 +205,7 @@
                     {% endif %}
                     <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/70 border border-[#ECECEE]">
                         <span class="text-[#3C3C43]">Bot cảnh báo nhóm</span>
-                        {{ badge(health.bot_running, 'Đang chạy' if health.bot_running else 'Chưa có token', warn=True) }}
+                        {{ badge(health.bot_running, 'Đang chạy' if health.bot_running else ('Đã cấu hình, chưa chạy' if health.bot_configured else 'Chưa có token'), warn=True) }}
                     </div>
                     <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/70 border border-[#ECECEE]">
                         <span class="text-[#3C3C43]">Cảnh báo chờ gửi / lỗi</span>

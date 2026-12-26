@@ -214,6 +214,16 @@ def upgrade_schema_106(engine, metadata):
                     conn.exec_driver_sql('ALTER TABLE ' + _q(name) + ' ADD COLUMN ' + _q(column.name) + ' ' + typename + references)
                     added.add((name, column.name))
                     report['added_columns'].append({'table': name, 'column': column.name})
+        # create_all skips existing tables. Build these only after the physical
+        # 1.0.6 columns exist, for both upgrades and clean installations.
+        conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_media_items_raw_post_id ON media_items(raw_post_id)")
+        conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_raw_posts_source_created ON raw_posts(source_id, created_at)")
+        # Keep created_at and the tie-breaker first after the equality filter.
+        # The remaining fields cover the feed counts and dashboard aggregates.
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_raw_posts_feed "
+            "ON raw_posts(deleted_at, created_at, id, has_media, workflow_status, status, assigned_user_id)"
+        )
         for table, aliases in _SCHEMA_106_ALIASES.items():
             if table not in existing:
                 continue

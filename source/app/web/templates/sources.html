@@ -129,6 +129,8 @@
                                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-200 uppercase">Báo Điện Tử</span>
                                 {% elif s.source_type == 'web' %}
                                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-teal-100 text-teal-700 border border-teal-200 uppercase">Trang Báo</span>
+                                {% elif s.source_type == 'archived' %}
+                                <span class="text-[10px] text-[#8A8A8E]">Lưu trữ</span>
                                 {% else %}
                                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-100 text-blue-700 border border-blue-200 uppercase">Telegram</span>
                                 {% endif %}
@@ -160,7 +162,7 @@
                             {% if s.error_count %}<div class="text-[10px] text-rose-700">{{ s.error_count }} lần lỗi</div>{% endif %}
                         </td>
                         <td class="py-3 px-3 text-[#8A8A8E] whitespace-nowrap">
-                            {% set used_mb = ((s.current_storage_bytes or 0) / 1048576) | round(1) %}
+                            {% set used_mb = s.used_mb | round(1) %}
                             <div class="{{ 'text-rose-700 font-semibold' if s.storage_quota_mb and used_mb >= s.storage_quota_mb else '' }}">{{ used_mb }} / {{ s.storage_quota_mb or '∞' }} MB</div>
                             {% if current_user.role.slug == 'admin' %}
                             <form action="/sources/{{ s.id }}/quota" method="POST" class="flex gap-1 mt-1">
@@ -171,7 +173,6 @@
                         </td>
                         <td class="py-3 px-3 text-right space-x-1.5 whitespace-nowrap">
                             {% if current_user.role.slug == 'admin' %}
-                            {% set pc = post_counts.get(s.id, (0, 0)) %}
                             {% if s.source_type == 'archived' %}
                             <span class="text-xs text-amber-700">Chỉ giữ liên kết lịch sử</span>
                             {% else %}

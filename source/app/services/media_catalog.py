@@ -43,17 +43,25 @@ def refresh_availability(db):
                         MediaAvailability.expires_at <= now))
             .all()
         )
+        rows = []
         for media_id, raw_path in stale:
             raw_path = str(raw_path or "")
             remote = raw_path.lstrip().lower().startswith(("http://", "https://"))
             available = False if remote else resolve_media_path(raw_path, media_only=True) is not None
-            values = dict(media_id=media_id, raw_path=raw_path, available=available,
-                          checked_at=now, expires_at=now + timedelta(seconds=3600 if remote else 5))
-            if db.get_bind().dialect.name == 'sqlite':
-                from sqlalchemy.dialects.sqlite import insert
-                statement = insert(MediaAvailability).values(**values)
-                db.execute(statement.on_conflict_do_update(index_elements=['media_id'], set_=values))
-            else:
+            rows.append(dict(media_id=media_id, raw_path=raw_path, available=available,
+                             checked_at=now, expires_at=now + timedelta(seconds=3600 if remote else 5)))
+        if rows and db.get_bind().dialect.name == 'sqlite':
+            from sqlalchemy.dialects.sqlite import insert
+            # A single parameterized upsert uses executemany without building
+            # a statement per file or hitting SQLite's bind parameter limit.
+            table = MediaAvailability.__table__
+            statement = insert(table)
+            db.execute(statement.on_conflict_do_update(
+                index_elements=[table.c.media_id],
+                set_={c.name: statement.excluded[c.name] for c in table.c if not c.primary_key},
+            ), rows)
+        else:
+            for values in rows:
                 db.merge(MediaAvailability(**values))
         # Remove disposable entries left behind by library deletion.
         db.query(MediaAvailability).filter(

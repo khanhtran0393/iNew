@@ -27,7 +27,7 @@
             class="col-span-2 md:col-span-4 lg:col-span-3 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]">
         <select name="status" class="px-2.5 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]">
             <option value="active" {{ 'selected' if f.status == 'active' else '' }}>Đang hoạt động</option>
-            <option value="all" {{ 'selected' if f.status == 'all' else '' }}>Mọi trạng thái</option>
+            <option value="all" {{ 'selected' if not f.status or f.status == 'all' else '' }}>Mọi trạng thái</option>
             {% for key, label in status_labels.items() %}
             <option value="{{ key }}" {{ 'selected' if f.status == key else '' }}>{{ label }}</option>
             {% endfor %}
@@ -38,7 +38,7 @@
         </select>
         <select name="source_id" class="px-2.5 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]">
             <option value="">Mọi nguồn</option>
-            {% for s in sources %}<option value="{{ s.id }}" {{ 'selected' if f.source_id == s.id else '' }}>{{ s.title }}</option>{% endfor %}
+            {% for s in sources %}<option value="{{ s.id }}" {{ 'selected' if f.source_id == s.id|string else '' }}>{{ s.title }}</option>{% endfor %}
         </select>
         <select name="assignee" class="px-2.5 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]">
             <option value="">Mọi người phụ trách</option>
@@ -48,7 +48,11 @@
         </select>
         <label class="flex items-center gap-1 text-[#8A8A8E]">Từ <input type="date" name="date_from" value="{{ f.date_from }}" class="flex-1 px-2 py-1.5 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]"></label>
         <label class="flex items-center gap-1 text-[#8A8A8E]">Đến <input type="date" name="date_to" value="{{ f.date_to }}" class="flex-1 px-2 py-1.5 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]"></label>
-        <label class="flex items-center gap-1.5 text-[#3C3C43]"><input type="checkbox" name="media" value="yes" {{ 'checked' if f.media == 'yes' else '' }} class="rounded bg-white border-[#D9D9DE]"> Có ảnh/video</label>
+        <select name="media" aria-label="Ảnh và video" class="px-2.5 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]">
+            <option value="">Mọi tin</option>
+            <option value="yes" {{ 'selected' if f.media == 'yes' else '' }}>Có ảnh/video</option>
+            <option value="no" {{ 'selected' if f.media == 'no' else '' }}>Không có ảnh/video</option>
+        </select>
         <div class="flex gap-2 col-span-2 md:col-span-1 lg:col-span-2">
             <button type="submit" class="flex-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold">Lọc</button>
             <a href="/feed?reset=1" class="px-3 py-2 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] text-[#3C3C43]">Xóa lọc</a>

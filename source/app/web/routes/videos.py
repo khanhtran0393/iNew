@@ -3,7 +3,7 @@ from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 from fastapi import APIRouter, Request, Depends, Query, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.config import resolve_media_path
 from app.database import get_db
 from app.models import GeneratedVideo, MediaItem, SourceChannel, User, RawPost
@@ -89,7 +89,12 @@ def videos_view(
     library_total = db.query(MediaItem if tab == "source" else GeneratedVideo).count()
 
     if tab == "source":
-        q = db.query(MediaItem)
+        q = db.query(MediaItem).options(
+            joinedload(MediaItem.raw_post)
+            .load_only(RawPost.original_text, RawPost.created_at, RawPost.deleted_at,
+                       RawPost.source_url, RawPost.source_channel_id)
+            .joinedload(RawPost.source_channel).load_only(SourceChannel.title, SourceChannel.source_type)
+        )
         if s_id:
             q = q.join(RawPost, MediaItem.raw_post_id == RawPost.id).filter(RawPost.source_id == s_id)
         if media != "all":
@@ -114,7 +119,11 @@ def videos_view(
             for item in items:
                 item.local_media_available = _has_local_media(item)
     else:
-        q = db.query(GeneratedVideo)
+        q = db.query(GeneratedVideo).options(
+            joinedload(GeneratedVideo.raw_post)
+            .load_only(RawPost.deleted_at, RawPost.source_channel_id)
+            .joinedload(RawPost.source_channel).load_only(SourceChannel.title)
+        )
         if s_id:
             q = q.join(RawPost, GeneratedVideo.raw_post_id == RawPost.id).filter(RawPost.source_id == s_id)
         if state != "all":

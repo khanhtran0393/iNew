@@ -303,7 +303,9 @@ class RawPost(Base):
 
     @has_media.expression
     def has_media(cls):
-        return (cls._stored_has_media == True) | cls.media_items.any()
+        # Legacy rows may have a NULL flag. The negative filter must include
+        # those rows when there is no attachment, just as the Python getter does.
+        return cls._stored_has_media.is_(True) | cls.media_items.any()
 
     @property
     def media_count(self) -> int:

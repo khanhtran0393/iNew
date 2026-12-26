@@ -1,14 +1,12 @@
 import asyncio
 import logging
-from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Dict, Any
+from typing import Optional
 from fastapi import APIRouter, Request, Depends, Form, UploadFile, File, HTTPException
 from fastapi.responses import RedirectResponse
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.models import SourceChannel, RawPost, User, Topic, TopicSource
+from app.models import SourceChannel, User, Topic, TopicSource
 from app.web.templating import templates
 from app.web.auth import get_current_user, require_admin
 from app.services.bulk_import import bulk_import_channels, parse_import_file, import_rows, BulkImportResult
@@ -41,28 +39,24 @@ def sources_view(
             selected_topic_id = int(topic_id)
         except ValueError:
             raise HTTPException(status_code=422, detail="Mã chủ đề không hợp lệ.")
-    query = db.query(SourceChannel)
+    return _render_sources(request, user, db, selected_topic_id=selected_topic_id)
+
+
+def _render_sources(request, user, db, *, selected_topic_id=None, import_result=None):
+    query = db.query(SourceChannel).options(
+        selectinload(SourceChannel.topic_sources).joinedload(TopicSource.topic)
+    )
     if selected_topic_id is not None:
         query = query.filter(SourceChannel.topic_sources.any(TopicSource.topic_id == selected_topic_id))
     sources = query.order_by(SourceChannel.id.asc()).all()
     topics = db.query(Topic).order_by(Topic.name.asc()).all()
-
-    now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    post_counts = {}
-    for s in sources:
-        total = db.query(func.count(RawPost.id)).filter(RawPost.source_id == s.id).scalar() or 0
-        today = db.query(func.count(RawPost.id)).filter(RawPost.source_id == s.id, RawPost.created_at >= today_start).scalar() or 0
-        post_counts[s.id] = (total, today)
 
     return templates.TemplateResponse("sources.html", {
         "request": request,
         "current_user": user,
         "sources": sources,
         "topics": topics,
-        "post_counts": post_counts,
-        "import_result": None,
+        "import_result": import_result,
         "source_notice": request.query_params.get("notice", ""),
         "source_error": request.query_params.get("error", ""),
         "selected_topic_id": selected_topic_id,
@@ -184,25 +178,7 @@ async def bulk_import_submit(
             result.rejected += text_res.rejected
             result.details.extend(text_res.details)
 
-    sources = db.query(SourceChannel).order_by(SourceChannel.id.asc()).all()
-    topics = db.query(Topic).order_by(Topic.name.asc()).all()
-    now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    post_counts = {}
-    for s in sources:
-        total = db.query(func.count(RawPost.id)).filter(RawPost.source_id == s.id).scalar() or 0
-        today = db.query(func.count(RawPost.id)).filter(RawPost.source_id == s.id, RawPost.created_at >= today_start).scalar() or 0
-        post_counts[s.id] = (total, today)
-
-    return templates.TemplateResponse("sources.html", {
-        "request": request,
-        "current_user": user,
-        "sources": sources,
-        "topics": topics,
-        "post_counts": post_counts,
-        "import_result": result.to_dict(),
-    })
+    return _render_sources(request, user, db, import_result=result.to_dict())
 
 
 @router.post("/sync-rss")

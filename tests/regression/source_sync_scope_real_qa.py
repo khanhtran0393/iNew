@@ -65,8 +65,8 @@ def main():
         scheduled = []
 
         def trace_scheduler(frame, event, arg):
-            if event == "call" and frame.f_globals.get("__name__") == "app.services.rss_collector" and frame.f_code.co_name == "fetch_and_ingest_rss":
-                scheduled.extend(row.id for row in frame.f_back.f_locals["sources"])
+            if event == "call" and frame.f_globals.get("__name__") == "app.services.rss_collector" and frame.f_code.co_name == "_scan_rss_sources":
+                scheduled.extend(row.id for row in frame.f_locals["sources"])
                 raise BoundaryReached()
 
         sys.setprofile(trace_scheduler)

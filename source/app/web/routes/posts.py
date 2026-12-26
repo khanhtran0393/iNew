@@ -4,12 +4,12 @@ from typing import Optional
 from urllib.parse import urlencode, urlparse
 from fastapi import APIRouter, Request, Depends, Form, Query, HTTPException
 from fastapi.responses import RedirectResponse, JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import and_, func, or_
 
 from app.config import resolve_media_path
 from app.database import get_db
-from app.models import RawPost, SourceChannel, Topic, User, WorkflowStatus, RawPostStatus, GeneratedVideo, PublishTarget, WorkflowAuditLog, VoiceJob, RawPostEditHistory, ActionLog
+from app.models import MediaItem, RawPost, SourceChannel, Topic, User, WorkflowStatus, RawPostStatus, GeneratedVideo, PublishTarget, WorkflowAuditLog, VoiceJob, RawPostEditHistory, ActionLog
 from app.web.templating import templates
 from app.web.auth import get_current_user
 from app.services.editorial_workflow import (claim_post_atomic, update_post_status,
@@ -112,12 +112,8 @@ def news_feed_view(
 
     t_id = int(topic_id) if topic_id and topic_id.isdigit() else None
     if t_id:
-        topic_srcs = db.query(TopicSource.source_channel_id).filter_by(topic_id=t_id).all()
-        src_ids = [ts[0] for ts in topic_srcs]
-        if src_ids:
-            query = query.filter(RawPost.source_channel_id.in_(src_ids))
-        else:
-            query = query.filter(RawPost.source_channel_id == -1)
+        topic_sources = db.query(TopicSource.source_channel_id).filter_by(topic_id=t_id)
+        query = query.filter(RawPost.source_channel_id.in_(topic_sources))
 
     if media == "yes":
         query = query.filter(RawPost.has_media)
@@ -144,19 +140,19 @@ def news_feed_view(
 
     if q.strip():
         term = q.strip()
-        query = query.filter(or_(
-            RawPost.title.contains(term),
-            RawPost.original_text.contains(term),
-            RawPost.edited_text.contains(term),
-            RawPost.ai_translation.contains(term),
-            RawPost.article_text.contains(term),
-            RawPost.source_url.contains(term),
-        ))
+        fields = (RawPost.title, RawPost.original_text, RawPost.edited_text,
+                  RawPost.ai_translation, RawPost.article_text, RawPost.source_url)
+        query = query.filter(or_(*(field.contains(term, autoescape=True) for field in fields)))
 
-    total = query.count()
+    total = query.with_entities(func.count(RawPost.id)).scalar()
     limit = 25
-    offset = max(0, (page - 1) * limit)
-    posts = query.order_by(RawPost.created_at.desc()).offset(offset).limit(limit).all()
+    total_pages = max(1, (total + limit - 1) // limit)
+    page = min(max(1, page), total_pages)
+    posts = query.options(
+        joinedload(RawPost.source_channel).load_only(SourceChannel.title),
+        joinedload(RawPost.assigned_user).load_only(User.full_name),
+        selectinload(RawPost.media_items).load_only(MediaItem.id, MediaItem.raw_post_id),
+    ).order_by(RawPost.created_at.desc(), RawPost.id.desc()).offset((page - 1) * limit).limit(limit).all()
 
     f = {
         "assignee": assignee,
@@ -195,7 +191,6 @@ def news_feed_view(
     topics = db.query(Topic).all()
     users = db.query(User).filter(User.is_active == True).all()
 
-    total_pages = max(1, (total + limit - 1) // limit)
     return templates.TemplateResponse("feed.html", {
         "request": request,
         "current_user": user,

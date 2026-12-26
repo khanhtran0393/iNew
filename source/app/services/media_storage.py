@@ -111,17 +111,22 @@ def source_quota_allows(db, source_id: int, incoming_bytes: int = 0) -> bool:
 
 
 def add_source_usage(db, source_id: int, bytes_added: int) -> None:
+    from sqlalchemy import func, update
     from app.models import SourceChannel
     if not source_id or bytes_added <= 0:
         return
     try:
-        source = db.query(SourceChannel).filter_by(id=source_id).first()
-        if source:
-            mb = bytes_added / (1024 * 1024)
-            source.used_mb = (source.used_mb or 0.0) + round(mb, 2)
-            db.commit()
+        # Concurrent downloads must increment the current database value. A
+        # bulk UPDATE doesn't run the mapper's schema-106 alias synchronizer.
+        total = func.coalesce(SourceChannel._stored_used_bytes, 0) + bytes_added
+        db.execute(update(SourceChannel).where(SourceChannel.id == source_id).values({
+            SourceChannel._stored_used_bytes: total,
+            SourceChannel._schema106_used_mb: total / 1048576.0,
+        }))
+        db.commit()
     except Exception:
         db.rollback()
+        raise
 
 
 def dedupe_media_item(db, post_id: int, file_path: Path) -> bool:
@@ -150,10 +155,11 @@ def recompute_source_usage(db) -> None:
     from sqlalchemy import func
     from app.models import SourceChannel, RawPost, MediaItem
     try:
-        sources = db.query(SourceChannel).all()
-        for s in sources:
-            total = db.query(func.coalesce(func.sum(MediaItem.file_size_bytes), 0)).join(RawPost, MediaItem.raw_post_id == RawPost.id).filter(RawPost.source_channel_id == s.id).scalar()
-            s.used_mb = round(float(total or 0) / (1024 * 1024), 4)
+        totals = dict(db.query(RawPost.source_channel_id, func.sum(MediaItem.file_size_bytes))
+                      .join(MediaItem, MediaItem.raw_post_id == RawPost.id)
+                      .group_by(RawPost.source_channel_id).all())
+        for source in db.query(SourceChannel):
+            source._stored_used_bytes = int(totals.get(source.id) or 0)
         db.commit()
     except Exception as e:
         logger.warning(f"Error recomputing source storage usage: {e}")
