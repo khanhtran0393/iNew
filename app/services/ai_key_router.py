@@ -25,7 +25,7 @@ def is_key_cooling_off(key_id: int) -> bool:
         return False
 
 
-IMAGE_CAPABLE_PROVIDERS = {"flow", "openai", "gemini", "pollinations", "kira", "xkiro"}
+IMAGE_CAPABLE_PROVIDERS = {"flow", "openai", "gemini", "pollinations", "kira", "xkiro", "openrouter", "custom"}
 TEXT_CAPABLE_PROVIDERS = {"gemini", "openai", "anthropic", "deepseek", "openrouter", "groq", "ollama", "pollinations", "custom", "local"}
 VISION_CAPABLE_PROVIDERS = {"gemini", "openai", "anthropic", "openrouter", "ollama", "custom"}
 
@@ -53,79 +53,91 @@ def resolve_candidates(task: Optional[str] = None, topic_id: Optional[int] = Non
     db = SessionLocal()
     try:
         raw_keys = db.query(AiApiKey).filter_by(is_active=True).all()
-        key_map = {k.id: k for k in raw_keys}
-        provider_map: Dict[str, List[Any]] = {}
-        for k in raw_keys:
-            provider_map.setdefault((k.provider or "").strip().lower(), []).append(k)
+        def is_topic_eligible(key):
+            return (key.provider or "").strip().lower() in capable_providers and key.topic_id in (None, topic_id)
 
-        # Filter active keys by capability domain to prevent cross-domain pollution
-        keys = [k for k in raw_keys if (k.provider or "").strip().lower() in capable_providers]
-        keys.sort(key=lambda k: (
-            0 if (topic_id is not None and k.topic_id == topic_id) else 1,
-            int(k.priority if k.priority is not None else 1),
-            int(k.failure_count or 0),
-            int(k.id or 0),
-        ))
+        def in_scope(key):
+            purpose = (key.purpose or "").strip().lower()
+            return (is_topic_eligible(key)
+                    and (not task_code or purpose in ("", "general", "all", "*", task_code)))
 
+        eligible_keys = sorted((key for key in raw_keys if is_topic_eligible(key)), key=lambda key: (
+            0 if topic_id is not None and key.topic_id == topic_id else 1,
+            int(key.priority if key.priority is not None else 1),
+            int(key.failure_count or 0), int(key.id or 0)))
+        keys = [key for key in eligible_keys if in_scope(key)]
+        # A deliberately selected route is authoritative over the key's
+        # automatic purpose tag. Both still have to be active, task-capable,
+        # and in the requested topic scope.
+        key_map = {key.id: key for key in eligible_keys}
+        provider_map = {}
+        for key in eligible_keys:
+            provider_map.setdefault((key.provider or "").strip().lower(), []).append(key)
         routed_cands = []
-        if task:
+        seen_ids = set()
+        import json
+        control_keys = {"primary_key_id", "backup_key_id", "fallback_key_ids", "backup_provider", "backup_model"}
+        def plain_instruction(value):
+            if not isinstance(value, str) or not value.strip():
+                return None
+            try:
+                parsed = json.loads(value)
+                if isinstance(parsed, dict) and control_keys.intersection(parsed):
+                    return None
+            except (ValueError, TypeError):
+                pass
+            return value.strip()
+        def append_candidate(key, model=None, route_priority=None, metadata=None):
+            if key is None or key.id in seen_ids:
+                return
+            instruction = plain_instruction(key.custom_system_instruction)
+            # Only this documented optional text field is prompt content. Routing
+            # identifiers and the surrounding JSON are never sent as instructions.
+            extra = plain_instruction((metadata or {}).get("system_instruction"))
+            instruction = "\n\n".join(value for value in (instruction, extra) if value) or None
+            chosen_model = model or key.model or settings.AI_MODEL
+            routed_cands.append({"id": key.id, "key_id": key.id, "provider": key.provider,
+                "api_key": decrypt_secret(key.api_key_encrypted), "model": chosen_model,
+                "models": [chosen_model] if chosen_model else None, "base_url": key.base_url,
+                "topic_id": key.topic_id, "purpose": key.purpose, "priority": key.priority,
+                "route_priority": route_priority, "custom_system_instruction": instruction})
+            seen_ids.add(key.id)
+        if task_code:
             from app.models import AiTaskRoute
-            import json
-            route = db.query(AiTaskRoute).filter_by(task_code=task).first()
-            if route:
-                primary_kid = None
-                backup_kid = None
-                backup_prov = None
-                backup_mod = None
+            routes = db.query(AiTaskRoute).filter_by(task_code=task_code).order_by(
+                AiTaskRoute.priority.is_(None), AiTaskRoute.priority.asc(), AiTaskRoute.id.asc()).all()
+            for route in routes:
+                metadata = {}
                 if route.custom_system_instruction:
                     try:
-                        meta = json.loads(route.custom_system_instruction)
-                        primary_kid = meta.get("primary_key_id")
-                        backup_kid = meta.get("backup_key_id")
-                        backup_prov = meta.get("backup_provider")
-                        backup_mod = meta.get("backup_model")
-                    except Exception:
+                        value = json.loads(route.custom_system_instruction)
+                        if isinstance(value, dict):
+                            metadata = value
+                    except (ValueError, TypeError):
                         pass
-                # Primary candidate
-                routed_prov = (route.provider or "").strip().lower()
-                pk = key_map.get(primary_kid) if primary_kid else (provider_map.get(routed_prov, [None])[0])
-                if pk and ((pk.provider or "").strip().lower() in capable_providers):
-                    routed_cands.append({
-                        "id": pk.id,
-                        "key_id": pk.id,
-                        "provider": pk.provider,
-                        "api_key": decrypt_secret(pk.api_key_encrypted),
-                        "model": route.model or pk.model or settings.AI_MODEL,
-                        "models": [route.model] if route.model else ([pk.model] if pk.model else None),
-                        "base_url": pk.base_url
-                    })
-                # Backup candidate
-                bk_prov_clean = (backup_prov or "").strip().lower() if backup_prov else None
-                bk = key_map.get(backup_kid) if backup_kid else (provider_map.get(bk_prov_clean, [None])[0] if bk_prov_clean else None)
-                if bk and bk.id != getattr(pk, "id", None) and ((bk.provider or "").strip().lower() in capable_providers):
-                    routed_cands.append({
-                        "id": bk.id,
-                        "key_id": bk.id,
-                        "provider": bk.provider,
-                        "api_key": decrypt_secret(bk.api_key_encrypted),
-                        "model": backup_mod or bk.model or settings.AI_MODEL,
-                        "models": [backup_mod] if backup_mod else ([bk.model] if bk.model else None),
-                        "base_url": bk.base_url
-                    })
-
-        seen_ids = {c["id"] for c in routed_cands}
+                primary = route.ai_key_id or metadata.get("primary_key_id")
+                try:
+                    primary = int(primary) if primary is not None else None
+                except (ValueError, TypeError):
+                    primary = None
+                key = key_map.get(primary) if primary is not None else next(iter(provider_map.get((route.provider or "").strip().lower(), [])), None)
+                append_candidate(key, route.model, route.priority, metadata)
+                backups = []
+                if metadata.get("backup_key_id") is not None:
+                    backups.append(metadata["backup_key_id"])
+                if isinstance(metadata.get("fallback_key_ids"), list):
+                    backups.extend(metadata["fallback_key_ids"])
+                for key_id in backups:
+                    try:
+                        backup_key = key_map.get(int(key_id))
+                    except (ValueError, TypeError):
+                        backup_key = None
+                    append_candidate(backup_key, metadata.get("backup_model"), route.priority, metadata)
+                if not backups and metadata.get("backup_provider"):
+                    append_candidate(next(iter(provider_map.get(str(metadata["backup_provider"]).strip().lower(), [])), None), metadata.get("backup_model"), route.priority, metadata)
+        for key in keys:
+            append_candidate(key)
         cands.extend(routed_cands)
-        for k in keys:
-            if k.id not in seen_ids and (k.provider or "").strip().lower() in capable_providers:
-                cands.append({
-                    "id": k.id,
-                    "key_id": k.id,
-                    "provider": k.provider,
-                    "api_key": decrypt_secret(k.api_key_encrypted),
-                    "model": k.model or settings.AI_MODEL,
-                    "models": [k.model] if k.model else None,
-                    "base_url": k.base_url
-                })
     finally:
         db.close()
 
@@ -215,8 +227,6 @@ def trip_circuit_breaker(key_id: int, cooldown_seconds: float = 60.0):
         k = db.query(AiApiKey).filter_by(id=key_id).first()
         if k:
             k.failure_count = (k.failure_count or 0) + 1
-            if k.failure_count >= 5:
-                k.is_active = False
             db.commit()
     except Exception:
         db.rollback()
@@ -321,7 +331,7 @@ def get_purpose_meta(purpose: str) -> dict:
 
 
 def is_circuit_open(key_id: int) -> bool:
-    """Check if the circuit breaker is open for the given key."""
+    """Return whether this key is disabled by admin state or a live cooldown."""
     if is_key_cooling_off(key_id):
         return True
     db = SessionLocal()
@@ -329,7 +339,7 @@ def is_circuit_open(key_id: int) -> bool:
         key = db.query(AiApiKey).filter_by(id=key_id).first()
         if not key:
             return False
-        return not key.is_active or (key.failure_count is not None and key.failure_count >= 5)
+        return not key.is_active
     finally:
         db.close()
 

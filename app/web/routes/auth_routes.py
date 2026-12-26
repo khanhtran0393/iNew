@@ -30,13 +30,12 @@ def login_submit(
     db: Session = Depends(get_db)
 ):
     clean_username = username.strip().lower()
-    clean_pw = password.strip()
 
     # Look up user strictly by username (case-insensitive)
     user = db.query(User).filter(func.lower(User.username) == clean_username).first()
 
     # Strictly authenticate against hashed password in database and verify active status
-    if not user or not bool(getattr(user, "is_active", False)) or not verify_password(user.password_hash, clean_pw):
+    if not user or not bool(getattr(user, "is_active", False)) or not verify_password(user.password_hash, password):
         return templates.TemplateResponse(
             "login.html",
             {

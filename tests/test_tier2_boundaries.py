@@ -218,25 +218,32 @@ class TestTier2F2SQLiteConcurrency(unittest.TestCase):
 class TestTier2F3SafeMaintenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.original_data_root = settings.DATA_ROOT_PATH
+        (ROOT_DIR / ".tmp_test").mkdir(exist_ok=True)
+        cls.data_root_temp = tempfile.TemporaryDirectory(dir=ROOT_DIR / ".tmp_test", prefix="tier2-maintenance-")
+        settings.DATA_ROOT_PATH = Path(cls.data_root_temp.name)
         cls.harness = IsolatedDatabaseHarness()
 
     @classmethod
     def tearDownClass(cls):
         cls.harness.teardown()
+        settings.DATA_ROOT_PATH = cls.original_data_root
+        cls.data_root_temp.cleanup()
 
     def test_f3_01_zero_day_retention_cutoff(self):
-        """F3.1 (Boundary): media_days=0 archives all non-editing posts immediately."""
+        """F3.1 (Boundary): archive_days=0 archives an old non-editing post immediately."""
         from app.services.maintenance_service import run_maintenance_once
         db = self.harness.get_session()
         try:
-            p = RawPost(title="Zero Day Post", workflow_status=WorkflowStatus.COMPLETED.value)
+            p = RawPost(title="Zero Day Post", created_at=datetime.now(timezone.utc) - timedelta(days=1),
+                        workflow_status=WorkflowStatus.COMPLETED.value)
             db.add(p)
             db.commit()
             pid = p.id
         finally:
             db.close()
 
-        res = run_maintenance_once(media_days=0, video_days=0)
+        res = run_maintenance_once(media_days=0, video_days=0, archive_days=0)
         self.assertNotIn("error", res)
 
         db = self.harness.get_session()
@@ -249,13 +256,13 @@ class TestTier2F3SafeMaintenance(unittest.TestCase):
     def test_f3_02_missing_physical_file_cleaned_from_db(self):
         """F3.2 (Boundary): MediaItem with non-existent file on disk is deleted from DB without error."""
         from app.services.maintenance_service import run_maintenance_once
-        post = self.harness.create_post(title="Ghost Media Host Post")
+        post = self.harness.create_post(title="Ghost Media Host Post", workflow_status=WorkflowStatus.COMPLETED.value)
         db = self.harness.get_session()
         try:
             past_time = datetime.now(timezone.utc) - timedelta(days=45)
             ghost_item = MediaItem(
                 raw_post_id=post.id,
-                file_path=r"d:\iNew\data\media\non_existent_ghost_file.jpg",
+                file_path=str(settings.data_dir / "media" / "non_existent_ghost_file.jpg"),
                 media_type="photo",
                 created_at=past_time
             )
@@ -351,19 +358,20 @@ class TestTier2F4ResilientBackup(unittest.TestCase):
             temp_bad.unlink(missing_ok=True)
 
     def test_f4_02_prune_backups_zero_retention_days(self):
-        """F4.2 (Boundary): prune_old_backups(keep_days=0) removes backups with past mtime."""
+        """F4.2 (Boundary): zero-day retention is rejected without deleting backups."""
         from app.services.backup_service import prune_old_backups
-        backup_dir = settings.backup_dir
-        backup_dir.mkdir(parents=True, exist_ok=True)
+        (ROOT_DIR / ".tmp_test").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT_DIR / ".tmp_test", prefix="backup-retention-") as folder:
+            backup_dir = Path(folder)
+            sentinel = backup_dir / "ak_news_backup_20200101_000000.db.gz"
+            sentinel.write_bytes(b"backup must remain untouched")
+            past_ts = time.time() - 3600
+            os.utime(sentinel, (past_ts, past_ts))
 
-        dummy_backup = backup_dir / "ak_news_backup_20200101_000000.db.gz"
-        dummy_backup.write_bytes(b"dummy_data")
-        past_ts = time.time() - 3600
-        os.utime(dummy_backup, (past_ts, past_ts))
-
-        pruned = prune_old_backups(keep_days=0)
-        self.assertGreaterEqual(pruned, 1)
-        self.assertFalse(dummy_backup.exists())
+            with self.assertRaisesRegex(ValueError, "ít nhất 1 ngày"):
+                prune_old_backups(keep_days=0, backup_dir=backup_dir)
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual(sentinel.read_bytes(), b"backup must remain untouched")
 
     def test_f4_03_backup_database_nonexistent_file(self):
         """F4.3 (Boundary): backup_sqlite_now raises FileNotFoundError if source DB path is missing."""
@@ -558,8 +566,8 @@ class TestTier2F7AIKeyCircuitBreaker(unittest.TestCase):
     def tearDownClass(cls):
         cls.harness.teardown()
 
-    def test_f7_01_circuit_breaker_exact_threshold_four_vs_five(self):
-        """F7.1 (Boundary): Circuit breaker stays closed at 4 failures and opens at exactly 5 failures."""
+    def test_f7_01_failure_history_alone_does_not_keep_an_enabled_key_open(self):
+        """An expired quarantine must not permanently block an admin-enabled key."""
         from app.services.ai_key_router import is_circuit_open
         db = self.harness.get_session()
         try:
@@ -587,11 +595,11 @@ class TestTier2F7AIKeyCircuitBreaker(unittest.TestCase):
         finally:
             db.close()
 
-        self.assertTrue(is_circuit_open(kid))
+        self.assertFalse(is_circuit_open(kid))
 
-    def test_f7_02_trip_circuit_breaker_deactivates_at_five(self):
-        """F7.2 (Boundary): trip_circuit_breaker sets is_active=False once failure count reaches 5."""
-        from app.services.ai_key_router import trip_circuit_breaker
+    def test_f7_02_trip_circuit_breaker_keeps_admin_enabled_at_five(self):
+        """The breaker temporarily cools an enabled key without changing admin state."""
+        from app.services.ai_key_router import is_circuit_open, trip_circuit_breaker
         db = self.harness.get_session()
         try:
             k = AiApiKey(
@@ -614,7 +622,70 @@ class TestTier2F7AIKeyCircuitBreaker(unittest.TestCase):
         try:
             k_after = db.query(AiApiKey).filter_by(id=kid).first()
             self.assertEqual(k_after.failure_count, 5)
-            self.assertFalse(k_after.is_active)
+            self.assertTrue(k_after.is_active)
+        finally:
+            db.close()
+        self.assertTrue(is_circuit_open(kid))
+
+    def test_failure_quarantine_does_not_disable_an_admin_enabled_key(self):
+        """Provider failures must not persistently overwrite the admin's enabled choice."""
+        from app.services.ai_key_router import is_circuit_open, trip_circuit_breaker
+        db = self.harness.get_session()
+        try:
+            key = AiApiKey(
+                provider="openai",
+                label="Transient failure key",
+                model="gpt-4o-mini",
+                api_key_encrypted=encrypt_secret("sk-transient-test"),
+                failure_count=4,
+                is_active=True,
+            )
+            db.add(key)
+            db.commit()
+            key_id = key.id
+        finally:
+            db.close()
+
+        trip_circuit_breaker(key_id, cooldown_seconds=0)
+
+        db = self.harness.get_session()
+        try:
+            saved = db.query(AiApiKey).filter_by(id=key_id).one()
+            self.assertEqual(saved.failure_count, 5)
+            self.assertTrue(saved.is_active)
+        finally:
+            db.close()
+        self.assertFalse(is_circuit_open(key_id))
+        from app.services.ai_key_router import resolve_candidates
+        self.assertIn(key_id, [c["key_id"] for c in resolve_candidates("auto_video")])
+
+    def test_failure_quarantine_preserves_an_admin_disabled_key(self):
+        """Provider recovery must not silently enable a key the admin disabled."""
+        from app.services.ai_key_router import record_key_usage, trip_circuit_breaker
+        db = self.harness.get_session()
+        try:
+            key = AiApiKey(
+                provider="openai",
+                label="Manually disabled key",
+                model="gpt-4o-mini",
+                api_key_encrypted=encrypt_secret("sk-disabled-test"),
+                failure_count=4,
+                is_active=False,
+            )
+            db.add(key)
+            db.commit()
+            key_id = key.id
+        finally:
+            db.close()
+
+        trip_circuit_breaker(key_id, cooldown_seconds=0)
+        record_key_usage(key_id, success=True)
+
+        db = self.harness.get_session()
+        try:
+            saved = db.query(AiApiKey).filter_by(id=key_id).one()
+            self.assertFalse(saved.is_active)
+            self.assertEqual(saved.failure_count, 0)
         finally:
             db.close()
 
@@ -740,20 +811,25 @@ class TestTier2F10VideoProducerCleanup(unittest.TestCase):
     def tearDownClass(cls):
         cls.harness.teardown()
 
-    def test_f10_01_assemble_flow_video_empty_image_list_fallback(self):
-        """F10.1 (Boundary): assemble_flow_video with empty image list falls back to generated title card."""
+    def test_f10_01_assemble_flow_video_empty_image_list_fails_actionably(self):
+        """F10.1 (Boundary): empty scenes are rejected without creating a video record."""
         from app.services.video_producer import assemble_flow_video
         post = self.harness.create_post(title="Zero Image Video Post")
-        with MockOfflineTTS(), MockAIProviderTransport():
-            async def run_assemble():
-                return await assemble_flow_video(
-                    image_paths=[],
-                    title="No Images Video",
-                    script_text="Kịch bản không có hình ảnh truyền vào.",
-                    post_id=post.id
-                )
-            res = asyncio.run(run_assemble())
-            self.assertTrue(res.get("ok") or res.get("success"))
+        async def run_assemble():
+            return await assemble_flow_video(
+                image_paths=[],
+                title="No Images Video",
+                script_text="Kịch bản không có hình ảnh truyền vào.",
+                post_id=post.id
+            )
+        with self.assertRaisesRegex(ValueError, "Chọn ít nhất một ảnh để ghép video"):
+            asyncio.run(run_assemble())
+
+        db = self.harness.get_session()
+        try:
+            self.assertEqual(db.query(GeneratedVideo).filter_by(raw_post_id=post.id).count(), 0)
+        finally:
+            db.close()
 
     def test_f10_02_get_font_negative_size_and_unknown_lang(self):
         """F10.2 (Boundary): get_font handles negative size and unknown language without throwing."""
@@ -1172,6 +1248,34 @@ class TestTier2F17CleanRoomSymmetry(unittest.TestCase):
         """F17.5 (Boundary): Zero __pycache__ directories exist in tests/."""
         pycache_dirs = [root for root, dirs, _ in os.walk(ROOT_DIR / "tests") if "__pycache__" in dirs]
         self.assertEqual(len(pycache_dirs), 0, f"Found __pycache__ in tests: {pycache_dirs}")
+
+    def test_f17_06_every_template_link_resolves(self):
+        """F17.6 (Boundary): Every internal href in app/web/templates resolves to a registered GET route."""
+        import re
+        from app.main import app
+
+        route_patterns = []
+        for path, ops in app.openapi().get("paths", {}).items():
+            if "get" not in ops:
+                continue
+            pattern = re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path))
+            route_patterns.append(re.compile(f"^{pattern}$"))
+
+        dead_links = []
+        templates = ROOT_DIR / "app" / "web" / "templates"
+        for tpl in sorted(templates.glob("*.html")):
+            text = tpl.read_text(encoding="utf-8", errors="ignore")
+            for match in re.finditer(r'href="([^"#]*)"', text):
+                url = match.group(1).replace("&amp;", "&")
+                url = re.sub(r"\{\{.*?\}\}", "x", url)
+                url = re.sub(r"' \+ .*? \+ '", "x", url)
+                if not url.startswith("/") or url.startswith(("/static", "/outputs")):
+                    continue
+                link_path = url.split("?")[0]
+                if not any(rx.match(link_path) for rx in route_patterns):
+                    dead_links.append(f"{tpl.name}: {link_path}")
+
+        self.assertEqual(dead_links, [], f"Template links without a route: {dead_links}")
 
 
 if __name__ == "__main__":

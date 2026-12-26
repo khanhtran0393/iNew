@@ -1,8 +1,12 @@
 # iNew - Hệ Thống Tin Tức & Sản Xuất Video Đa Nền Tảng (Reconstructed Source)
 
-> **Phương pháp luận:** Spec-Driven Reverse Engineering (Quy trình 4 Bước Khép Kín Chuẩn REA v80)  
-> **Chứng chỉ:** REA Clean-Room Compliance Certificate v79 (100% Purity, Zero Decompiler Taint)  
-> **Trạng thái:** 68 modules khôi phục hoàn chỉnh, 100% Parity đối chứng logic 1-1  
+> **Bản tích hợp:** 1.0.6, build `1.0.6-integrated.20261207-repair` (đang kiểm định runtime đóng gói).
+> **Nền đối chiếu:** bộ cài `iNew-Setup-1.0.6.exe`; chương trình gốc là native Nuitka, khác bộ chạy Python phục dựng.
+> **Bằng chứng:** [kiểm toán bản gốc](output/integration-1.0.6/baseline/BASELINE_AUDIT.md), [quy trình đóng gói](scripts_reconstruct/packaging106/README.md). Các tuyên bố “100% parity” trước đây chưa được chứng minh và đã được rút lại.
+
+`app/` là nguồn mà bộ đóng gói sử dụng; `source/app/` là bản sao phải đồng nhất. Phiên bản do `app/version.py` quản lý, không lấy số phiên bản cũ trong `.env`. Bản đang chạy sẽ giữ nguyên mã đã nạp cho tới lần khởi động sau; đổi mã nguồn không tự thay thế tiến trình đang hoạt động.
+
+Nút **1-CLICK TẠO VIDEO** phải dùng cài đặt đã lưu, căn ảnh theo SRT thực, lắp thiết kế bằng Studio và lưu kết quả vào Kho video để duyệt trước khi đăng. Lượt kiểm tra đã hoàn tất dùng ảnh bài gốc theo yêu cầu bỏ qua Flow; điều đó không chứng minh khả năng tạo ảnh Flow.
 
 ---
 
@@ -69,8 +73,7 @@ source/
 ├── .env.example                  # File mẫu biến môi trường
 ├── main.py                       # Python entry point độc lập
 ├── requirements.txt              # Danh sách thư viện phụ thuộc chuẩn hóa
-├── run_app.bat                   # Script khởi chạy Windows 1-Click
-└── start_app.py                  # Python supervisor & PID manager
+└── start_app.py                  # Khởi chạy bản source bằng Python
 ```
 
 ---
@@ -87,12 +90,12 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-### Bước 3: Khởi Chạy Ứng Dụng (1-Click)
-- Nhấp đúp vào file `run_app.bat` hoặc chạy lệnh:
+### Bước 3: Khởi Chạy Ứng Dụng
+- Với bản Windows đã cài, mở `iNew.exe` trong thư mục cài đặt. Khi chạy từ source, dùng lệnh:
 ```bash
 python start_app.py
 ```
-Ứng dụng sẽ tự động khởi động máy chủ Web tại `http://localhost:8000` và mở trình duyệt.
+Mặc định ứng dụng mở tại `http://localhost:8000`. Có thể đặt `INEW_PORT` (ưu tiên) hoặc `PORT` để chọn cổng khác; launcher và backend dùng chung giá trị này.
 
 - **Tài khoản quản trị mặc định:**
   - Tên đăng nhập: `admin`

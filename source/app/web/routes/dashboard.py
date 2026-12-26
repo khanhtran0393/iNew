@@ -1,7 +1,9 @@
 import json
 from datetime import datetime, timezone
 from fastapi import APIRouter, Request, Depends
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from sqlalchemy import and_, not_, or_, func, case
 from app.config import settings
 from app.database import get_db
 from app.models import RawPost, SourceChannel, User, RawPostStatus, WorkflowStatus, OutboxNotification, AppSetting
@@ -11,6 +13,42 @@ from app.services.media_storage import get_disk_usage
 from app.services.backup_service import get_backup_status
 
 router = APIRouter(tags=["dashboard"])
+
+
+class AutomationToggleRequest(BaseModel):
+    enabled: bool
+
+
+@router.post("/dashboard/automation/auto-video")
+def toggle_auto_video(
+    payload: AutomationToggleRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from app.services.auto_video_service import set_auto_video_enabled
+
+    set_auto_video_enabled(db, payload.enabled)
+    return {
+        "ok": True,
+        "enabled": payload.enabled,
+        "message": "Đã bật tạo video nháp." if payload.enabled else "Đã tắt tạo video nháp.",
+    }
+
+
+@router.post("/dashboard/automation/auto-publish")
+def toggle_auto_publish(
+    payload: AutomationToggleRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from app.services.auto_publish_service import set_auto_publish_enabled
+
+    set_auto_publish_enabled(db, payload.enabled)
+    return {
+        "ok": True,
+        "enabled": payload.enabled,
+        "message": "Đã bật tự động xuất bản video hoàn chỉnh của bài đã duyệt." if payload.enabled else "Đã tắt tự động xuất bản.",
+    }
 
 
 def _telegram_health_state() -> dict:
@@ -41,29 +79,34 @@ def dashboard_view(
     now_naive = now_aware.replace(tzinfo=None)
     today_start = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    total_sources = db.query(SourceChannel).count()
-    active_sources = db.query(SourceChannel).filter(SourceChannel.is_active == True).count()
-    telegram_sources = db.query(SourceChannel).filter(
-        SourceChannel.source_type == "telegram",
-        SourceChannel.is_active == True
-    ).count()
-    linked_tg_sources = db.query(SourceChannel).filter(
-        SourceChannel.source_type == "telegram",
-        SourceChannel.is_active == True,
-        SourceChannel.telegram_channel_id.isnot(None)
-    ).count()
+    def count_if(condition):
+        return func.coalesce(func.sum(case((condition, 1), else_=0)), 0)
 
-    total_posts = db.query(RawPost).count()
-    posts_today = db.query(RawPost).filter(RawPost.created_at >= today_start).count()
-    unprocessed_posts = db.query(RawPost).filter(RawPost.status == RawPostStatus.NEW.value).count()
-    claimed_only = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.CLAIMED.value).count()
-    verifying_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.VERIFYING.value).count()
-    editing_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.EDITING.value).count()
-    reviewing_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.REVIEWING.value).count()
-    approved_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.APPROVED.value).count()
-    completed_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.COMPLETED.value).count()
-    rejected_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.REJECTED.value).count()
-    pending_count = db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.PENDING.value).count()
+    # One scan per table gives all counters from the same database snapshot.
+    active = SourceChannel.is_active.is_(True)
+    telegram = and_(active, SourceChannel.source_type == "telegram")
+    total_sources, active_sources, telegram_sources, linked_tg_sources = db.query(
+        func.count(SourceChannel.id), count_if(active), count_if(telegram),
+        count_if(and_(telegram, SourceChannel.telegram_channel_id.isnot(None))),
+    ).one()
+
+    live_posts = db.query(RawPost).filter(RawPost.deleted_at.is_(None))
+    new_workflow_post = and_(RawPost.status == RawPostStatus.NEW.value, RawPost.workflow_status == WorkflowStatus.NEW.value)
+    legacy_unassigned_new_post = and_(RawPost.status == RawPostStatus.NEW.value, RawPost.workflow_status == WorkflowStatus.CLAIMED.value, RawPost.assigned_to.is_(None))
+    claimed_condition = and_(
+        RawPost.workflow_status == WorkflowStatus.CLAIMED.value,
+        not_(and_(RawPost.status == RawPostStatus.NEW.value, RawPost.assigned_to.is_(None))),
+    )
+    states = ("verifying", "editing", "reviewing", "approved", "completed", "rejected", "pending", "archived")
+    values = db.query(
+        func.count(RawPost.id), count_if(RawPost.created_at >= today_start),
+        count_if(or_(new_workflow_post, legacy_unassigned_new_post)), count_if(claimed_condition),
+        *(count_if(RawPost.workflow_status == state) for state in states),
+        count_if(RawPost.status == RawPostStatus.DUPLICATE.value),
+    ).filter(RawPost.deleted_at.is_(None)).one()
+    total_posts, posts_today, unprocessed_posts, claimed_only = values[:4]
+    verifying_count, editing_count, reviewing_count, approved_count, completed_count, rejected_count, pending_count, archived_count = values[4:12]
+    duplicate_count = values[12]
 
     stats = {
         "active_sources": active_sources,
@@ -84,12 +127,14 @@ def dashboard_view(
         "approved": approved_count,
         "completed": completed_count,
         "rejected": rejected_count,
-        "archived": db.query(RawPost).filter(RawPost.workflow_status == WorkflowStatus.ARCHIVED.value).count(),
-        "duplicate": db.query(RawPost).filter(RawPost.status == RawPostStatus.DUPLICATE.value).count(),
+        "archived": archived_count,
+        "duplicate": duplicate_count,
     }
 
-    outbox_pending = db.query(OutboxNotification).filter(OutboxNotification.status == "pending").count()
-    outbox_failed = db.query(OutboxNotification).filter(OutboxNotification.status == "failed").count()
+    outbox_pending, outbox_failed = db.query(
+        count_if(OutboxNotification.status == "pending"),
+        count_if(OutboxNotification.status == "failed"),
+    ).one()
 
     b_status = get_backup_status()
     last_backup_info = None
@@ -104,7 +149,11 @@ def dashboard_view(
 
     try:
         import app.main as _app_main
-        bot_running = bool(getattr(_app_main, "_bot_instance", None) is not None)
+        bot_task = getattr(_app_main, "_bot_task", None)
+        bot_running = bool(
+            getattr(_app_main, "_bot_instance", None) is not None
+            and bot_task is not None and not bot_task.done()
+        )
     except Exception:
         bot_running = False
 
@@ -113,6 +162,12 @@ def dashboard_view(
         auto_video_enabled = bool(get_auto_video_config(db).get("enabled", False))
     except Exception:
         auto_video_enabled = False
+
+    try:
+        from app.services.auto_publish_service import get_auto_publish_config
+        auto_publish_enabled = bool(get_auto_publish_config(db).get("enabled", False))
+    except Exception:
+        auto_publish_enabled = False
 
     telegram_web_run = None
     if telegram_sources > 0:
@@ -131,6 +186,7 @@ def dashboard_view(
         "telegram": _telegram_health_state(),
         "bot_running": bot_running,
         "auto_video": auto_video_enabled,
+        "auto_publish": auto_publish_enabled,
         "outbox_pending": outbox_pending,
         "outbox_failed": outbox_failed,
         "linked_sources": linked_tg_sources,
@@ -150,7 +206,7 @@ def dashboard_view(
         last_cleanup = None
 
     disk = get_disk_usage()
-    recent_posts = db.query(RawPost).order_by(RawPost.created_at.desc()).limit(15).all()
+    recent_posts = live_posts.order_by(RawPost.created_at.desc()).limit(15).all()
 
     return templates.TemplateResponse("dashboard.html", {
         "request": request,

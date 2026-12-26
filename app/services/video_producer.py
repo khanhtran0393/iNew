@@ -1,6 +1,10 @@
 import os
 import sys
+import hashlib
+import json
 import logging
+import math
+import uuid
 from pathlib import Path
 from typing import List, Optional, Tuple, Dict, Any
 from PIL import Image, ImageDraw, ImageFont
@@ -12,6 +16,75 @@ from app.services.proc import run_process_async, FFMPEG_BIN, FFPROBE_BIN
 logger = logging.getLogger("ak_news.video_producer")
 
 _FONT_CACHE: Dict[Tuple[int, bool, str], ImageFont.FreeTypeFont] = {}
+
+
+async def _validate_generated_video_output(output_path: Path) -> float:
+    """Require a readable video with narration before recording a successful render."""
+    output_path = Path(output_path)
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("Video đầu ra không tồn tại hoặc không có dữ liệu")
+    code, stdout, stderr = await run_process_async([
+        FFPROBE_BIN, "-v", "error",
+        "-show_entries", "format=duration:stream=codec_type,width,height",
+        "-of", "json", str(output_path),
+    ], timeout=30.0)
+    if code != 0:
+        raise RuntimeError(f"Không đọc được video đầu ra: {stderr[-1500:]}")
+    try:
+        probe = json.loads(stdout)
+        duration = float(probe.get("format", {}).get("duration", 0))
+        streams = probe.get("streams", [])
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError("Không đọc được thời lượng video đầu ra") from exc
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError("Video đầu ra không có thời lượng hợp lệ")
+    if not any(s.get("codec_type") == "video" and s.get("width", 0) > 0 and s.get("height", 0) > 0 for s in streams):
+        raise RuntimeError("Video đầu ra không có luồng hình ảnh hợp lệ")
+    if not any(s.get("codec_type") == "audio" for s in streams):
+        raise RuntimeError("Video đầu ra thiếu luồng âm thanh giọng đọc")
+    return duration
+
+
+def _record_generated_video(
+    post_id: int,
+    title: str,
+    relative_path: str,
+    duration: float,
+    voice: Optional[str],
+    record_id: Optional[int] = None,
+) -> int:
+    from app.database import SessionLocal
+    from app.models import GeneratedVideo
+
+    db = SessionLocal()
+    try:
+        if record_id is None:
+            record = GeneratedVideo(raw_post_id=post_id, video_type="manual")
+            db.add(record)
+        else:
+            record = db.query(GeneratedVideo).filter_by(id=record_id, raw_post_id=post_id).first()
+            if record is None:
+                raise RuntimeError("Không tìm thấy tác vụ video cần cập nhật")
+        record.title = title
+        record.output_path = relative_path
+        record.duration_seconds = duration
+        record.voice_used = voice
+        record.status = "ready"
+        record.error_message = None
+        db.flush()
+        video_id = record.id
+        db.commit()
+        return video_id
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"Cannot save generated video for post #{post_id}: {exc}")
+        raise RuntimeError(
+            f"Video đã dựng tại {relative_path} nhưng không lưu được vào Kho Video. "
+            "Tệp video vẫn được giữ để khôi phục."
+        ) from exc
+    finally:
+        db.close()
+
 
 def get_font(size: int = 36, bold: bool = False, lang: str = "vi") -> ImageFont.FreeTypeFont:
     cache_key = (size, bold, lang.lower())
@@ -357,7 +430,7 @@ async def produce_full_video_pipeline(
     8. Ghi nhận cơ sở dữ liệu GeneratedVideo và trả kết quả đồng bộ cho UI & API
     """
     from app.database import SessionLocal
-    from app.models import RawPost, GeneratedVideo
+    from app.models import RawPost
     from app.services.video_remixer import get_media_duration_seconds, generate_srt_subtitles
 
     db = SessionLocal()
@@ -398,12 +471,19 @@ async def produce_full_video_pipeline(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Tổng hợp giọng đọc phát thanh TTS
-    audio_path = out_dir / f"voice_{post_id}.mp3"
-    if not audio_path.exists() or audio_path.stat().st_size == 0:
-        await synthesize_to_file(clean_speech[:max_voice_chars], chosen_voice, audio_path, speed=speed)
-    dur = get_media_duration_seconds(str(audio_path))
+    audio_fingerprint = hashlib.sha256(
+        f"{chosen_voice}:{speed:.3f}:{clean_speech[:max_voice_chars]}".encode("utf-8")
+    ).hexdigest()[:16]
+    audio_path = out_dir / f"voice_{post_id}_{audio_fingerprint}.mp3"
+    dur = get_media_duration_seconds(str(audio_path)) if audio_path.is_file() else 0.0
     if dur <= 0:
-        dur = 10.0
+        audio_path.unlink(missing_ok=True)
+        ok_audio = await synthesize_to_file(clean_speech[:max_voice_chars], chosen_voice, audio_path, speed=speed)
+        if not ok_audio:
+            raise RuntimeError(f"Không thể tổng hợp giọng đọc bằng {chosen_voice}")
+        dur = get_media_duration_seconds(str(audio_path))
+    if dur <= 0:
+        raise RuntimeError("File giọng đọc không có thời lượng hợp lệ")
 
     # 2. Sinh thẻ mở đầu Title Card
     dims_map = {
@@ -444,7 +524,7 @@ async def produce_full_video_pipeline(
     )
 
     # 5. Phân tích ảnh và thời lượng từng phân cảnh
-    final_video_path = out_dir / f"video_{post_id}.mp4"
+    final_video_path = out_dir / f"video_{post_id}_{uuid.uuid4().hex[:12]}.mp4"
     temp_concat_video = out_dir / f"temp_concat_{post_id}.mp4"
     concat_list_file = out_dir / f"concat_list_{post_id}.txt"
 
@@ -585,20 +665,10 @@ async def produce_full_video_pipeline(
                 str(final_video_path)
             ]
             code, stdout, stderr = await run_process_async(single_cmd)
-            if code != 0 or not final_video_path.exists():
-                emergency_cmd = [
-                    FFMPEG_BIN, "-y",
-                    "-loop", "1", "-i", bg_input,
-                    "-t", "3",
-                    "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=yuv420p",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    str(final_video_path)
-                ]
-                await run_process_async(emergency_cmd)
+            if code != 0:
+                raise RuntimeError(f"FFmpeg không dựng được video có giọng đọc cho bài #{post_id}: {stderr[-1500:]}")
 
-        if not final_video_path.exists() or final_video_path.stat().st_size == 0:
-            logger.error(f"FFmpeg video rendering failed for post #{post_id}. Refusing to create 0-byte fake files.")
-            raise RuntimeError(f"FFmpeg video production failed to generate valid video output for post #{post_id}")
+        dur = await _validate_generated_video_output(final_video_path)
     finally:
         # Dọn dẹp tệp tạm thời
         try:
@@ -613,40 +683,19 @@ async def produce_full_video_pipeline(
             logger.debug(f"Cleanup temp files error: {cln_e}")
 
     # 9. Ghi nhận cơ sở dữ liệu
-    vid_id = 0
-    db = SessionLocal()
+    data_root = settings.DATA_ROOT_PATH or settings.data_dir
     try:
-        data_root = settings.DATA_ROOT_PATH or settings.data_dir
-        try:
-            rel_path = final_video_path.relative_to(data_root).as_posix()
-        except Exception:
-            rel_path = str(final_video_path)
-
-        rec = db.query(GeneratedVideo).filter_by(raw_post_id=post_id).first()
-        if not rec:
-            rec = GeneratedVideo(
-                raw_post_id=post_id,
-                title=title_text,
-                output_path=rel_path,
-                duration_seconds=dur,
-                voice_used=chosen_voice,
-                status="ready",
-                video_type="manual"
-            )
-            db.add(rec)
-        else:
-            rec.title = title_text
-            rec.output_path = rel_path
-            rec.duration_seconds = dur
-            rec.voice_used = chosen_voice
-            rec.status = "ready"
-        db.commit()
-        db.refresh(rec)
-        vid_id = rec.id
-    except Exception as dbe:
-        logger.warning(f"Database record error for video: {dbe}")
-    finally:
-        db.close()
+        rel_path = final_video_path.relative_to(data_root).as_posix()
+    except ValueError:
+        rel_path = str(final_video_path)
+    vid_id = _record_generated_video(
+        post_id=post_id,
+        title=title_text,
+        relative_path=rel_path,
+        duration=dur,
+        voice=chosen_voice,
+        record_id=kwargs.get("record_id"),
+    )
 
     from urllib.parse import quote
     v_url = f"/media/download?path={quote(str(rel_path if 'rel_path' in locals() else final_video_path))}"
@@ -686,7 +735,8 @@ async def assemble_flow_video(
     post_id: Optional[int] = None,
     engine: Optional[str] = None,
     model: Optional[str] = None,
-    prompts: Optional[List[str]] = None
+    prompts: Optional[List[str]] = None,
+    user_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Quy trình tích hợp ghép ảnh Flow / AI Multi-provider với Audio Kịch Bản Đọc & Tít thành Video hoàn chỉnh.
@@ -703,26 +753,26 @@ async def assemble_flow_video(
 
     # Chuẩn hóa đường dẫn tệp ảnh
     resolved_images: List[str] = []
-    data_root = settings.DATA_ROOT_PATH or settings.data_dir
+    data_root = settings.data_dir
     for img in (image_paths or []):
         if not img:
             continue
         p = Path(img)
         if p.is_file():
             resolved_images.append(str(p.resolve()))
-        elif (Path("d:/iNew") / img).is_file():
-            resolved_images.append(str((Path("d:/iNew") / img).resolve()))
+        elif (settings.data_dir / img).is_file():
+            resolved_images.append(str((settings.data_dir / img).resolve()))
         elif (data_root / img).is_file():
             resolved_images.append(str((data_root / img).resolve()))
-        elif (Path("data") / img).is_file():
-            resolved_images.append(str((Path("data") / img).resolve()))
+        elif (settings.data_dir / str(img).removeprefix("data/")).is_file():
+            resolved_images.append(str((settings.data_dir / str(img).removeprefix("data/")).resolve()))
         else:
             resolved_images.append(str(img))
 
     # Nếu chưa có ảnh nhưng có danh sách prompts, sinh ảnh bằng provider đã chọn
     if prompts and not resolved_images:
         from app.services.ai_image import generate
-        out_dir = Path("data/outputs/image_studio")
+        out_dir = settings.outputs_dir / "image_studio"
         out_dir.mkdir(parents=True, exist_ok=True)
         for idx, prompt_text in enumerate(prompts):
             if not prompt_text:
@@ -736,37 +786,48 @@ async def assemble_flow_video(
             except Exception as e:
                 logger.warning(f"Error generating image for prompt '{prompt_text}' with engine={engine}: {e}")
 
-    # Xác định bài viết mẫu hoặc khởi tạo post_id hiệu dụng
-    effective_id = post_id
-    db_title = ""
-    db_script = ""
+    if not resolved_images:
+        raise ValueError("Chọn ít nhất một ảnh để ghép video.")
+    for image_path in resolved_images:
+        try:
+            with Image.open(image_path) as image:
+                image.verify()
+        except (OSError, ValueError) as exc:
+            raise ValueError("Ảnh đã chọn không tồn tại hoặc bị hỏng; hãy chọn lại ảnh.") from exc
+
+    # Custom videos own a real draft; they must never inherit an unrelated article.
+    eff_title = (title or "").strip()
+    eff_script = (script_text or "").strip()
     db = SessionLocal()
     try:
-        if effective_id is not None:
-            p_rec = db.query(RawPost).filter_by(id=effective_id).first()
-            if p_rec:
-                db_title = p_rec.title or ""
-                db_script = p_rec.edited_text or p_rec.resolved_text or p_rec.title or ""
+        if post_id is not None:
+            p_rec = db.query(RawPost).filter(
+                RawPost.id == post_id, RawPost.deleted_at.is_(None),
+            ).first()
+            if p_rec is None:
+                raise ValueError("Bài viết đã chọn không tồn tại hoặc đã bị xóa.")
+            eff_title = eff_title or p_rec.title or ""
+            eff_script = eff_script or p_rec.resolved_text or p_rec.title or ""
         else:
-            # Ưu tiên lấy post mẫu #5646 (Khủng hoảng Không lưu Mỹ) nếu có
-            p_5646 = db.query(RawPost).filter_by(id=5646).first()
-            if p_5646:
-                effective_id = 5646
-                db_title = p_5646.title or ""
-                db_script = p_5646.edited_text or p_5646.resolved_text or ""
-            else:
-                last_p = db.query(RawPost).order_by(RawPost.id.desc()).first()
-                if last_p:
-                    effective_id = last_p.id
-                    db_title = last_p.title or ""
-                    db_script = last_p.edited_text or last_p.resolved_text or ""
-                else:
-                    effective_id = int(time.time() % 1000000)
+            if not eff_title or not eff_script:
+                raise ValueError("Nhập tiêu đề và lời bình cho video tùy chỉnh, hoặc chọn một bài viết.")
+            p_rec = RawPost(
+                title=eff_title,
+                original_text=eff_script,
+                edited_text=eff_script,
+                status="ready",
+                workflow_status="editing",
+                assigned_to=user_id,
+                ingest_method="image_studio",
+            )
+            db.add(p_rec)
+            db.commit()
+            db.refresh(p_rec)
+        effective_id = p_rec.id
+        if not eff_title or not eff_script:
+            raise ValueError("Bài viết chưa có đủ tiêu đề và lời bình để ghép video.")
     finally:
         db.close()
-
-    eff_title = (title or "").strip() or db_title or "Bản tin thời sự iNew"
-    eff_script = (script_text or "").strip() or db_script or eff_title
 
     logger.info(f"Assembling Flow video: post_id={effective_id}, images={len(resolved_images)}, title='{eff_title[:40]}'")
 

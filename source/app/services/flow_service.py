@@ -14,24 +14,17 @@ import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 import httpx
+from app.config import settings
 
 logger = logging.getLogger("inew.flow_service")
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR.parent / "data"
+DATA_DIR = settings.data_dir.resolve()
 FLOW_CONFIG_FILE = DATA_DIR / "flow_config.json"
 FLOW_ACCOUNTS_FILE = DATA_DIR / "flow_accounts.json"
 
 
-def _get_project_data_dir() -> Path:
-    p = Path(__file__).resolve()
-    for parent in p.parents:
-        if (parent / "app").is_dir() and (parent / "data").is_dir():
-            return parent / "data"
-    return p.parent.parent.parent / "data"
-
-
-ROOT_DATA_DIR = _get_project_data_dir()
+ROOT_DATA_DIR = DATA_DIR
 FLOW_PROFILES_DIR = ROOT_DATA_DIR / "flow_browser_profile"
 
 AI_STUDIO_DIR = Path(os.path.expanduser("~")) / "AppData" / "Roaming" / "AI Video Studio Independent"
@@ -70,47 +63,34 @@ MODEL_MAP_FLOW = {
 }
 
 
-def _get_sync_data_dirs() -> List[Path]:
-    dirs = [DATA_DIR]
-    p = Path(__file__).resolve()
-    root = None
-    for parent in p.parents:
-        if (parent / "app").is_dir() and (parent / "data").is_dir():
-            root = parent
-            break
-    if not root:
-        root = p.parent.parent.parent
-
-    for candidate in [
-        root / "app" / "data",
-        root / "source" / "app" / "data",
-        root / "data"
-    ]:
+def _migrate_legacy_flow_file(target: Path) -> None:
+    """Copy a legacy Flow JSON file once when the configured data root lacks it."""
+    if target.exists():
+        return
+    project_root = BASE_DIR.parent.parent.parent.resolve()
+    candidates = [
+        BASE_DIR.parent / "data" / target.name,
+        project_root / "source" / "app" / "data" / target.name,
+        project_root / "data" / target.name,
+    ]
+    target_resolved = target.resolve()
+    for source in candidates:
         try:
-            cand_res = candidate.resolve()
-            if not any(d.resolve() == cand_res for d in dirs):
-                dirs.append(candidate)
-        except Exception:
-            dirs.append(candidate)
-    return dirs
+            if source.resolve() == target_resolved or not source.is_file():
+                continue
+            json.loads(source.read_text(encoding="utf-8"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            return
+        except (OSError, ValueError):
+            logger.warning("Could not migrate legacy Flow file %s", source.name)
 
 
 def get_flow_config(db: Any = None) -> Dict[str, Any]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_flow_file(FLOW_CONFIG_FILE)
     if not FLOW_CONFIG_FILE.exists():
-        # Check sync directories fallback
-        for d in _get_sync_data_dirs():
-            root_cfg = d / "flow_config.json"
-            if root_cfg.is_file():
-                try:
-                    data = json.loads(root_cfg.read_text(encoding="utf-8"))
-                    save_flow_config(data)
-                    return data
-                except Exception:
-                    pass
-        cfg = dict(DEFAULT_CONFIG)
-        save_flow_config(cfg)
-        return cfg
+        return dict(DEFAULT_CONFIG)
     try:
         data = json.loads(FLOW_CONFIG_FILE.read_text(encoding="utf-8"))
         cfg = dict(DEFAULT_CONFIG)
@@ -122,15 +102,21 @@ def get_flow_config(db: Any = None) -> Dict[str, Any]:
 
 
 def save_flow_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(cfg, dict):
+        raise ValueError("Cấu hình Flow phải là một đối tượng JSON.")
     current = get_flow_config()
     current.update(cfg)
     content = json.dumps(current, indent=2, ensure_ascii=False)
-    for d in _get_sync_data_dirs():
-        try:
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "flow_config.json").write_text(content, encoding="utf-8")
-        except Exception as e:
-            logger.warning(f"Failed to sync flow_config.json to {d}: {e}")
+    temporary = FLOW_CONFIG_FILE.with_name(f"{FLOW_CONFIG_FILE.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(FLOW_CONFIG_FILE)
+    except OSError as e:
+        logger.error("Failed to save Flow configuration: %s", type(e).__name__)
+        raise RuntimeError("Không ghi được cấu hình Flow vào thư mục dữ liệu.") from e
+    finally:
+        temporary.unlink(missing_ok=True)
     return current
 
 
@@ -142,12 +128,6 @@ def _find_chrome_profile_dir(account_id: Any) -> str:
         inew_acc = FLOW_PROFILES_DIR / ("acc-%s" % account_id)
         if inew_acc.is_dir():
             return str(inew_acc)
-    except Exception:
-        pass
-    try:
-        fallback_acc = DATA_DIR / "flow_browser_profile" / ("acc-%s" % account_id)
-        if fallback_acc.is_dir():
-            return str(fallback_acc)
     except Exception:
         pass
     try:
@@ -187,7 +167,7 @@ def _resolve_account_profile_dir(account: Dict[str, Any]) -> str:
             pass
     account_id = account.get("id")
     if account_id is not None:
-        for base in (FLOW_PROFILES_DIR, DATA_DIR / "flow_browser_profile", AI_STUDIO_CHROME_PROFILES):
+        for base in (FLOW_PROFILES_DIR, AI_STUDIO_CHROME_PROFILES):
             try:
                 candidate = base / ("acc-%s" % account_id)
                 if candidate.is_dir():
@@ -257,62 +237,16 @@ def _import_from_ai_video_studio() -> List[Dict[str, Any]]:
 
 def get_flow_accounts() -> List[Dict[str, Any]]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_flow_file(FLOW_ACCOUNTS_FILE)
     if not FLOW_ACCOUNTS_FILE.exists():
-        # Fallback check any sync directory
-        for d in _get_sync_data_dirs():
-            cand = d / "flow_accounts.json"
-            if cand.is_file():
-                try:
-                    data = json.loads(cand.read_text(encoding="utf-8"))
-                    accs = data.get("accounts", [])
-                    if accs:
-                        save_flow_accounts(accs)
-                        return accs
-                except Exception:
-                    pass
-
-        accs = _import_from_ai_video_studio()
-        if not accs:
-            # Seed a default account for demonstration matching user profile
-            accs = [{
-                "id": 1,
-                "email": "khanhtran0393@gmail.com",
-                "tier": "PAYGATE_TIER_ONE",
-                "tierDisplay": "Pro",
-                "credits": 1050,
-                "cookieExpiry": None,
-                "tokenExpiry": None,
-                "enabled": True,
-                "useImage": True,
-                "useVideo": True,
-                "proxy": "",
-                "projectId": "d4c6417d-ccef-496f-9101-ae79dcaf50f7",
-                "token": "",
-                "cookies": [],
-                "status": "HOẠT ĐỘNG"
-            }]
-        save_flow_accounts(accs)
-        return accs
+        save_flow_accounts([])
+        return []
 
     try:
         data = json.loads(FLOW_ACCOUNTS_FILE.read_text(encoding="utf-8"))
         accs = data.get("accounts", [])
         if not accs:
-            for d in _get_sync_data_dirs():
-                cand = d / "flow_accounts.json"
-                if cand.is_file():
-                    try:
-                        rdata = json.loads(cand.read_text(encoding="utf-8"))
-                        raccs = rdata.get("accounts", [])
-                        if raccs:
-                            save_flow_accounts(raccs)
-                            return raccs
-                    except Exception:
-                        pass
-
-            accs = _import_from_ai_video_studio()
-            if accs:
-                save_flow_accounts(accs)
+            return []
         return accs
     except Exception as e:
         logger.warning(f"Error reading flow_accounts.json: {e}")
@@ -326,12 +260,11 @@ def save_flow_accounts(accounts: List[Dict[str, Any]]):
         "updatedAt": int(time.time() * 1000)
     }
     content = json.dumps(payload, indent=2, ensure_ascii=False)
-    for d in _get_sync_data_dirs():
-        try:
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "flow_accounts.json").write_text(content, encoding="utf-8")
-        except Exception as e:
-            logger.warning(f"Failed to sync flow_accounts.json to {d}: {e}")
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        FLOW_ACCOUNTS_FILE.write_text(content, encoding="utf-8")
+    except OSError as e:
+        logger.warning("Failed to write flow_accounts.json to configured data root: %s", e)
 
 
 def parse_cookie_input(cookie_text: Any) -> Tuple[List[Dict[str, Any]], Optional[str]]:
@@ -1263,8 +1196,6 @@ class FlowAutoLoginManager:
         # 2. Sync from iNew existing flow_browser_profile/acc-*
         inew_profiles_dir = FLOW_PROFILES_DIR
         candidate_dirs = [inew_profiles_dir]
-        if (DATA_DIR / "flow_browser_profile").is_dir():
-            candidate_dirs.append(DATA_DIR / "flow_browser_profile")
         for pdir in candidate_dirs:
             if pdir.is_dir():
                 for prof_dir in pdir.glob("acc-*"):
@@ -1386,26 +1317,40 @@ class _FlowBrowserPool:
                 self._locks[key] = lk
             return lk
 
-    def acquire(self, profile_dir: str, timeout: float = 180.0, cookies: Optional[List[Dict[str, Any]]] = None):
+    def acquire(self, profile_dir: str, timeout: float = 180.0, cookies: Optional[List[Dict[str, Any]]] = None,
+                request_budget=None):
         """Return (browser, lock). Caller MUST release the lock afterwards."""
-        from app.services.flow_browser import FlowBrowser
+        from app.services.flow_browser import FlowBrowser, FlowRequestBudget, FlowRequestCancelled, FlowRequestTimeout
 
+        budget = request_budget or FlowRequestBudget(timeout)
+        budget.check("profile_lock")
         p_path = Path(profile_dir)
-        p_path.mkdir(parents=True, exist_ok=True)
         key = str(p_path).lower()
         lk = self._lock_for(key)
-        lk.acquire()
+        lock_deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            remaining = min(budget.check(), lock_deadline-time.monotonic())
+            if remaining <= 0:
+                raise FlowRequestTimeout("FLOW_DEADLINE phase=profile_lock: profile Flow đang được sử dụng")
+            if lk.acquire(timeout=min(.2, remaining)):
+                break
         try:
+            budget.check("profile_acquired")
+            p_path.mkdir(parents=True, exist_ok=True)
             with self._guard:
                 fb = self._sessions.get(key)
             if fb is not None:
+                fb.set_request_budget(budget)
                 alive = getattr(fb, "_proc", None) is not None and fb._proc.poll() is None
                 if alive:
                     try:
-                        fb._cdp.eval("1")
+                        fb._cdp.eval("1", timeout=budget.limit(5, "session_check"))
                         return fb, lk
+                    except (FlowRequestCancelled, FlowRequestTimeout):
+                        raise
                     except Exception:
                         pass
+                budget.check("session_restart")
                 try:
                     fb.stop()
                 except Exception:
@@ -1413,8 +1358,10 @@ class _FlowBrowserPool:
                 with self._guard:
                     self._sessions.pop(key, None)
 
-            fb = FlowBrowser(p_path, cookies=cookies, timeout=timeout)
+            budget.check("browser_start")
+            fb = FlowBrowser(p_path, cookies=cookies, timeout=timeout, request_budget=budget)
             fb.start()
+            budget.check()
             with self._guard:
                 self._sessions[key] = fb
             return fb, lk
@@ -1464,45 +1411,66 @@ def _flow_prompt_english_fallback(prompt: str) -> str:
 
 async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model: str = "BELUGA",
                                        project_id: str = "", profile_dir: str = "",
-                                       cookies: Optional[List[Dict[str, Any]]] = None) -> bytes:
+                                       cookies: Optional[List[Dict[str, Any]]] = None, strict: bool = False,
+                                       request_budget=None) -> bytes:
     """Generate one image through the real Flow UI session (browser engine).
 
     Runs the blocking CDP work in a worker thread so the FastAPI event loop is
     never blocked, then returns the raw image bytes.
     """
-    from app.services.flow_browser import FlowBrowserError
+    from app.services.flow_browser import FlowBrowserError, FlowRequestBudget, FlowRequestCancelled, FlowRequestTimeout
+    budget = request_budget or FlowRequestBudget(300)
+    budget.check()
 
     # Map the UI aspect ratio to Flow's internal aspect slot number.
     from app.services.flow_browser import ASPECT_SLOT_BY_RATIO
     ratio_key = aspect if aspect in ASPECT_SLOT_BY_RATIO else "1:1"
 
     def _run() -> bytes:
-        fb, lock = _FLOW_BROWSER_POOL.acquire(profile_dir, timeout=180, cookies=cookies)
+        budget.check("profile_lock")
+        fb, lock = _FLOW_BROWSER_POOL.acquire(profile_dir, timeout=180, cookies=cookies,
+                                               request_budget=budget)
         try:
+            budget.check("project_ready")
             fb.open_project(project_id)
             # Map config model name to Flow model key
             flow_model = MODEL_MAP_FLOW.get(model, model)
             result = None
             try:
+                budget.check("generation")
                 result = fb.generate_image(prompt, project_id,
                                            aspect_ratio=ratio_key, model=flow_model, count=1)
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception as e1:
-                logger.warning(f"Flow initial prompt attempt failed ({e1}). Retrying with optimized prompt...")
+                if strict:
+                    raise
+                logger.warning("Flow initial prompt attempt failed (%s). Retrying with optimized prompt...",
+                               type(e1).__name__)
                 alt_prompt = _flow_prompt_english_fallback(prompt)
+                budget.check("generation_retry")
                 result = fb.generate_image(alt_prompt, project_id,
                                            aspect_ratio=ratio_key, model=flow_model, count=1)
 
             url = result.get("url") if result else None
             if not url:
                 raise FlowBrowserError("Flow khong tra ve URL anh")
+            budget.check("download")
             data = fb.download(url)
             if not data:
                 raise FlowBrowserError("Tai anh tu Flow that bai (0 byte)")
+            budget.check("complete")
             return data
         finally:
             _FLOW_BROWSER_POOL.release(profile_dir, lock)
 
-    return await asyncio.get_running_loop().run_in_executor(None, _run)
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, _run)
+    except asyncio.CancelledError:
+        budget.cancel_event.set()
+        logger.warning("Flow request=%s cancelled phase=%s elapsed=%.2fs; worker notified",
+                       budget.request_id, budget.phase, time.monotonic()-budget.started)
+        raise
 
 
 _FLOW_ACC_INDEX = 0
@@ -1519,7 +1487,30 @@ def _rotate_flow_accounts(accounts: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return accounts[idx:] + accounts[:idx]
 
 
-async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional[str] = None) -> bytes:
+async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional[str] = None,
+                              strict: bool = False, timeout: Optional[float] = None) -> bytes:
+    """Bound the whole request, including its worker, before the one-click deadline."""
+    from app.services.flow_browser import FlowRequestBudget, FlowRequestTimeout
+
+    # One-click's outer deadline is 150s; retain time to return the failing phase.
+    budget = FlowRequestBudget(timeout if timeout is not None else (140 if strict else 300))
+    try:
+        remaining = budget.check()
+        return await asyncio.wait_for(
+            _generate_flow_image_request(prompt, aspect, model, strict, budget), timeout=remaining)
+    except asyncio.CancelledError:
+        budget.cancel_event.set()
+        logger.warning("Flow request=%s cancelled phase=%s elapsed=%.2fs; no next account",
+                       budget.request_id, budget.phase, time.monotonic()-budget.started)
+        raise
+    except (TimeoutError, FlowRequestTimeout) as error:
+        budget.cancel_event.set()
+        logger.warning("Flow request=%s deadline phase=%s elapsed=%.2fs",
+                       budget.request_id, budget.phase, time.monotonic()-budget.started)
+        raise FlowRequestTimeout("FLOW_DEADLINE phase=%s: hết thời gian xử lý Flow; kiểm tra phiên Flow trong Cài đặt AI" % budget.phase) from error
+
+
+async def _generate_flow_image_request(prompt, aspect, model, strict, budget) -> bytes:
     """
     Generate an image using the Google Flow browser engine (tool 42 / "BX").
 
@@ -1532,23 +1523,32 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
     Falls back to the legacy direct-REST / bridge / standard providers when the
     browser path is unavailable.
     """
+    from app.services.flow_browser import FlowRequestCancelled, FlowRequestTimeout
+    budget.check("settings")
     cfg = get_flow_config()
     accounts = [a for a in get_flow_accounts() if a.get("enabled", True) and a.get("useImage", True)]
     if not accounts:
         raise RuntimeError("Chưa có tài khoản Flow nào đang Bật tạo Ảnh trong mục [Đấu Nối AI].")
 
     ordered_accounts = _rotate_flow_accounts(accounts)
+    last_error = "FLOW_NO_IMAGE"
     for acc in ordered_accounts:
+        budget.check("account")
         model_name = model or cfg.get("model") or "BELUGA"
         aspect_enum = ASPECT_MAP_FLOW.get(aspect, "IMAGE_ASPECT_RATIO_LANDSCAPE")
         project_id = acc.get("projectId") or "d4c6417d-ccef-496f-9101-ae79dcaf50f7"
         token = acc.get("token") or ""
         profile_dir = _resolve_account_profile_dir(acc)
         if not profile_dir or not Path(profile_dir).is_dir():
+            budget.check("profile_resolve")
             fb_dir = FLOW_PROFILES_DIR
             fb_dir.mkdir(parents=True, exist_ok=True)
             profile_dir = str(fb_dir)
         cookies = acc.get("cookies")
+        account_id = acc.get("id") if isinstance(acc.get("id"), int) else "configured"
+        profile_kind = "chrome_subprofile" if Path(profile_dir).name.startswith("Profile ") else "account_profile"
+        logger.info("Flow request=%s account_id=%s model=%s profile_kind=%s",
+                    budget.request_id, account_id, model_name, profile_kind)
 
         # --- 1. Preferred: real browser inside flow.google.com -------------------
         if profile_dir:
@@ -1557,14 +1557,21 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
                     prompt, aspect=aspect, model=model_name,
                     project_id=project_id, profile_dir=profile_dir,
                     cookies=cookies,
+                    request_budget=budget,
+                    **({"strict": True} if strict else {}),
                 )
                 if data:
                     return data
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception as e:
-                logger.warning(f"Flow browser generation failed for account {acc.get('name', 'unknown')}: {e}")
+                last_error = str(e).split(":", 1)[0] if str(e).startswith("FLOW_") else type(e).__name__
+                logger.warning("Flow request=%s account_id=%s browser_failed phase=%s code=%s",
+                               budget.request_id, account_id, budget.phase, last_error)
 
         # --- 2. Fallback: direct REST -------------------------------------------
         # Call AI Video Studio or direct Flow REST if available
+        budget.check("direct_request")
         import httpx
         headers = {
             "Content-Type": "application/json",
@@ -1612,9 +1619,12 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
         }
 
         url = f"https://aisandbox-pa.googleapis.com/v1/projects/{project_id}/flowMedia:batchGenerateImages"
-        async with httpx.AsyncClient(timeout=45.0) as client:
+        async with httpx.AsyncClient(timeout=budget.limit(45)) as client:
             try:
                 resp = await client.post(url, headers=headers, json=body)
+                budget.check()
+                logger.info("Flow request=%s account_id=%s direct_http_status=%s",
+                            budget.request_id, account_id, resp.status_code)
                 if resp.status_code == 200:
                     data = resp.json()
                     media = data.get("media") or data.get("data", {}).get("media") or []
@@ -1622,14 +1632,24 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
                         gen_img = m.get("image", {}).get("generatedImage", {})
                         img_url = gen_img.get("fifeUrl") or gen_img.get("servingUri") or gen_img.get("url")
                         if img_url:
-                            img_resp = await client.get(img_url)
+                            budget.check("download")
+                            img_resp = await client.get(img_url, timeout=budget.limit(45))
+                            budget.check()
                             if img_resp.status_code == 200:
                                 return img_resp.content
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception as e:
-                logger.warning(f"Flow direct request failed for account {acc.get('name', 'unknown')}: {e}")
+                last_error = type(e).__name__
+                logger.warning("Flow request=%s account_id=%s direct_request_failed code=%s",
+                               budget.request_id, account_id, last_error)
+
+    if strict:
+        raise RuntimeError(f"Flow không tạo được ảnh bằng model {model_name} ({last_error}); giữ nguyên nguồn/model đã chọn")
 
     # Fallback: Check if AI Video Studio's bridge is listening to generate via agent bridge
     studio_port_file = AI_STUDIO_DIR / "studio-api-port.json"
+    budget.check("legacy_bridge")
     control_token_file = AI_STUDIO_DIR / "control-token.txt"
     if studio_port_file.exists():
         try:
@@ -1643,7 +1663,7 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
                 "Host": f"{host}:{port}",
                 "x-nova-token": token
             }
-            async with httpx.AsyncClient(timeout=45.0) as client:
+            async with httpx.AsyncClient(timeout=budget.limit(45)) as client:
                 br_resp = await client.post(bridge_url, headers=headers_bridge, json={
                     "action": "browser.eval",
                     "params": {"prompt": prompt, "model": model_name},
@@ -1659,6 +1679,7 @@ async def generate_flow_image(prompt: str, aspect: str = "16:9", model: Optional
             logger.warning(f"Studio bridge call failed: {e}")
 
     # If both Flow direct and Studio bridge are unavailable, fallback to Gemini Imagen / Pollinations
+    budget.check("legacy_provider_fallback")
     from app.services.ai_image import generate_standard as fallback_generate
     logger.info("Flow temporary offline, using high-resolution fallback generator...")
     return await fallback_generate(prompt, aspect=aspect)

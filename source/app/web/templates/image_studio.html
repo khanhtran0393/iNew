@@ -25,6 +25,7 @@
             </div>
         </div>
 
+        {% if current_user.is_admin %}
         <div class="flex items-center space-x-2">
             <button type="button" onclick="toggleFlowDrawer()" class="px-3.5 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 font-semibold text-xs transition flex items-center space-x-1.5 shadow-xs">
                 <span>Tài khoản Flow &amp; API</span>
@@ -33,6 +34,7 @@
                 ⚙️ Đấu nối AI
             </a>
         </div>
+        {% endif %}
     </div>
 
     <!-- Main Studio Grid -->
@@ -102,8 +104,11 @@
                             <option value="xkiro">xKiro API (api.xkiro.com)</option>
                             <option value="gemini">Google Gemini / Imagen</option>
                             <option value="openai">OpenAI (DALL-E 3 / GPT)</option>
+                            <option value="openrouter">OpenRouter</option>
+                            <option value="custom">API tương thích OpenAI</option>
                             <option value="pollinations">Pollinations.ai (FLUX Miễn Phí)</option>
                         </select>
+                        <p id="image-engine-status" class="hidden text-xs text-rose-700 mt-1"></p>
                     </div>
 
                     <!-- Model AI -->
@@ -130,16 +135,13 @@
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-[#ECECEE]">
-                    <!-- Luồng song song -->
                     <div>
-                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1">Số luồng song song</label>
-                        <select id="sel-concurrency" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs text-[#1C1C1E]">
-                            <option value="1" selected>1 luồng (tuần tự - an toàn nhất)</option>
-                            <option value="2">2 luồng song song</option>
-                            <option value="3">3 luồng song song</option>
-                            <option value="4">4 luồng song song</option>
-                            <option value="8">8 luồng siêu tốc (Multi-core)</option>
+                        <label class="block text-[11px] font-bold text-[#3C3C43] mb-1" for="sel-concurrency">Số ảnh xử lý đồng thời</label>
+                        <select id="sel-concurrency" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs">
+                            <option value="1">1 ảnh</option><option value="2">2 ảnh</option>
+                            <option value="3">3 ảnh</option><option value="4">4 ảnh</option>
                         </select>
+                        <p class="text-[10px] text-[#8A8A8E] mt-1">Độ trễ vẫn giãn cách thời điểm gửi từng yêu cầu.</p>
                     </div>
 
                     <!-- Độ trễ -->
@@ -157,12 +159,12 @@
                 <div class="flex items-center justify-between pt-2">
                     <label class="flex items-center space-x-2 text-xs text-[#3C3C43] cursor-pointer">
                         <input type="checkbox" id="chk-remove-watermark" checked class="rounded border-[#D9D9DE] text-cyan-600 focus:ring-cyan-500 h-4 w-4">
-                        <span class="font-medium">🧽 Tự động xóa dấu watermark ✦ Nano-Banana</span>
+                        <span class="font-medium">Yêu cầu ảnh không có chữ, logo hoặc watermark</span>
                     </label>
 
-                    <label class="flex items-center space-x-2 text-xs text-[#3C3C43] cursor-pointer">
-                        <input type="checkbox" id="chk-auto-save" checked class="rounded border-[#D9D9DE] text-cyan-600 focus:ring-cyan-500 h-4 w-4">
-                        <span class="font-medium">💾 Tự lưu vào Kho Ảnh máy chủ</span>
+                    <label class="flex items-center gap-2 text-xs text-[#3C3C43]">
+                        <input type="checkbox" id="chk-auto-save" checked class="rounded border-[#D9D9DE] text-cyan-600 h-4 w-4">
+                        <span>Tự lưu ảnh vào Kho Ảnh máy chủ</span>
                     </label>
                 </div>
             </div>
@@ -176,7 +178,7 @@
                     </button>
                     <button type="button" onclick="stopBatchGeneration()" id="btn-stop-gen" disabled
                         class="px-4 py-3 rounded-xl bg-[#F2F2F7] text-rose-600 hover:bg-rose-50 border border-rose-200 font-bold text-xs transition disabled:opacity-40 disabled:cursor-not-allowed">
-                        <span>⏹ Dừng Lại</span>
+                        <span>⏹ Dừng sau ảnh đang tạo</span>
                     </button>
                 </div>
 
@@ -195,6 +197,11 @@
 
         <!-- Right Panel: Generated Images Gallery (5 cols) -->
         <div class="lg:col-span-5 space-y-4">
+            <div id="unsaved-panel" class="hidden glass-panel p-5 rounded-2xl border border-amber-200 bg-white/90 space-y-3">
+                <h2 class="text-sm font-bold text-amber-800">Ảnh xem trước chưa lưu</h2>
+                <p class="text-xs text-[#8A8A8E]">Ảnh chỉ ở trang này cho đến khi bạn bấm Lưu. Lưu ảnh vào kho trước khi ghép video; tải lại trang sẽ mất ảnh chưa lưu.</p>
+                <div id="unsaved-images" class="grid grid-cols-2 gap-3"></div>
+            </div>
             <div class="glass-panel p-5 rounded-2xl border border-[#ECECEE] bg-white/90 space-y-3 shadow-xs">
                 <div class="flex items-center justify-between border-b border-[#ECECEE] pb-3">
                     <div class="flex items-center space-x-2">
@@ -294,11 +301,10 @@
             </div>
         </div>
 
-        <!-- Chọn bài viết mẫu -->
+        <!-- Chọn bài viết hoặc nhập nội dung tùy chỉnh -->
         <div class="space-y-1.5">
             <div class="flex items-center justify-between">
                 <label class="block font-bold text-xs text-[#3C3C43]">📰 Chọn bài viết lấy Tít &amp; Lời bình</label>
-                <span class="text-[10px] text-violet-600 font-semibold cursor-pointer" onclick="useSamplePost5646()">⚡ Nạp Post #5646 mẫu</span>
             </div>
             <select id="video-post-select" onchange="onVideoPostSelectChange()" class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs">
                 <option value="">-- Tùy chỉnh (Tự nhập tít và lời bình) --</option>
@@ -306,6 +312,7 @@
                 <option value="{{ p.id }}" data-title="{{ p.title or '' }}">{{ p.id }} · {{ p.title or 'Chưa có tiêu đề' }}</option>
                 {% endfor %}
             </select>
+            <p class="text-[10px] text-[#8A8A8E]">Video tùy chỉnh được lưu cùng một bài nháp mới để bạn tiếp tục biên tập và duyệt.</p>
         </div>
 
         <!-- Tiêu đề / Tít -->
@@ -317,7 +324,7 @@
         <!-- Lời bình phát thanh / Kịch bản đọc -->
         <div class="space-y-1">
             <label class="block font-bold text-xs text-[#3C3C43]">🎙️ Kịch bản đọc (Lời bình giọng đọc TTS)</label>
-            <textarea id="video-script-input" rows="4" placeholder="Nhập lời bình hoặc chọn bài viết mẫu để tự động điền lời bình sạch..." class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs leading-relaxed custom-scroll"></textarea>
+            <textarea id="video-script-input" rows="4" placeholder="Nhập lời bình hoặc chọn bài viết để lấy nội dung đã lưu..." class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-xs leading-relaxed custom-scroll"></textarea>
         </div>
 
         <!-- Cấu hình giọng đọc & Khổ video -->
@@ -362,6 +369,7 @@
 </div>
 
 <!-- Drawer / Modal 2: Cài đặt Flow & Nền tảng Tạo Ảnh -->
+{% if current_user.is_admin %}
 <div id="drawer-flow" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-violet-200 max-h-[90vh] overflow-y-auto custom-scroll">
         <div class="flex items-center justify-between border-b border-violet-100 pb-3">
@@ -376,11 +384,11 @@
             <!-- Nút đồng bộ từ AVS -->
             <div class="p-3 rounded-xl bg-violet-50 border border-violet-200 flex items-center justify-between">
                 <div>
-                    <b class="text-violet-900 block">Đồng bộ từ D:\AI Video Studio</b>
-                    <span class="text-[11px] text-violet-700">Tự động nạp cookie Flow và key Kira/xKiro từ ứng dụng gốc.</span>
+                    <b class="text-violet-900 block">Làm mới thông tin tài khoản</b>
+                    <span class="text-[11px] text-violet-700">Đọc lại tài khoản đã lưu trong iNew.</span>
                 </div>
                 <button type="button" onclick="syncFromAVSInStudio()" id="btn-sync-in-studio" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold transition">
-                    🔄 Đồng bộ ngay
+                    🔄 Làm mới
                 </button>
             </div>
 
@@ -430,6 +438,7 @@
         </div>
     </div>
 </div>
+{% endif %}
 
 <script>
 let isBatchRunning = false;
@@ -444,6 +453,14 @@ const MODEL_MAP = {
         { id: 'dall-e-3', name: 'OpenAI: DALL-E 3' },
         { id: 'gpt-image-2', name: 'OpenAI: GPT Image 2' },
         { id: 'gpt-image-1.5', name: 'OpenAI: GPT Image 1.5' }
+    ],
+    openrouter: [
+        { id: 'openai/dall-e-3', name: 'OpenRouter: DALL-E 3' },
+        { id: 'black-forest-labs/flux-1-schnell', name: 'OpenRouter: FLUX.1 Schnell' }
+    ],
+    custom: [
+        { id: '', name: 'Model của kết nối đã lưu' },
+        { id: 'dall-e-3', name: 'DALL-E 3' }
     ],
     kira: [
         { id: 'hy-image-v3.5-free', name: 'Kira: Hy Image 3.5 Free (MIỄN PHÍ)' },
@@ -465,11 +482,18 @@ const MODEL_MAP = {
     ]
 };
 
+function modelsForImageEngine(engine) {
+    return MODEL_MAP[engine] || [];
+}
+
 function onEngineChange() {
     const eng = document.getElementById('sel-engine').value;
     const modelSel = document.getElementById('sel-model');
-    const models = MODEL_MAP[eng] || MODEL_MAP.flow;
-    modelSel.innerHTML = models.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
+    const models = modelsForImageEngine(eng);
+    modelSel.replaceChildren(...models.map(model => new Option(model.name, model.id)));
+    const status = document.getElementById('image-engine-status');
+    status.classList.toggle('hidden', Boolean(models.length));
+    status.textContent = models.length ? '' : 'Nguồn đã lưu chưa được hỗ trợ. Hãy chọn nguồn tạo ảnh hợp lệ trước khi chạy.';
 }
 
 function updatePromptCount() {
@@ -548,17 +572,18 @@ function toggleFlowDrawer() {
 async function syncFromAVSInStudio() {
     const btn = document.getElementById('btn-sync-in-studio');
     btn.disabled = true;
-    btn.textContent = '⏳ Đang đồng bộ...';
+    btn.textContent = '⏳ Đang làm mới...';
     try {
         const res = await fetch('/settings/flow-config/sync-avs', { method: 'POST' });
         const data = await res.json();
-        alert(data.message || 'Đồng bộ hoàn tất!');
+        if (!res.ok || !data.ok) throw new Error(data.error || data.detail || 'Không đọc được tài khoản.');
+        alert(data.message || 'Đã làm mới thông tin tài khoản.');
         window.location.reload();
     } catch (e) {
-        alert('Lỗi đồng bộ: ' + e);
+        alert('Lỗi làm mới: ' + e.message);
     } finally {
         btn.disabled = false;
-        btn.textContent = '🔄 Đồng bộ ngay';
+        btn.textContent = '🔄 Làm mới';
     }
 }
 
@@ -598,11 +623,34 @@ async function saveAllDrawerConfig() {
     form.append('kira_api_key', document.getElementById('drawer-kira-key').value);
     form.append('xkiro_api_key', document.getElementById('drawer-xkiro-key').value);
     try {
-        await fetch('/settings/flow-config/save', { method: 'POST', body: form });
+        const response = await fetch('/settings/flow-config/save', { method: 'POST', body: form, headers: {'Accept': 'application/json'} });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || data.detail || 'Không lưu được cấu hình.');
         alert('Đã lưu cấu hình Flow thành công!');
         toggleFlowDrawer();
     } catch (e) {
         alert('Lỗi lưu cấu hình: ' + e);
+    }
+}
+
+async function saveFlowCookieFromStudio() {
+    const input = document.getElementById('drawer-flow-cookie');
+    const cookie = input.value.trim();
+    if (!cookie) {
+        alert('Vui lòng nhập cookie Flow trước khi thêm.');
+        return;
+    }
+    try {
+        const response = await fetch('/api/flow/accounts/cookie', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({cookie: cookie})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || data.detail || 'Không lưu được cookie.');
+        input.value = '';
+        alert('Đã lưu tài khoản từ cookie. Kết nối sẽ được xác minh khi bạn sử dụng tài khoản.');
+    } catch (error) {
+        alert('Lỗi lưu cookie: ' + error.message);
     }
 }
 
@@ -631,7 +679,6 @@ function openCreateVideoModal(filename) {
     document.getElementById('video-img-preview').src = `/outputs/image_studio/${filename}`;
     document.getElementById('video-create-status').className = 'hidden';
     document.getElementById('video-create-result').classList.add('hidden');
-    useSamplePost5646();
     document.getElementById('modal-create-video').classList.remove('hidden');
 }
 
@@ -639,43 +686,28 @@ function closeCreateVideoModal() {
     document.getElementById('modal-create-video').classList.add('hidden');
 }
 
-async function useSamplePost5646() {
-    const sel = document.getElementById('video-post-select');
-    let found = false;
-    for (let opt of sel.options) {
-        if (opt.value === '5646') {
-            sel.value = '5646';
-            found = true;
-            break;
-        }
-    }
-    if (found) {
-        await onVideoPostSelectChange();
-    } else {
-        document.getElementById('video-title-input').value = 'Chỉ một router lỗi làm tê liệt toàn bộ kiểm soát không lưu Mỹ';
-        document.getElementById('video-script-input').value = 'Một sự cố hy hữu tại trung tâm điều hành bay đã khiến toàn bộ hệ thống kiểm soát không lưu Mỹ tê liệt hoàn toàn trong nhiều giờ. Nguyên nhân ban đầu được xác định là do một bộ định tuyến mạng gặp lỗi phần cứng nghiêm trọng, gây mất kết nối đồng loạt hàng trăm chuyến bay trên bầu trời.';
-    }
-}
+let videoPostLoading = false;
 
 async function onVideoPostSelectChange() {
     const sel = document.getElementById('video-post-select');
     const postId = sel.value;
+    videoPostLoading = Boolean(postId);
     if (!postId) return;
-    const opt = sel.options[sel.selectedIndex];
-    if (opt && opt.dataset.title) {
-        document.getElementById('video-title-input').value = opt.dataset.title;
-    }
     try {
         const resp = await fetch(`/api/posts/${postId}`);
-        if (resp.ok) {
-            const data = await resp.json();
-            const p = data.post || data;
-            if (p.title) document.getElementById('video-title-input').value = p.title;
-            const script = p.edited_text || p.resolved_text || p.cleaned_text || p.title || '';
-            if (script) document.getElementById('video-script-input').value = script;
-        }
+        const data = await resp.json();
+        if (sel.value !== postId) return;
+        if (!resp.ok) throw new Error(data.detail || data.error || 'Không tải được bài viết.');
+        const p = data.post || data;
+        document.getElementById('video-title-input').value = p.title || '';
+        document.getElementById('video-script-input').value = p.edited_text || p.resolved_text || p.cleaned_text || p.title || '';
     } catch (e) {
-        console.warn('Load post detail error:', e);
+        if (sel.value === postId) {
+            sel.value = '';
+            alert('Không tải được bài viết; nội dung bạn đang nhập được giữ lại ở chế độ tùy chỉnh. ' + e.message);
+        }
+    } finally {
+        if (sel.value === postId || !sel.value) videoPostLoading = false;
     }
 }
 
@@ -686,6 +718,15 @@ async function submitCreateVideo() {
     const voice = document.getElementById('video-voice-select').value;
     const aspect = document.getElementById('video-aspect-select').value;
     const postId = parseInt(document.getElementById('video-post-select').value) || null;
+
+    if (videoPostLoading) {
+        alert('Đang tải nội dung bài viết; vui lòng chờ rồi ghép video.');
+        return;
+    }
+    if (!title || !script) {
+        alert('Vui lòng nhập đủ tiêu đề và lời bình, hoặc chọn một bài viết có nội dung.');
+        return;
+    }
 
     if (!filename) {
         alert('Chưa chọn ảnh để ghép video!');
@@ -786,97 +827,165 @@ async function loadRecentGallery() {
     }
 }
 
-// BATCH IMAGE GENERATION ENGINE
+function showUnsavedImage(data) {
+    const panel = document.getElementById('unsaved-panel');
+    const container = document.getElementById('unsaved-images');
+    const card = document.createElement('div');
+    card.className = 'rounded-xl border border-amber-200 bg-white overflow-hidden p-2 space-y-2';
+    const image = document.createElement('img');
+    image.src = data.data_url;
+    image.alt = data.filename;
+    image.className = 'w-full aspect-square object-contain rounded-lg';
+    const name = document.createElement('p');
+    name.textContent = data.filename;
+    name.className = 'text-[11px] truncate';
+    const status = document.createElement('p');
+    status.className = 'text-[11px] text-amber-800';
+    status.textContent = 'Chưa lưu vào máy chủ. Lưu ảnh để ghép video.';
+    const controls = document.createElement('div');
+    controls.className = 'flex gap-2 text-[11px]';
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.textContent = '💾 Lưu vào Kho Ảnh';
+    save.className = 'rounded-lg bg-cyan-600 text-white px-2 py-1';
+    save.addEventListener('click', async () => {
+        if (save.disabled) return;
+        save.disabled = true;
+        status.textContent = 'Đang lưu ảnh...';
+        try {
+            const response = await fetch('/api/image-studio/save-image', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({data_url: data.data_url, file_name: data.filename})
+            });
+            const saved = await response.json();
+            if (!response.ok || !saved.ok) throw new Error(saved.error || saved.detail || 'Không lưu được ảnh.');
+            await loadRecentGallery();
+            card.remove();
+            panel.classList.toggle('hidden', !container.children.length);
+        } catch (error) {
+            status.textContent = 'Lưu ảnh thất bại: ' + error.message;
+            save.disabled = false;
+        }
+    });
+    const download = document.createElement('a');
+    download.href = data.data_url;
+    download.download = data.filename;
+    download.textContent = '⬇ Tải về';
+    download.className = 'text-cyan-700 py-1';
+    const discard = document.createElement('button');
+    discard.type = 'button';
+    discard.textContent = 'Bỏ ảnh';
+    discard.className = 'text-rose-600 py-1';
+    discard.addEventListener('click', () => {
+        if (save.disabled || !confirm('Bỏ ảnh chưa lưu này?')) return;
+        card.remove();
+        panel.classList.toggle('hidden', !container.children.length);
+    });
+    controls.append(save, download, discard);
+    card.append(image, name, status, controls);
+    container.prepend(card);
+    panel.classList.remove('hidden');
+}
+
+// A shared start-time gate keeps the selected delay across all concurrent workers.
+async function runImageQueue(lines, options, onProgress = () => {}, onImage = () => {}) {
+    const concurrency = Math.min(4, Math.max(1, Number(options.concurrency) || 1));
+    const delay = Math.max(0, Number(options.delay) || 0);
+    const state = {started: 0, active: 0, completed: 0, failed: 0, maxActive: 0, lastError: '', requestStarts: []};
+    let nextIndex = 0;
+    let nextStart = Date.now();
+    async function worker() {
+        while (!batchCancelRequested) {
+            const index = nextIndex++;
+            if (index >= lines.length) break;
+            const planned = Math.max(Date.now(), nextStart);
+            nextStart = planned + (delay === 5000 ? 5000 + Math.random() * 3000 : delay);
+            while (!batchCancelRequested && Date.now() < planned) {
+                await new Promise(resolve => setTimeout(resolve, Math.min(100, planned - Date.now())));
+            }
+            if (batchCancelRequested) break;
+            const parts = lines[index].split('|');
+            const fileName = parts.length > 1 ? parts.shift().trim() : '';
+            const prompt = parts.join('|').trim();
+            state.started++;
+            state.active++;
+            state.maxActive = Math.max(state.maxActive, state.active);
+            state.requestStarts.push(Date.now());
+            onProgress(state);
+            try {
+                const response = await fetch(options.endpoint || '/api/image-studio/generate', {
+                    method: 'POST', headers: {...(options.headers || {}), 'Content-Type': 'application/json'},
+                    body: JSON.stringify({prompt: prompt, file_name: fileName,
+                        aspect_ratio: options.aspect, engine: options.engine, model: options.model,
+                        remove_watermark: options.removeWatermark, auto_save: options.autoSave})
+                });
+                const data = await response.json();
+                if (!response.ok || !data.ok) throw new Error(data.error || data.detail || 'Không tạo được ảnh.');
+                await onImage(data, index);
+                state.completed++;
+            } catch (error) {
+                state.failed++;
+                state.lastError = error.message;
+            } finally {
+                state.active--;
+                onProgress(state);
+            }
+        }
+    }
+    await Promise.all(Array.from({length: Math.min(concurrency, lines.length)}, worker));
+    return {...state, cancelled: batchCancelRequested};
+}
+
 async function startBatchGeneration() {
-    const ta = document.getElementById('bulk-prompts');
-    const lines = ta.value.split('\n').map(l => l.trim()).filter(Boolean);
-    if (lines.length === 0) {
-        alert('Vui lòng nhập ít nhất 1 dòng prompt để tạo ảnh!');
+    if (isBatchRunning) return;
+    const lines = document.getElementById('bulk-prompts').value.split('\n').map(line => line.trim()).filter(Boolean);
+    if (!lines.length) {
+        alert('Vui lòng nhập ít nhất một prompt tạo ảnh.');
         return;
     }
-
-    const engine = document.getElementById('sel-engine').value;
-    const model = document.getElementById('sel-model').value;
-    const aspect = document.getElementById('sel-aspect').value;
-    const delay = parseInt(document.getElementById('sel-delay').value) || 0;
-    const removeWm = document.getElementById('chk-remove-watermark').checked;
-
+    const options = {
+        engine: document.getElementById('sel-engine').value,
+        model: document.getElementById('sel-model').value,
+        aspect: document.getElementById('sel-aspect').value,
+        concurrency: document.getElementById('sel-concurrency').value,
+        delay: document.getElementById('sel-delay').value,
+        removeWatermark: document.getElementById('chk-remove-watermark').checked,
+        autoSave: document.getElementById('chk-auto-save').checked
+    };
+    if (!modelsForImageEngine(options.engine).length || (!options.model && options.engine !== 'custom')) {
+        alert('Vui lòng chọn nguồn và model tạo ảnh hợp lệ trước khi chạy.');
+        return;
+    }
+    const start = document.getElementById('btn-start-gen');
+    const stop = document.getElementById('btn-stop-gen');
+    const status = document.getElementById('gen-progress-status');
+    const count = document.getElementById('gen-progress-count');
+    const bar = document.getElementById('gen-progress-bar');
+    const controls = ['sel-engine','sel-model','sel-aspect','sel-concurrency','sel-delay','chk-auto-save','chk-remove-watermark']
+        .map(id => document.getElementById(id));
     isBatchRunning = true;
     batchCancelRequested = false;
-
-    const startBtn = document.getElementById('btn-start-gen');
-    const stopBtn = document.getElementById('btn-stop-gen');
-    const progressWrap = document.getElementById('gen-progress-wrap');
-    const progressBar = document.getElementById('gen-progress-bar');
-    const progressStatus = document.getElementById('gen-progress-status');
-    const progressCount = document.getElementById('gen-progress-count');
-
-    startBtn.disabled = true;
-    stopBtn.disabled = false;
-    progressWrap.classList.remove('hidden');
-
-    const total = lines.length;
-    let completed = 0;
-    let failed = 0;
-
-    for (let i = 0; i < total; i++) {
-        if (batchCancelRequested) {
-            progressStatus.textContent = '⏹ Đã dừng theo yêu cầu.';
-            break;
-        }
-
-        const rawLine = lines[i];
-        let fileName = '';
-        let promptText = rawLine;
-
-        if (rawLine.includes('|')) {
-            const parts = rawLine.split('|');
-            fileName = parts[0].trim();
-            promptText = parts.slice(1).join('|').trim();
-        }
-
-        progressStatus.textContent = `⏳ Đang vẽ ảnh ${i + 1}/${total}: "${promptText.slice(0, 45)}..."`;
-        progressCount.textContent = `${i + 1} / ${total}`;
-        progressBar.style.width = `${Math.round(((i + 1) / total) * 100)}%`;
-
-        try {
-            const resp = await fetch('/api/image-studio/generate', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    prompt: promptText,
-                    file_name: fileName,
-                    aspect_ratio: aspect,
-                    engine: engine,
-                    model: model,
-                    remove_watermark: removeWm
-                })
-            });
-            const data = await resp.json();
-            if (data.ok) {
-                completed++;
-                // Add directly to gallery
-                loadRecentGallery();
-            } else {
-                failed++;
-                console.warn(`Ảnh ${i + 1} lỗi:`, data.error);
-            }
-        } catch (e) {
-            failed++;
-            console.warn(`Ảnh ${i + 1} lỗi mạng:`, e);
-        }
-
-        if (delay > 0 && i < total - 1 && !batchCancelRequested) {
-            const waitMs = delay === 5000 ? (5000 + Math.random() * 3000) : delay;
-            progressStatus.textContent = `⏳ Nghỉ ${Math.round(waitMs / 1000)}s né chặn trước ảnh tiếp theo...`;
-            await new Promise(r => setTimeout(r, waitMs));
-        }
+    start.disabled = true;
+    stop.disabled = false;
+    controls.forEach(control => { control.disabled = true; });
+    document.getElementById('gen-progress-wrap').classList.remove('hidden');
+    try {
+        const state = await runImageQueue(lines, options, progress => {
+            const processed = progress.completed + progress.failed;
+            count.textContent = `${processed} / ${lines.length}`;
+            bar.style.width = `${Math.round(100 * processed / lines.length)}%`;
+            status.textContent = `${batchCancelRequested ? 'Đang dừng' : 'Đang xử lý'}: ${progress.active} ảnh đang tạo, ${progress.completed} thành công, ${progress.failed} lỗi.`;
+        }, async data => {
+            if (data.auto_saved) await loadRecentGallery();
+            else showUnsavedImage(data);
+        });
+        status.textContent = `${state.cancelled ? '⏹ Đã dừng' : 'Hoàn tất'}: ${state.completed}/${lines.length} ảnh thành công${state.failed ? ` (${state.failed} lỗi). ${state.lastError}` : '.'}`;
+    } finally {
+        isBatchRunning = false;
+        start.disabled = false;
+        stop.disabled = true;
+        controls.forEach(control => { control.disabled = false; });
     }
-
-    progressStatus.textContent = `✔ Hoàn tất: ${completed}/${total} ảnh thành công${failed > 0 ? ` (${failed} lỗi)` : ''}!`;
-    startBtn.disabled = false;
-    stopBtn.disabled = true;
-    isBatchRunning = false;
 }
 
 function stopBatchGeneration() {
@@ -886,7 +995,30 @@ function stopBatchGeneration() {
 
 document.addEventListener('DOMContentLoaded', () => {
     updatePromptCount();
+    const saved = {{ {'engine': flow_config.engine, 'model': flow_config.model, 'aspect': flow_config.aspect, 'concurrency': flow_config.concurrency}|tojson }};
+    const engine = document.getElementById('sel-engine');
+    if (saved.engine && Array.from(engine.options).some(option => option.value === saved.engine)) {
+        engine.value = saved.engine;
+    } else if (saved.engine) {
+        const unsupported = new Option('Nguồn đã lưu chưa được hỗ trợ: ' + saved.engine, saved.engine);
+        unsupported.disabled = true;
+        engine.add(unsupported);
+        engine.value = saved.engine;
+    }
     onEngineChange();
+    const model = document.getElementById('sel-model');
+    const savedModel = saved.engine === 'custom' && saved.model === 'default' ? '' : saved.model;
+    if (modelsForImageEngine(engine.value).length) {
+        if (savedModel) {
+            if (!Array.from(model.options).some(option => option.value === savedModel)) model.add(new Option(savedModel, savedModel));
+            model.value = savedModel;
+        } else if (engine.value === 'custom') {
+            model.value = '';
+        }
+    }
+    const aspect = document.getElementById('sel-aspect');
+    if (Array.from(aspect.options).some(option => option.value === saved.aspect)) aspect.value = saved.aspect;
+    document.getElementById('sel-concurrency').value = String(Math.min(4, Math.max(1, Number(saved.concurrency) || 1)));
 });
 </script>
 {% endblock %}

@@ -6,7 +6,7 @@
 <div class="space-y-5 max-w-3xl">
     <div>
         <h1 class="text-2xl font-bold tracking-tight text-[#1C1C1E]">Kết Nối Telegram (Bộ Thu Thập Kênh)</h1>
-        <p class="text-sm text-[#8A8A8E] mt-0.5">Tài khoản Telegram dùng để theo dõi 50–200+ kênh nguồn. Hệ thống tự tham gia các kênh trong mục Nguồn tin để nhận tin tức thời.</p>
+        <p class="text-sm text-[#8A8A8E] mt-0.5">Tài khoản Telegram dùng để đọc các kênh nguồn đã cấu hình. Để nhận tin tức thời hoặc đọc kênh riêng tư, tài khoản cần có quyền truy cập kênh đó.</p>
     </div>
 
     {% if message %}<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-700/50 text-emerald-700 text-sm">{{ message }}</div>{% endif %}
@@ -52,7 +52,7 @@
     <details class="glass-panel p-5 rounded-2xl text-sm" {{ 'open' if not api_configured else '' }}>
         <summary class="cursor-pointer text-base font-semibold text-[#1C1C1E]">⚙️ Cấu hình kết nối (API Telegram, bot)</summary>
         <div class="mt-4 grid md:grid-cols-2 gap-5">
-            <form method="POST" action="/setup/telegram-api" class="space-y-2">
+            <form method="POST" action="/settings/telegram/api" class="space-y-2">
                 <input type="hidden" name="next" value="/settings/telegram">
                 <p class="text-xs text-[#8A8A8E]">Lấy ở <a href="https://my.telegram.org" target="_blank" rel="noopener" class="text-blue-700 underline">my.telegram.org</a> → API development tools.</p>
                 <input name="api_id" required inputmode="numeric" placeholder="api_id" value="{{ api_id or '' }}" class="w-full px-3 py-2 rounded-xl bg-[#F2F2F7] border border-[#D9D9DE] text-[#1C1C1E]">
@@ -71,7 +71,7 @@
     </details>
 
     {% if not api_configured %}
-    {% elif st == 'not_authorized' or code_sent %}
+    {% elif st != 'running' or code_sent %}
     <div class="glass-panel p-5 rounded-2xl space-y-4">
         <h2 class="text-base font-semibold text-[#1C1C1E]">Đăng nhập tài khoản Telegram</h2>
         <p class="text-xs text-[#8A8A8E]">Nên dùng một tài khoản Telegram riêng cho tòa soạn (không dùng tài khoản cá nhân). Mỗi tài khoản tham gia tối đa ~500 kênh.</p>
@@ -105,9 +105,9 @@
     <div class="glass-panel p-5 rounded-2xl space-y-3">
         <div class="flex items-center justify-between gap-3">
             <div class="text-sm text-[#3C3C43]">
-                Hệ thống tự tham gia kênh mới mỗi 10 phút và quét lại toàn bộ mỗi giờ.
+                Bộ thu thập nhận tin mới từ các kênh tài khoản đã tham gia. Dùng nút bên cạnh để quét bù các tin gần đây trong kênh đã cấu hình.
                 {% if status.last_sync_summary %}
-                <div class="text-xs text-[#8A8A8E] mt-1">Lần đồng bộ gần nhất: +{{ status.last_sync_summary.joined }} kênh mới, {{ status.last_sync_summary.already }} đã có, {{ status.last_sync_summary.failed }} lỗi.</div>
+                <div class="text-xs text-[#8A8A8E] mt-1">Lần quét bù gần nhất: {{ status.last_sync_summary.channels }} kênh, +{{ status.last_sync_summary.new_posts }} tin, {{ status.last_sync_summary.failed }} kênh lỗi.</div>
                 {% endif %}
             </div>
             <form action="/settings/telegram/sync" method="POST">
@@ -123,7 +123,7 @@
         <p class="text-xs text-[#8A8A8E] mb-3">Thường do sai username, kênh đã bị xóa, link mời hết hạn, hoặc kênh riêng tư nhập dạng t.me/c/... (hãy nhập lại bằng link mời t.me/+...).</p>
         <ul class="text-xs divide-y divide-[#E5E5EA]">
             {% for s in error_sources %}
-            <li class="py-1.5 flex justify-between gap-2"><span class="text-[#1C1C1E] truncate">{{ s.title }} <span class="text-[#AEAEB2] font-mono">{{ s.url }}</span></span><span class="text-rose-700 flex-shrink-0">{{ s.error_count }} lỗi</span></li>
+            <li class="py-1.5 flex justify-between gap-2"><span class="text-[#1C1C1E] truncate">{{ s.title }} <span class="text-[#AEAEB2] font-mono">{{ s.url }}</span>{% if s.last_fetched_at %}<span class="block text-[10px] text-[#8A8A8E]">Quét gần nhất: {{ s.last_fetched_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</span>{% endif %}</span><span class="text-rose-700 flex-shrink-0">{{ s.error_count }} lỗi</span></li>
             {% endfor %}
         </ul>
         {% if status.last_sync_summary and status.last_sync_summary.errors %}

@@ -87,7 +87,7 @@ async def generate_ai_image(
 
     try:
         data = await ai_image.generate(req.prompt, req.aspect, topic_id=post.topic_id, engine=req.engine, model=req.model)
-        asset = studio_store.save_image(req.post_id, data)
+        asset = studio_store.save_image(req.post_id, data, kind="ai")
         return {"success": True, "asset": asset, "model": req.model or req.engine or "Flow"}
     except Exception as e:
         logger.error(f"AI image gen error: {e}")
@@ -120,7 +120,20 @@ async def suggest_image_prompt(
 
 @router.get("/templates")
 def get_templates(current_user: User = Depends(require_editor)):
-    return {"success": True, "templates": studio_store.list_templates()}
+    templates = studio_store.list_templates()
+    for template in templates:
+        template["can_delete"] = _can_delete_template(template, current_user)
+    return {"success": True, "templates": templates}
+
+
+def _can_delete_template(template: Dict[str, Any], user: User) -> bool:
+    if user.is_lead:
+        return True
+    creator_id = template.get("created_by_id")
+    if creator_id is not None:
+        return str(creator_id) == str(user.id)
+    creator_username = template.get("created_by_username")
+    return bool(creator_username and creator_username == user.username)
 
 
 @router.get("/templates/{template_id}")
@@ -135,14 +148,25 @@ def get_single_template(template_id: str, current_user: User = Depends(require_e
 @router.post("/templates")
 def create_template(req: TemplateRequest, current_user: User = Depends(require_editor)):
     try:
-        tid = studio_store.save_template(None, req.dict(), current_user.full_name or current_user.username)
-        return {"success": True, "template_id": tid}
+        data = req.model_dump()
+        data["created_by_id"] = current_user.id
+        data["created_by_username"] = current_user.username
+        tid = studio_store.save_template(None, data, current_user.full_name or current_user.username)
+        template = {"id": tid, **studio_store.get_template(tid)}
+        template["can_delete"] = True
+        return {"success": True, "template_id": tid, "template": template}
     except Exception as e:
         return _error(str(e))
 
 
 @router.delete("/templates/{template_id}")
 def delete_single_template(template_id: str, current_user: User = Depends(require_editor)):
+    try:
+        template = studio_store.get_template(template_id)
+    except Exception as e:
+        return _error(str(e), 404)
+    if not _can_delete_template(template, current_user):
+        return _error("Chỉ người tạo mẫu hoặc quản lý mới có thể xoá mẫu dùng chung.", 403)
     studio_store.delete_template(template_id)
     return {"success": True}
 

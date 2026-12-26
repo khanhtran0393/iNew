@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
+from app.version import VERSION, BUILD_ID, RUNTIME_VARIANT
 from app.resources import get_asset_path
 from app.init_db import init_db
 from app.services.licensing import evaluate_state, license_enforced
@@ -25,6 +26,9 @@ logger = logging.getLogger("inew")
 _background_tasks = []
 _bot_instance = None
 _dp_instance = None
+_bot_task = None
+_bot_lock = asyncio.Lock()
+_startup_complete = False
 
 
 async def outbox_worker_loop():
@@ -45,7 +49,7 @@ async def rss_sync_worker_loop():
     while True:
         try:
             from app.services.rss_collector import sync_all_rss_sources
-            await asyncio.to_thread(sync_all_rss_sources)
+            await asyncio.to_thread(sync_all_rss_sources, due_only=True)
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -53,34 +57,80 @@ async def rss_sync_worker_loop():
         await asyncio.sleep(300)
 
 
-async def start_bot():
+async def _stop_bot_unlocked():
+    global _bot_instance, _dp_instance, _bot_task
+    task, bot = _bot_task, _bot_instance
+    _bot_task = _bot_instance = _dp_instance = None
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    if bot is not None:
+        await bot.session.close()
+
+
+async def stop_bot():
+    async with _bot_lock:
+        await _stop_bot_unlocked()
+
+
+async def _start_bot_unlocked():
+    global _bot_instance, _dp_instance, _bot_task
     if not settings.TELEGRAM_BOT_TOKEN:
         logger.info("Chưa có token bot. Bỏ qua khởi động Telegram Bot.")
-        return
+        return {"ok": False, "state": "not_configured", "error": "Chưa cấu hình Bot Token."}
+    bot = None
     try:
         from aiogram import Bot, Dispatcher
         from app.services.telegram_bot import setup_bot_handlers
-        global _bot_instance, _dp_instance
         bot = Bot(token=settings.TELEGRAM_BOT_TOKEN)
         dp = Dispatcher()
         setup_bot_handlers(dp)
-        me = await bot.get_me()
+        me = await asyncio.wait_for(bot.get_me(), timeout=15)
         logger.info(f"Telegram Editorial Bot @{me.username} polling started.")
         _bot_instance = bot
         _dp_instance = dp
-        bot_task = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
-        _background_tasks.append(bot_task)
+        _bot_task = asyncio.create_task(dp.start_polling(bot, handle_signals=False), name="telegram_bot_polling")
+        _background_tasks.append(_bot_task)
+        return {"ok": True, "state": "running", "username": me.username}
     except Exception as e:
+        if bot is not None:
+            await bot.session.close()
+        _bot_instance = _dp_instance = _bot_task = None
         logger.error(f"Failed to start Telegram Bot: {e}")
+        return {"ok": False, "state": "error", "error": "Không khởi động được Bot; kiểm tra token và kết nối Telegram."}
+
+
+async def start_bot():
+    async with _bot_lock:
+        if _bot_task is not None and not _bot_task.done():
+            return {"ok": True, "state": "running"}
+        await _stop_bot_unlocked()
+        return await _start_bot_unlocked()
+
+
+async def restart_bot():
+    async with _bot_lock:
+        await _stop_bot_unlocked()
+        return await _start_bot_unlocked()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _startup_complete
+    _startup_complete = False
     # Startup
     logger.info(f"Starting {settings.APP_NAME} v{settings.VERSION}...")
     init_db()
     from app.services.runtime_config import apply_saved_config
     apply_saved_config()
+
+    from app.services.job_registry import recover_dead_owners, sync_history
+    from app.database import SessionLocal
+    with SessionLocal() as registry_db:
+        sync_history(registry_db)
+    from app.services.job_registry import mark_history_sync_completed
+    mark_history_sync_completed()
+    recover_dead_owners()
 
     try:
         from app.services.voice_studio import recover_pending_voice_jobs
@@ -88,10 +138,24 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Could not run voice job recovery: {e}")
 
+    try:
+        from app.services.auto_video_service import recover_pending_video_jobs
+        recovered = recover_pending_video_jobs()
+        logger.info("Recovered %d interrupted video jobs.", recovered)
+    except Exception as e:
+        logger.warning(f"Could not run video job recovery: {e}")
+
+    from app.services.lipsync_service import recover_pending_lipsync_jobs
+    logger.info("Recovered %d interrupted voice/video composition jobs.", recover_pending_lipsync_jobs())
+    from app.services.tasks import registry_worker_loop
+    _background_tasks.append(asyncio.create_task(registry_worker_loop(), name="job_ownership"))
+
     # Core background tasks
     _background_tasks.append(asyncio.create_task(outbox_worker_loop()))
     _background_tasks.append(asyncio.create_task(rss_sync_worker_loop()))
     _background_tasks.append(asyncio.create_task(start_bot()))
+    from app.services.updates import update_worker_loop
+    _background_tasks.append(asyncio.create_task(update_worker_loop(), name="update_metadata"))
 
     # Launch automated backend daemon workers
     try:
@@ -130,6 +194,13 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Could not initialize auto video worker: {e}")
 
     try:
+        from app.services.auto_publish_service import auto_publish_worker_loop
+        _background_tasks.append(asyncio.create_task(auto_publish_worker_loop()))
+        logger.info("Automatic publication worker loop initialized (disabled by default).")
+    except Exception as e:
+        logger.warning(f"Could not initialize auto publication worker: {e}")
+
+    try:
         from app.services.telegram_web_collector import telegram_web_worker_loop
         _background_tasks.append(asyncio.create_task(telegram_web_worker_loop()))
         logger.info("Public Telegram web channel collector loop initialized.")
@@ -151,20 +222,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Could not initialize telegram ingestion service: {e}")
 
+    _startup_complete = True
     yield
 
     # Shutdown
-    if _dp_instance:
-        try:
-            await _dp_instance.stop_polling()
-        except Exception:
-            pass
-    if _bot_instance:
-        try:
-            await _bot_instance.session.close()
-        except Exception:
-            pass
+    _startup_complete = False
+    await stop_bot()
     try:
+        from app.telegram_login import cancel_login
+        await cancel_login()
         from app.services.telegram_ingestion import ingestion_service
         await ingestion_service.stop()
     except Exception:
@@ -174,6 +240,12 @@ async def lifespan(app: FastAPI):
         t.cancel()
     if _background_tasks:
         await asyncio.gather(*_background_tasks, return_exceptions=True)
+    _background_tasks.clear()
+    from app.services.tasks import shutdown_tasks
+    remaining = await shutdown_tasks()
+    if not remaining:
+        from app.services.tasks import close_sync_worker_loop
+        await asyncio.to_thread(close_sync_worker_loop, 5)
     logger.info("Shutdown completed.")
 
 
@@ -249,9 +321,27 @@ def health_live():
     return {"status": "ok"}
 
 
+@app.get("/health/info")
+def health_info():
+    return {
+        "status": "ok", "app": "iNew", "one_click_flow": True,
+        "version": VERSION, "build_id": BUILD_ID,
+        "runtime_variant": RUNTIME_VARIANT,
+    }
+
+
 @app.get("/health/ready")
 def health_ready():
-    return {"status": "ready"}
+    if not _startup_complete:
+        return JSONResponse(status_code=503, content={"status": "starting"})
+    try:
+        from sqlalchemy import text
+        from app.database import engine
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
+    return {"status": "ready", "database": "ok"}
 
 
 # Import and register routers
@@ -267,6 +357,7 @@ def _include_routes():
     from app.web.routes.videos import router as videos_router
     from app.web.routes.lipsync import router as lipsync_router
     from app.web.routes.studio import router as studio_router
+    from app.web.routes.one_click import router as one_click_router
     from app.web.routes.users import router as users_router
     from app.web.routes.topics import router as topics_router
     from app.web.routes.audit import router as audit_router
@@ -274,6 +365,8 @@ def _include_routes():
     from app.web.routes.setup_routes import router as setup_router
     from app.web.routes.system_routes import router as system_router
     from app.web.routes.image_studio import router as image_studio_router
+    from app.web.routes.jobs import router as jobs_router
+    from app.web.routes.readiness import router as readiness_router
 
     app.include_router(auth_router)
     app.include_router(dashboard_router)
@@ -286,6 +379,7 @@ def _include_routes():
     app.include_router(videos_router)
     app.include_router(lipsync_router)
     app.include_router(studio_router)
+    app.include_router(one_click_router)
     app.include_router(image_studio_router)
     app.include_router(users_router)
     app.include_router(topics_router)
@@ -293,6 +387,8 @@ def _include_routes():
     app.include_router(benchmark_router)
     app.include_router(setup_router)
     app.include_router(system_router)
+    app.include_router(jobs_router)
+    app.include_router(readiness_router)
 
 try:
     _include_routes()

@@ -31,6 +31,8 @@ def setup_page(request: Request, db: Session = Depends(get_db)):
     bot_configured = bool(bot_row or settings.TELEGRAM_BOT_TOKEN)
 
     from app.services.telegram_ingestion import ingestion_service
+    from app.telegram_login import get_login_status
+    login_status = get_login_status()
     tg_state = "running" if ingestion_service.is_connected() else "not_authorized"
 
     return templates.TemplateResponse("setup.html", {
@@ -41,8 +43,8 @@ def setup_page(request: Request, db: Session = Depends(get_db)):
         "tg_state": tg_state,
         "bot_configured": bot_configured,
         "public_base_url": base_url_row.value if base_url_row else "",
-        "code_sent": False,
-        "awaiting_password": False,
+        "code_sent": login_status["code_sent"],
+        "awaiting_password": login_status["need_password"],
     })
 
 
@@ -82,7 +84,7 @@ def setup_admin(
 
 
 @router.post("/telegram-api")
-def setup_telegram_api(
+async def setup_telegram_api(
     api_id: str = Form(...),
     api_hash: str = Form(...),
     next: str = Form("/setup"),
@@ -92,6 +94,9 @@ def setup_telegram_api(
     user = get_current_user_optional(request, db) if request else None
     if setup_completed() and (not user or not getattr(user, "is_admin", False)):
         raise HTTPException(status_code=403, detail="Setup already completed")
+    api_id, api_hash = api_id.strip(), api_hash.strip()
+    if not api_id.isdigit() or int(api_id) <= 0 or not api_hash:
+        raise HTTPException(400, "API ID phải là số nguyên dương và API Hash không được trống")
     for key, val in [("telegram_api_id", api_id.strip()), ("telegram_api_hash", api_hash.strip())]:
         row = db.query(AppSetting).filter_by(key=key).first()
         if not row:
@@ -101,6 +106,10 @@ def setup_telegram_api(
     db.commit()
     settings.TELEGRAM_API_ID = api_id.strip()
     settings.TELEGRAM_API_HASH = api_hash.strip()
+    from app.telegram_login import cancel_login
+    from app.services.telegram_ingestion import ingestion_service
+    await cancel_login()
+    await ingestion_service.restart()
     return RedirectResponse(url=f"{next}?ok=%C4%90%C3%A3+l%C6%B0u+c%E1%BA%A5u+h%C3%ACnh+API+Telegram", status_code=303)
 
 
@@ -115,7 +124,7 @@ async def setup_telegram_code(
         raise HTTPException(status_code=403, detail="Setup already completed")
     api_id_row = db.query(AppSetting).filter_by(key="telegram_api_id").first()
     api_hash_row = db.query(AppSetting).filter_by(key="telegram_api_hash").first()
-    api_id = int(api_id_row.value) if api_id_row else int(settings.TELEGRAM_API_ID or 0)
+    api_id = api_id_row.value if api_id_row else (settings.TELEGRAM_API_ID or "")
     api_hash = api_hash_row.value if api_hash_row else (settings.TELEGRAM_API_HASH or "")
 
     if not api_id or not api_hash:
@@ -144,7 +153,7 @@ async def setup_telegram_login(
 
 
 @router.post("/bot")
-def setup_bot(
+async def setup_bot(
     bot_token: str = Form(...),
     public_base_url: Optional[str] = Form(""),
     next: str = Form("/setup"),
@@ -162,7 +171,14 @@ def setup_bot(
             row.value = val
     db.commit()
     settings.TELEGRAM_BOT_TOKEN = bot_token.strip()
-    return RedirectResponse(url=f"{next}?ok=%C4%90%C3%A3+k%E1%BA%BFt+n%E1%BB%91i+Bot+th%C3%A0nh+c%C3%B4ng", status_code=303)
+    if public_base_url:
+        settings.PUBLIC_BASE_URL = public_base_url.strip()
+    from app.main import restart_bot
+    from urllib.parse import urlencode
+    result = await restart_bot()
+    feedback = {"ok": "Đã lưu cấu hình và khởi động Bot."} if result.get("ok") else {"err": "Đã lưu cấu hình. " + result.get("error", "Bot chưa hoạt động.")}
+    destination = next if next.startswith("/") and not next.startswith("//") else "/setup"
+    return RedirectResponse(url=destination + "?" + urlencode(feedback), status_code=303)
 
 
 @router.post("/finish")

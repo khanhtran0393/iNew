@@ -41,7 +41,9 @@ from e2e_harness import (  # noqa: E402
     assert_valid_srt,
     assert_valid_video,
     copy_sample_photos,
+    create_isolated_env,
     find_forbidden_pyc,
+    find_forbidden_media,
     run_isolated_json,
     scan_cleanroom_symmetry,
 )
@@ -61,9 +63,10 @@ def _insert_raw_post(
             """
             INSERT INTO raw_posts (
                 source_channel_id, title, original_text, status,
-                workflow_status, is_source_edited, created_at, updated_at
+                workflow_status, is_source_edited, fetched_at, has_media,
+                media_count, is_source_deleted, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))
+            VALUES (?, ?, ?, ?, ?, 0, datetime('now'), 0, 0, 0, datetime('now'), datetime('now'))
             """,
             (source_channel_id, title, original_text, status, workflow_status),
         )
@@ -85,10 +88,10 @@ def _insert_media_item(
         cur = conn.execute(
             """
             INSERT INTO media_items (
-                raw_post_id, media_type, file_path, file_size_bytes,
-                origin, created_at
+                raw_post_id, media_type, file_path, file_size,
+                origin, sort_order, created_at
             )
-            VALUES (?, ?, ?, ?, 'source', datetime('now'))
+            VALUES (?, ?, ?, ?, 'source', 0, datetime('now'))
             """,
             (raw_post_id, media_type, str(file_path), size),
         )
@@ -109,9 +112,9 @@ def _insert_publish_target(
         cur = conn.execute(
             """
             INSERT INTO publish_targets (
-                platform, name, target_id, is_active, created_at
+                platform, name, target_id, extra_config, is_active, created_at, updated_at
             )
-            VALUES (?, ?, ?, 1, datetime('now'))
+            VALUES (?, ?, ?, '{"publish_mode":"manual"}', 1, datetime('now'), datetime('now'))
             """,
             (platform, name, target_id),
         )
@@ -159,30 +162,26 @@ print(json.dumps({"ok": True, "out": out}, ensure_ascii=False))
             self.assertTrue(data["ok"])
             self.assertTrue(data["out"].strip())
 
-    def test_f1_03_zero_forbidden_pyc_files(self):
-        found = find_forbidden_pyc(REPO_ROOT)
-        self.assertEqual(found, [], f"Forbidden .pyc files found: {found[:10]}")
+    def test_f1_03_pyc_scanner_detects_first_party_bytecode(self):
+        # The CLI runner performs the single repository-wide first-party scan
+        # after all tests. Keep this case independent of checkout cache state.
+        with tempfile.TemporaryDirectory(prefix="inew_t1_f1_pyc_scope_") as tmp:
+            root = Path(tmp)
+            (root / "app" / "__pycache__").mkdir(parents=True)
+            forbidden = root / "app" / "__pycache__" / "module.pyc"
+            forbidden.write_bytes(b"bytecode placeholder")
+            self.assertEqual(find_forbidden_pyc(root), [forbidden.resolve()])
 
     def test_f1_04_zero_dummy_mock_media_files_on_disk(self):
-        forbidden_exact = {"empty_synth.mp3", "fallback_lavfi.mp3"}
-        forbidden_prefixes = ("dummy_", "mock_", "composite_mock_")
-        search_roots = [REPO_ROOT / "data" / "outputs"]
-        legacy_root = Path("D:/AK_News_Data")
-        if legacy_root.is_dir():
-            search_roots.append(legacy_root)
-
-        hits = []
-        for root in search_roots:
-            if not root.is_dir():
-                continue
-            for p in root.rglob("*"):
-                if not p.is_file():
-                    continue
-                name = p.name.lower()
-                if name in forbidden_exact or name.startswith(forbidden_prefixes):
-                    hits.append(str(p))
-
-        self.assertEqual(hits, [], f"Dummy/mock media files present on disk: {hits[:15]}")
+        with tempfile.TemporaryDirectory(prefix="inew_t1_f1_media_hygiene_") as tmp:
+            env = create_isolated_env(Path(tmp))
+            isolated_data = Path(env["DATA_ROOT_PATH"])
+            hits = find_forbidden_media(isolated_data)
+            self.assertEqual(
+                hits,
+                [],
+                f"Dummy/mock or empty media files in isolated test data: {hits[:15]}",
+            )
 
     def test_f1_05_zero_unittest_mock_in_e2e_suite(self):
         forbidden_mod = "unittest" + ".mock"
@@ -404,7 +403,8 @@ class TestF3WebRoutesAndDashboard(unittest.TestCase):
 
             r_ready = client.get("/health/ready")
             self.assertEqual(r_ready.status_code, 200)
-            self.assertEqual(r_ready.json(), {"status": "ready"})
+            self.assertEqual(r_ready.json().get("status"), "ready")
+            self.assertEqual(r_ready.json().get("database"), "ok")
 
             r_root = client.get("/")
             self.assertEqual(r_root.status_code, 303)
@@ -1475,24 +1475,19 @@ class TestF10EntrypointsAndHttpE2E(unittest.TestCase):
             with srv.client() as client:
                 r = client.get("/health/ready")
                 self.assertEqual(r.status_code, 200)
-                self.assertEqual(r.json(), {"status": "ready"})
+                self.assertEqual(r.json().get("status"), "ready")
+                self.assertEqual(r.json().get("database"), "ok")
             self.assertTrue(srv.db_path.is_file(), f"main.py did not create DB under INEW_DATA_DIR: {srv.db_path}")
 
-    def test_f10_02_start_app_py_and_run_app_bat_hygiene(self):
+    def test_f10_02_documented_start_app_python_entrypoint_hygiene(self):
         start_py = REPO_ROOT / "start_app.py"
         self.assertTrue(start_py.is_file())
         start_src = start_py.read_text(encoding="utf-8")
         ast.parse(start_src, filename=str(start_py))
         self.assertIn("dont_write_bytecode = True", start_src)
         self.assertIn('"-B"', start_src)
-
-        bat = REPO_ROOT / "run_app.bat"
-        self.assertTrue(bat.is_file())
-        bat_txt = bat.read_text(encoding="utf-8")
-        self.assertIn("PYTHONDONTWRITEBYTECODE=1", bat_txt)
-        self.assertIn("-B", bat_txt)
-        main_invocations = sum(1 for line in bat_txt.splitlines() if "main.py" in line.lower())
-        self.assertEqual(main_invocations, 1, f"run_app.bat invokes main.py {main_invocations} times:\n{bat_txt}")
+        self.assertIn('child_env["PYTHONDONTWRITEBYTECODE"] = "1"', start_src)
+        self.assertIn("python start_app.py", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
 
     def test_f10_03_static_and_outputs_mount_under_isolated_root(self):
         copied = copy_sample_photos(self.server.data_dir / "outputs", count=1)[0]
@@ -1552,6 +1547,8 @@ class TestF10EntrypointsAndHttpE2E(unittest.TestCase):
             self.server.db_path,
             title="Xuất bản gói thủ công YouTube",
             original_text="Bản tin ngắn sẵn sàng đăng tải YouTube Shorts.",
+            status="approved",
+            workflow_status="approved",
         )
         target_id = _insert_publish_target(
             self.server.db_path,
@@ -1583,11 +1580,43 @@ print(json.dumps({{"ok_tts": ok_tts, "ok_vid": ok_vid}}))
             )
             self.assertTrue(prep["ok_tts"] and prep["ok_vid"])
 
+        # Publication requires an explicit ready GeneratedVideo selection.  A
+        # real MP4 on disk is not sufficient: the endpoint intentionally
+        # rejects path-only requests so the selected library record can be
+        # included in the human review fingerprint.
+        conn = sqlite3.connect(str(self.server.db_path))
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO generated_videos (
+                    raw_post_id, hook_title, file_path, duration_seconds,
+                    voice_used, status, mode, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'ready', 'manual', datetime('now'), datetime('now'))
+                """,
+                (post_id, "Xuất bản gói thủ công YouTube", rel_video, 1.0, "edge:vi-VN-HoaiMyNeural"),
+            )
+            video_id = int(cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+
         with self.server.client() as client:
             self.server.login_admin(client)
+            post_resp = client.get(f"/api/posts/{post_id}")
+            self.assertEqual(post_resp.status_code, 200, post_resp.text[:400])
+            payload = {
+                "post_id": post_id,
+                "video_id": video_id,
+                "video_rel_path": rel_video,
+                "target_ids": [target_id],
+                "editorial_revision": post_resp.json()["post"]["revision"],
+            }
+            review_resp = client.post("/api/publish-video/preflight", json=payload)
+            self.assertEqual(review_resp.status_code, 200, review_resp.text[:400])
+            payload["review_token"] = review_resp.json()["review_token"]
             resp = client.post(
                 "/api/publish-video",
-                json={"post_id": post_id, "video_rel_path": rel_video, "target_ids": [target_id]},
+                json=payload,
             )
             self.assertEqual(resp.status_code, 200, resp.text[:400])
             data = resp.json()

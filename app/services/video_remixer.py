@@ -55,10 +55,10 @@ def generate_srt_subtitles(text_script: str, total_duration: float, srt_path: Pa
     sec_per_chunk = total_duration / max(1, len(chunks))
 
     def format_time(seconds: float) -> str:
-        h = int(seconds // 3600)
-        m = int((seconds % 3600) // 60)
-        s = int(seconds % 60)
-        ms = int(round((seconds - int(seconds)) * 1000))
+        total_ms = max(0, round(seconds * 1000))
+        total_s, ms = divmod(total_ms, 1000)
+        h, remainder = divmod(total_s, 3600)
+        m, s = divmod(remainder, 60)
         return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
     lines = []
@@ -108,9 +108,9 @@ def _local_media_paths(post: RawPost) -> Tuple[Optional[str], List[str]]:
                 p = p2
         if p.is_file():
             if item.media_type == MediaType.VIDEO and not local_video:
-                local_video = str(p)
+                local_video = str(p.resolve())
             elif item.media_type == MediaType.PHOTO:
-                local_photos.append(str(p))
+                local_photos.append(str(p.resolve()))
     return local_video, local_photos
 
 
@@ -120,7 +120,8 @@ async def execute_smart_video_remix(
     language: str = "vi",
     burn_subtitles: bool = True,
     aspect_ratio: str = "9:16",
-    voice_key: Optional[str] = None
+    voice_key: Optional[str] = None,
+    record_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     db = SessionLocal()
     try:
@@ -129,8 +130,11 @@ async def execute_smart_video_remix(
             return {"ok": False, "success": False, "error": "Không tìm thấy bài viết."}
 
         local_video, local_photos = _local_media_paths(post)
-        hook_title = post.title or "Tin tức mới"
-        voiceover_text = post.resolved_text or hook_title
+        script_data = script_data or {}
+        hook_title = script_data.get("hook_title") or post.title or "Tin tức mới"
+        voiceover_text = script_data.get("voiceover") or post.resolved_text or hook_title
+        # Release the read transaction before network synthesis and rendering.
+        db.close()
 
         dims_map = {
             "9:16": (1080, 1920),
@@ -153,7 +157,6 @@ async def execute_smart_video_remix(
         final_mp4 = out_dir / "remix.mp4"
 
         # Voiceover audio & subtitles
-        audio_path = out_dir / "voiceover.mp3"
         from app.services.voice_studio import clean_voiceover_script
         clean_speech = clean_voiceover_script(voiceover_text)
         if not clean_speech.strip():
@@ -161,14 +164,30 @@ async def execute_smart_video_remix(
         max_chars = getattr(settings, "VOICE_MAX_TEXT_CHARS", 10000)
         clean_speech = clean_speech[:max_chars]
 
-        try:
-            from app.services.voice_studio import synthesize_to_file
-            voice = voice_key or video_languages.default_voice_for(language)
-            await synthesize_to_file(clean_speech, voice, audio_path)
-            total_duration = get_media_duration_seconds(str(audio_path))
-        except Exception as e:
-            logger.warning(f"Voiceover synthesis fallback: {e}")
-            total_duration = 10.0
+        voice = voice_key or video_languages.default_voice_for(language)
+        audio_fingerprint = __import__("hashlib").sha256(
+            f"{voice}:{clean_speech}".encode("utf-8")
+        ).hexdigest()[:16]
+        audio_path = out_dir / f"voiceover_{audio_fingerprint}.mp3"
+        from app.services.voice_studio import _verify_audio_file, synthesize_to_file
+        audio_valid = False
+        if audio_path.is_file():
+            audio_valid, _, _ = _verify_audio_file(audio_path)
+        if not audio_valid:
+            audio_path.unlink(missing_ok=True)
+            try:
+                ok_tts = await synthesize_to_file(clean_speech, voice, audio_path, raise_on_error=True)
+            except Exception as e:
+                logger.warning(f"Voiceover synthesis failed: {e}")
+                return {"ok": False, "success": False, "error": f"Lỗi tổng hợp giọng đọc: {e}"}
+            if not ok_tts:
+                return {"ok": False, "success": False, "error": "Không thể tổng hợp giọng đọc. Hãy kiểm tra giọng và thử lại."}
+            audio_valid, _, _ = _verify_audio_file(audio_path)
+            if not audio_valid:
+                return {"ok": False, "success": False, "error": "File giọng đọc không vượt qua kiểm tra hợp lệ."}
+        total_duration = get_media_duration_seconds(str(audio_path))
+        if total_duration <= 0:
+            return {"ok": False, "success": False, "error": "File giọng đọc không có thời lượng hợp lệ."}
 
         srt_path = out_dir / "subtitles.srt"
         generate_srt_subtitles(clean_speech, total_duration, srt_path)
@@ -234,12 +253,13 @@ async def execute_smart_video_remix(
                     fb_cmd = [
                         proc.FFMPEG_BIN, "-y",
                         "-loop", "1", "-i", bg_input,
-                        "-t", "3",
+                        "-i", str(audio_path),
                         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-shortest",
                         str(final_mp4)
                     ]
-                    await proc.run_process_async(fb_cmd, cwd=str(out_dir), timeout=60.0)
+                    ret, stdout, stderr = await proc.run_process_async(fb_cmd, cwd=str(out_dir), timeout=300.0)
         except Exception as fe:
             logger.warning(f"FFmpeg execution fallback error: {fe}")
             if bg_input and os.path.exists(bg_input):
@@ -247,16 +267,17 @@ async def execute_smart_video_remix(
                     fb_cmd = [
                         proc.FFMPEG_BIN, "-y",
                         "-loop", "1", "-i", bg_input,
-                        "-t", "3",
+                        "-i", str(audio_path),
                         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-shortest",
                         str(final_mp4)
                     ]
-                    await proc.run_process_async(fb_cmd, cwd=str(out_dir), timeout=60.0)
+                    ret, stdout, stderr = await proc.run_process_async(fb_cmd, cwd=str(out_dir), timeout=300.0)
                 except Exception:
                     pass
 
-        if not final_mp4.exists() or final_mp4.stat().st_size == 0:
+        if ret != 0 or not final_mp4.exists() or final_mp4.stat().st_size == 0:
             if final_mp4.exists():
                 try:
                     final_mp4.unlink()
@@ -272,8 +293,14 @@ async def execute_smart_video_remix(
 
         # Update or record into GeneratedVideo table
         from app.models import GeneratedVideo
+        db = SessionLocal()
         try:
-            rec = db.query(GeneratedVideo).filter_by(raw_post_id=post_id).first()
+            if record_id is not None:
+                rec = db.query(GeneratedVideo).filter_by(id=record_id, raw_post_id=post_id).first()
+                if not rec:
+                    raise RuntimeError("Không tìm thấy tác vụ video đang xử lý")
+            else:
+                rec = db.query(GeneratedVideo).filter_by(raw_post_id=post_id).order_by(GeneratedVideo.id.desc()).first()
             if not rec:
                 rec = GeneratedVideo(
                     raw_post_id=post_id,
@@ -289,10 +316,15 @@ async def execute_smart_video_remix(
                 rec.output_path = rel_path
                 rec.duration_seconds = total_duration
                 rec.status = "ready"
+            rec.error_message = None
+            rec.voice_used = voice
             db.commit()
+            db.refresh(rec)
+            video_id = rec.id
         except Exception as e_db:
             db.rollback()
             logger.error(f"Error saving GeneratedVideo record in remixer: {e_db}")
+            return {"ok": False, "success": False, "error": f"Không lưu được video: {e_db}"}
 
         from urllib.parse import quote
         v_url = f"/media/download?path={quote(str(rel_path))}"
@@ -300,6 +332,7 @@ async def execute_smart_video_remix(
         return {
             "ok": True,
             "success": True,
+            "video_id": video_id,
             "file_path": str(final_mp4),
             "video_path": str(final_mp4),
             "video_rel": rel_path,

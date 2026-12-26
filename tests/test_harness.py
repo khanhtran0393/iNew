@@ -18,7 +18,9 @@ import io
 import time
 import json
 import shutil
+import subprocess
 import tempfile
+import uuid
 import asyncio
 import hashlib
 from typing import Dict, Any, List, Optional, Generator, Tuple
@@ -30,6 +32,22 @@ from PIL import Image
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+
+
+def _portable_mkdtemp(suffix=None, prefix=None, dir=None):
+    """tempfile.mkdtemp that works where 0700 directories are not writable."""
+    base = dir or tempfile.gettempdir()
+    for _ in range(100):
+        name = os.path.join(base, (prefix or "tmp") + uuid.uuid4().hex[:8] + (suffix or ""))
+        try:
+            os.makedirs(name, exist_ok=False)
+            return name
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"could not create a temporary directory in {base}")
+
+
+tempfile.mkdtemp = _portable_mkdtemp
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, Session, joinedload
@@ -93,17 +111,34 @@ class IsolatedDatabaseHarness:
     """Manages an isolated temporary SQLite database configured with WAL mode."""
 
     def __init__(self, seed: bool = True):
-        self.temp_dir = tempfile.mkdtemp(prefix="inew_test_db_")
-        self.db_path = Path(self.temp_dir) / "test_ak_news.db"
+        # Some sandboxes refuse SQLite writes in the system temp dir, so the
+        # isolated database lives under the project's own scratch folder.
+        scratch_root = ROOT_DIR / ".tmp_test"
+        scratch_root.mkdir(exist_ok=True)
+        scratch_id = uuid.uuid4().hex
+        self.data_root = scratch_root / f"inew_test_data_{os.getpid()}_{scratch_id}"
+        self.data_root.mkdir(parents=True, exist_ok=False)
+        # SQLite cannot open files inside freshly created subdirectories on
+        # this machine, so the database is a flat, uniquely named file.
+        db_file = scratch_root / f"inew_test_db_{os.getpid()}_{scratch_id}.db"
+        self.temp_dir = str(db_file)
+        self.db_path = db_file
         self.db_url = f"sqlite:///{self.db_path}"
         self.engine = None
         self.orig_engine = app_db.engine
         self.orig_bind = getattr(app_db.SessionLocal, "kw", {}).get("bind") or app_db.engine
         self.orig_db_url = settings.DATABASE_URL
+        self.orig_data_root = settings.DATA_ROOT_PATH
+        from app.services import ai_key_router
+        self.ai_key_router = ai_key_router
+        with ai_key_router._COOLDOWN_LOCK:
+            self.orig_ai_key_cooldown = dict(ai_key_router._KEY_COOLDOWN)
+            ai_key_router._KEY_COOLDOWN.clear()
         self._setup(seed=seed)
 
     def _setup(self, seed: bool = True) -> None:
         settings.DATABASE_URL = self.db_url
+        settings.DATA_ROOT_PATH = self.data_root
         self.engine = create_engine(
             self.db_url,
             connect_args={"check_same_thread": False, "timeout": 60},
@@ -244,8 +279,20 @@ class IsolatedDatabaseHarness:
         except Exception:
             pass
         settings.DATABASE_URL = self.orig_db_url
+        settings.DATA_ROOT_PATH = self.orig_data_root
+        with self.ai_key_router._COOLDOWN_LOCK:
+            self.ai_key_router._KEY_COOLDOWN.clear()
+            self.ai_key_router._KEY_COOLDOWN.update(self.orig_ai_key_cooldown)
         try:
-            shutil.rmtree(self.temp_dir, ignore_errors=True)
+            if os.path.isdir(self.temp_dir):
+                shutil.rmtree(self.temp_dir, ignore_errors=True)
+            elif os.path.exists(self.temp_dir):
+                os.remove(self.temp_dir)
+        except Exception:
+            pass
+        try:
+            if os.path.isdir(self.data_root):
+                shutil.rmtree(self.data_root, ignore_errors=True)
         except Exception:
             pass
         try:
@@ -265,9 +312,10 @@ class MockOfflineTTS:
         b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     ) * 8
 
-    def __init__(self):
+    def __init__(self, duration: float = 1.0):
         self._patcher_save = None
         self.calls = []
+        self.duration = max(0.1, float(duration))
 
     def start(self):
         calls_ref = self.calls
@@ -276,7 +324,17 @@ class MockOfflineTTS:
             calls_ref.append({"text": getattr(self_comm, "text", ""), "voice": getattr(self_comm, "voice", "")})
             out_p = Path(output_path)
             out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_bytes(MockOfflineTTS.VALID_MP3_FRAME)
+            from app.services.proc import FFMPEG_BIN
+            res = subprocess.run(
+                [
+                    FFMPEG_BIN, "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"sine=frequency=440:duration={self.duration:.3f}",
+                    "-b:a", "128k", str(out_p),
+                ],
+                capture_output=True, timeout=60,
+            )
+            if res.returncode != 0 or not out_p.is_file() or out_p.stat().st_size == 0:
+                out_p.write_bytes(MockOfflineTTS.VALID_MP3_FRAME)
 
         self._patcher_save = patch("edge_tts.Communicate.save", new=fake_save)
         self._patcher_save.start()

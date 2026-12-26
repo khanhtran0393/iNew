@@ -108,3 +108,11 @@ Thumbs.db
 scratch/
 *.bak
 provenance_*.txt
+
+.mlai/
+.task-backups/
+.tmp_test/
+_run_data/
+.pytest_cache/
+models/
+output/

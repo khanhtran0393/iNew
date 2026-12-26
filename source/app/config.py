@@ -5,10 +5,12 @@ sys.dont_write_bytecode = True
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
 import secrets
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, ClassVar
 from urllib.parse import unquote
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from app.version import VERSION as RELEASE_VERSION
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LEGACY_DATA_ROOT = Path("D:\\AK_News_Data")
@@ -16,6 +18,14 @@ LEGACY_DATA_ROOT = Path("D:\\AK_News_Data")
 
 def get_default_data_root() -> Path:
     """Determine default data root depending on OS drive availability."""
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        # Keep an existing installation's database/media together. A clean
+        # install must not create writable data beside an EXE in Program Files.
+        for existing in (PROJECT_ROOT / "data", LEGACY_DATA_ROOT, Path("C:\\AK_News_Data")):
+            if (existing / "ak_news.db").is_file():
+                return existing
+        local_app_data = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return local_app_data / "iNew" / "data"
     if os.name == "nt":
         if os.path.exists("D:\\"):
             return Path("D:\\AK_News_Data")
@@ -32,8 +42,9 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "iNew - Hệ Thống Tin Tức Đa Nền Tảng"
-    APP_VERSION: str = "1.0.0"
-    VERSION: str = "1.0.0"
+    # Release identity belongs to the installed code, not a retained .env file.
+    APP_VERSION: ClassVar[str] = RELEASE_VERSION
+    VERSION: ClassVar[str] = RELEASE_VERSION
     APP_ENV: str = "production"
     DEBUG: bool = False
 
@@ -237,6 +248,10 @@ def _ensure_secret_key(settings: Settings) -> None:
 
 
 settings = Settings()
+if getattr(sys, "frozen", False) and "DATABASE_URL" not in settings.model_fields_set:
+    # Explicit environment/.env database locations retain their original meaning.
+    # Only an unconfigured packaged install receives the writable default.
+    settings.DATABASE_URL = "sqlite:///" + (settings.data_dir / "ak_news.db").resolve().as_posix()
 _ensure_secret_key(settings)
 
 
@@ -322,6 +337,22 @@ def _is_allowed_media_target(root: Path, cand: Path) -> bool:
     return False
 
 
+@lru_cache(maxsize=32)
+def _resolved_media_roots(configured_root: str, project_root: str, cwd_root: str, legacy_root: str) -> tuple[Path, ...]:
+    """Normalize trusted roots once, rather than once for every library item."""
+    roots = []
+    for raw in (configured_root, project_root, cwd_root, legacy_root):
+        if not raw:
+            continue
+        try:
+            root = Path(raw).resolve()
+        except (OSError, ValueError):
+            continue
+        if root not in roots:
+            roots.append(root)
+    return tuple(roots)
+
+
 def resolve_media_path(
     raw_path: str,
     *,
@@ -331,32 +362,25 @@ def resolve_media_path(
     """Safely resolve a relative or absolute media path across authoritative data roots."""
     if not raw_path or not isinstance(raw_path, str):
         return None
+    # Most collected media still has a remote URL. It cannot name a local
+    # file and must never trigger filesystem work for every trusted root.
+    if raw_path.lstrip().lower().startswith(("http://", "https://")):
+        return None
     if has_path_traversal(raw_path):
         return None
 
     decoded = _decode_path_str(raw_path)
     if not decoded:
         return None
-
-    allowed_roots: List[Path] = []
-    candidate_roots: List[Path] = [settings.data_dir, PROJECT_ROOT / "data"]
-    cwd_data = Path("data")
-    if cwd_data.exists():
-        candidate_roots.append(cwd_data)
-    for root in candidate_roots:
-        try:
-            r = root.resolve()
-            if r not in allowed_roots:
-                allowed_roots.append(r)
-        except Exception:
-            pass
-    if allow_legacy_root and os.name == "nt" and LEGACY_DATA_ROOT.exists():
-        try:
-            r = LEGACY_DATA_ROOT.resolve()
-            if r not in allowed_roots:
-                allowed_roots.append(r)
-        except Exception:
-            pass
+    if "://" in decoded:
+        return None
+    configured = settings.DATA_ROOT_PATH or get_default_data_root()
+    if not Path(configured).is_absolute():
+        configured = PROJECT_ROOT / configured
+    allowed_roots = _resolved_media_roots(
+        str(configured), str(PROJECT_ROOT / "data"), str(Path("data").absolute()),
+        str(LEGACY_DATA_ROOT) if allow_legacy_root and os.name == "nt" else "",
+    )
 
     p_raw = Path(decoded)
     if p_raw.is_absolute():

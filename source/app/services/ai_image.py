@@ -1,8 +1,12 @@
 import os
+import asyncio
+import hashlib
 import re
 import json
 import base64
 import logging
+import tempfile
+import threading
 from typing import Dict, List, Optional, Tuple, Any
 from pathlib import Path
 import httpx
@@ -30,11 +34,24 @@ DEFAULT_MODELS = {
 GEMINI_API_REVISION = "2026-05-20"
 ASPECTS = ("9:16", "16:9", "1:1", "4:5", "3:4", "4:3", "21:9", "9:16_4k", "16:9_4k", "1:1_2k")
 TIMEOUT_S = 60
+_IMAGE_SLOTS = threading.BoundedSemaphore(2)
 PROMPT_SUFFIX = "\n\nYêu cầu: ảnh minh hoạ cho bản tin video, không chứa chữ, không logo, không watermark, không vẽ khuôn mặt nhận ra được của người thật."
 
 
 class ImageAIError(Exception):
     pass
+
+
+class ImageJobError(ImageAIError):
+    """An accepted provider job must not trigger another provider or model."""
+
+
+class ImageJobPendingError(ImageJobError):
+    """Keep the receipt so retry can resume polling or image download."""
+
+
+class ImageJobTerminalError(ImageJobError):
+    """The provider finished with a failed or blocked result."""
 
 
 def is_image_model(name: str) -> bool:
@@ -109,7 +126,105 @@ async def _gemini(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
     raise LLMError("Gemini không trả về ảnh.")
 
 
-async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: str, aspect: str, base_url: str = "") -> bytes:
+def _image_job_fingerprint(api_key: str, root: str, body: dict) -> str:
+    request = {"base_url": root, "model": body["model"], "prompt": body["prompt"],
+               "size": body["size"], "account": hashlib.sha256(api_key.encode("utf-8")).hexdigest()}
+    return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _save_image_job(path: Optional[Path], fingerprint: str, job_id: str, status: str) -> None:
+    if path is None:
+        return
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Persist the accepted job before the first wait. Retrying must poll it,
+    # including after a timeout, cancellation, download error or app restart.
+    payload = {"version": 1, "request_fingerprint": fingerprint, "job_id": job_id, "status": status}
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+async def _openai_image_bytes(client: httpx.AsyncClient, data: dict) -> bytes:
+    items = data.get("data", [])
+    if items:
+        if items[0].get("b64_json"):
+            return base64.b64decode(items[0]["b64_json"])
+        if items[0].get("url"):
+            img_resp = await client.get(items[0]["url"], timeout=TIMEOUT_S)
+            if img_resp.status_code == 200:
+                return img_resp.content
+            raise LLMError(f"Không tải được ảnh đã tạo: HTTP {img_resp.status_code}")
+    raise LLMError("OpenAI không trả về ảnh.")
+
+
+async def _xkiro_image_job(client: httpx.AsyncClient, api_key: str, root: str,
+                           headers: dict, body: dict, job_path: Optional[Path], context: dict) -> dict:
+    fingerprint = _image_job_fingerprint(api_key, root, body)
+    job_id = None
+    if job_path is not None and Path(job_path).exists():
+        try:
+            cached = json.loads(Path(job_path).read_text(encoding="utf-8"))
+            if not isinstance(cached, dict):
+                raise ValueError("trạng thái không phải đối tượng")
+            if cached.get("request_fingerprint") == fingerprint and cached.get("status") != "failed":
+                job_id = cached.get("job_id")
+                if not isinstance(job_id, str) or not job_id.strip():
+                    raise ValueError("thiếu mã tác vụ")
+        except (OSError, ValueError, TypeError) as exc:
+            raise ImageAIError("Không đọc được trạng thái tác vụ ảnh XKiro đã lưu; giữ đầu ra để kiểm tra trước khi tạo lại") from exc
+    if job_id:
+        context["job_id"] = job_id
+        logger.info("Resuming XKiro image job %s", job_id)
+    else:
+        response = await client.post(f"{root}/images/generations", headers=headers, json=body, timeout=TIMEOUT_S)
+        if response.status_code not in (200, 202):
+            if _refusal(response.text):
+                raise ImageAIError("XKiro từ chối vẽ ảnh này theo bộ lọc nội dung; hãy kiểm tra mô tả.")
+            raise LLMError(f"XKiro error {response.status_code}: {response.text}")
+        data = response.json()
+        # Some compatible deployments can still return a completed image inline.
+        if data.get("data") and not data.get("id"):
+            return data
+        job_id = data.get("id")
+        if not isinstance(job_id, str) or not job_id.strip():
+            raise ImageAIError("XKiro nhận yêu cầu nhưng không trả mã tác vụ ảnh")
+        context["job_id"] = job_id
+        _save_image_job(job_path, fingerprint, job_id, str(data.get("status") or "processing"))
+        logger.info("Accepted XKiro image job %s", job_id)
+
+    job_url = f"{root}/images/generations/{urllib.parse.quote(job_id, safe='')}"
+    wait_seconds = 2.0
+    while True:
+        await asyncio.sleep(wait_seconds)
+        response = await client.get(job_url, headers=headers, timeout=TIMEOUT_S)
+        if response.status_code != 200:
+            raise ImageJobPendingError(f"XKiro job {job_id}: HTTP {response.status_code}; tác vụ đã được giữ để Thử lại")
+        data = response.json()
+        status = str(data.get("status") or "").lower()
+        _save_image_job(job_path, fingerprint, job_id, status)
+        if status == "succeeded":
+            return data
+        if status in ("failed", "blocked"):
+            error = data.get("error") or {}
+            message = str(error.get("message") or status) if isinstance(error, dict) else str(error)
+            code = str(error.get("code") or status) if isinstance(error, dict) else status
+            raise ImageJobTerminalError(f"XKiro job {job_id}: {status} ({code}): {message}")
+        if status not in ("processing", "pending", "queued"):
+            raise ImageJobPendingError(f"XKiro job {job_id}: trạng thái không hợp lệ {status!r}; giữ tác vụ để kiểm tra")
+        wait_seconds = min(10.0, wait_seconds * 1.5)
+
+
+async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: str, aspect: str,
+                  base_url: str = "", response_format: str = "b64_json", *,
+                  async_job: bool = False, job_path: Optional[Path] = None) -> bytes:
     root = (base_url or "https://api.openai.com/v1").rstrip("/")
     url = f"{root}/images/generations"
     headers = {
@@ -134,25 +249,32 @@ async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
         "prompt": prompt + PROMPT_SUFFIX,
         "size": size,
         "n": 1,
-        "response_format": "b64_json"
+        "response_format": response_format
     }
+    if async_job:
+        context = {}
+        try:
+            # The budget includes submission, backoff, polling and image download.
+            async with asyncio.timeout(300):
+                data = await _xkiro_image_job(client, api_key, root, headers, body, job_path, context)
+                return await _openai_image_bytes(client, data)
+        except ImageJobError:
+            raise
+        except TimeoutError as exc:
+            if context.get("job_id"):
+                raise ImageJobPendingError(f"XKiro job {context['job_id']}: hết thời gian chờ ảnh sau 300 giây; mã tác vụ đã giữ để Thử lại mà không tạo lại") from exc
+            raise
+        except Exception as exc:
+            if context.get("job_id"):
+                raise ImageJobPendingError(f"XKiro job {context['job_id']}: kết nối hoặc tải ảnh gián đoạn ({type(exc).__name__}); tác vụ đã giữ để Thử lại mà không tạo lại") from exc
+            raise
     resp = await client.post(url, headers=headers, json=body, timeout=TIMEOUT_S)
     if resp.status_code != 200:
         if _refusal(resp.text):
             raise ImageAIError("AI từ chối vẽ ảnh này (bộ lọc an toàn của OpenAI). Hãy đổi mô tả.")
         raise LLMError(f"OpenAI error {resp.status_code}: {resp.text}")
 
-    data = resp.json()
-    items = data.get("data", [])
-    if items:
-        if items[0].get("b64_json"):
-            return base64.b64decode(items[0]["b64_json"])
-        if items[0].get("url"):
-            img_url = items[0]["url"]
-            img_resp = await client.get(img_url, timeout=TIMEOUT_S)
-            if img_resp.status_code == 200:
-                return img_resp.content
-    raise LLMError("OpenAI không trả về ảnh.")
+    return await _openai_image_bytes(client, resp.json())
 
 
 async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, prompt: str, aspect: str, base_url: str = "") -> bytes:
@@ -222,7 +344,9 @@ async def generate_standard(
     aspect: str = "9:16",
     topic_id: Optional[int] = None,
     engine: Optional[str] = None,
-    model: Optional[str] = None
+    model: Optional[str] = None,
+    strict: bool = False,
+    job_path: Optional[Path] = None,
 ) -> bytes:
     """Standard image generation across configured providers (Kira, xKiro, Gemini, OpenAI, Pollinations)."""
     target_engine = (engine or "").lower().strip()
@@ -265,21 +389,29 @@ async def generate_standard(
             or os.environ.get("XKIRO_API_KEY")
             or getattr(settings, "XKIRO_API_KEY", "")
         )
+        # Preserve the connection's URL, model, priority and usage identity.
+        # Copying only its secret silently sent custom connections to another host.
         if not xkiro_key:
-            db_cands = resolve_candidates(TASK, topic_id=topic_id)
-            for c in db_cands:
-                if c.get("provider") == "xkiro" and c.get("api_key"):
-                    xkiro_key = c.get("api_key")
-                    break
-        if not xkiro_key:
+            for candidate in resolve_candidates(TASK, topic_id=topic_id):
+                provider_name = str(candidate.get("provider") or "").strip().lower()
+                candidate_host = urllib.parse.urlsplit(str(candidate.get("base_url") or "")).hostname or ""
+                is_xkiro_endpoint = (candidate_host == "xkiro.com" or candidate_host.endswith(".xkiro.com"))
+                if candidate.get("api_key") and (provider_name == "xkiro" or
+                                                      (provider_name == "custom" and is_xkiro_endpoint)):
+                    configured = dict(candidate)
+                    configured["provider"] = "xkiro"
+                    if model:
+                        configured["models"] = [model]
+                    candidates.append(configured)
+        if not xkiro_key and not candidates:
             logger.warning("Chưa có API Key cho xKiro (api.xkiro.com). Tự động fallback sang các engine khả dụng khác.")
-        else:
+        elif xkiro_key:
             candidates.append({
                 "key_id": 0,
                 "provider": "xkiro",
                 "api_key": xkiro_key,
                 "models": [model] if model else DEFAULT_MODELS["xkiro"],
-                "base_url": "https://api.xkiro.com/v1"
+                "base_url": flow_cfg.get("xkiro_base_url") or "https://api.xkiro.com/v1"
             })
 
     elif target_engine == "pollinations":
@@ -356,7 +488,7 @@ async def generate_standard(
             })
 
     # Ensure resilient fallback chain: always include Pollinations as free resilient fallback
-    if not any(c.get("provider") == "pollinations" for c in candidates):
+    if not strict and not any(c.get("provider") == "pollinations" for c in candidates):
         candidates.append({
             "key_id": 0,
             "provider": "pollinations",
@@ -392,7 +524,12 @@ async def generate_standard(
                             b_url = "https://api.xkiro.com/v1"
                         elif provider == "openrouter" and not b_url:
                             b_url = "https://openrouter.ai/api/v1"
-                        data = await _openai(client, api_key, m, prompt, aspect, b_url)
+                        if provider == "xkiro":
+                            data = await _openai(client, api_key, m, prompt, aspect, b_url,
+                                response_format="url", async_job=True,
+                                **({"job_path": job_path} if job_path is not None else {}))
+                        else:
+                            data = await _openai(client, api_key, m, prompt, aspect, b_url)
                     elif provider == "pollinations":
                         data = await _pollinations(client, api_key, m, prompt, aspect, base_url)
                     else:
@@ -400,15 +537,20 @@ async def generate_standard(
                     if validate_image_bytes(data):
                         record_key_usage(key_id, success=True)
                         return data
+                    if provider == "xkiro":
+                        raise ImageJobPendingError("XKiro đã nhận tác vụ nhưng tệp tải về chưa phải ảnh hợp lệ; giữ mã tác vụ để tải lại")
                     errors.append(f"{provider}/{m}: invalid image bytes received")
                     record_key_usage(key_id, success=False)
+                except ImageJobError:
+                    # Poll/download retries must stay with this accepted job.
+                    raise
                 except Exception as e:
                     errors.append(f"{provider}/{m}: {e}")
                     record_key_usage(key_id, success=False)
                     continue
 
         # Fallback to other available providers if target engine failed
-        if target_engine and target_engine != "pollinations":
+        if not strict and target_engine and target_engine != "pollinations":
             logger.warning(f"Initial image candidates for '{target_engine}' failed. Trying fallbacks...")
             fallback_cands = []
             if settings.GEMINI_API_KEY and target_engine != "gemini":
@@ -451,12 +593,14 @@ async def generate_standard(
     raise ImageAIError(f"Không tạo được ảnh: {' | '.join(errors[-3:])}")
 
 
-async def generate(
+async def _generate_selected(
     prompt: str,
     aspect: str = "9:16",
     topic_id: Optional[int] = None,
     engine: Optional[str] = None,
-    model: Optional[str] = None
+    model: Optional[str] = None,
+    strict: bool = False,
+    job_path: Optional[Path] = None,
 ) -> bytes:
     prompt = prompt.strip()
     if not prompt:
@@ -475,17 +619,35 @@ async def generate(
                 target_model = model or fcfg.get("model") or "GEM_PIX_2"
                 try:
                     logger.info(f"Generating image via Google Flow pipeline (model={target_model})...")
-                    return await generate_flow_image(prompt, aspect=aspect, model=target_model)
+                    return await generate_flow_image(prompt, aspect=aspect, model=target_model, **({"strict": True} if strict else {}))
                 except Exception as fe:
+                    if strict:
+                        raise ImageAIError(f"Google Flow: {fe}") from fe
                     logger.warning(f"Google Flow image generation error: {fe}, falling back to standard providers...")
             elif engine == "flow":
                 raise ImageAIError("Chưa có tài khoản Google Flow nào được kích hoạt để tạo ảnh.")
     except ImageAIError:
         raise
     except Exception as e:
+        if strict:
+            raise ImageAIError(str(e)) from e
         logger.debug(f"Flow engine check: {e}")
 
-    return await generate_standard(prompt, aspect=aspect, topic_id=topic_id, engine=engine, model=model)
+    return await generate_standard(prompt, aspect=aspect, topic_id=topic_id, engine=engine, model=model, strict=strict,
+                                   **({"job_path": job_path} if job_path is not None else {}))
+
+
+async def generate(prompt: str, aspect: str = "9:16", topic_id: Optional[int] = None,
+                   engine: Optional[str] = None, model: Optional[str] = None,
+                   strict: bool = False, job_path: Optional[Path] = None) -> bytes:
+    # Shared across request loops; waiting never blocks the event loop and a
+    # cancelled waiter cannot consume a slot after it has gone away.
+    while not _IMAGE_SLOTS.acquire(blocking=False):
+        await asyncio.sleep(0.1)
+    try:
+        return await _generate_selected(prompt, aspect, topic_id, engine, model, strict, job_path)
+    finally:
+        _IMAGE_SLOTS.release()
 
 
 async def generate_image(
@@ -493,11 +655,15 @@ async def generate_image(
     output_path: Any,
     aspect: str = "9:16",
     engine: Optional[str] = None,
-    model: Optional[str] = None
+    model: Optional[str] = None,
+    strict: bool = False,
 ) -> bool:
     """Generate image and save to disk. Returns True on success."""
     try:
-        data = await generate(prompt, aspect=aspect, engine=engine, model=model)
+        job_options = {}
+        if str(engine or "").strip().lower() == "xkiro":
+            job_options["job_path"] = Path(str(output_path) + ".xkiro-job.json")
+        data = await generate(prompt, aspect=aspect, engine=engine, model=model, strict=strict, **job_options)
         if not validate_image_bytes(data):
             logger.warning("generate_image: data failed magic bytes validation")
             return False
@@ -506,5 +672,7 @@ async def generate_image(
         out_p.write_bytes(data)
         return True
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"generate_image failed: {e}")
         return False

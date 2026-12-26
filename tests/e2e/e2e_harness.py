@@ -46,15 +46,21 @@ _DATA_SUBDIRS = (
     "edited_media",
 )
 
-_FORBIDDEN_PYC_SKIP_DIRS = {
-    ".venv",
-    ".git",
-    "build",
-    "dist",
-    "iNew.exe_extracted",
-    "_disasm",
-    ".agents",
-}
+_FIRST_PARTY_CODE_ROOTS = (
+    "app",
+    "tests",
+    "scripts_reconstruct",
+    "vieneu",
+    "sea_g2p",
+    "vieneu_utils",
+    "source/app",
+    "source/vieneu",
+    "source/sea_g2p",
+    "source/vieneu_utils",
+)
+_FORBIDDEN_MEDIA_TOKENS = ("mock", "dummy", "empty_synth", "fallback_lavfi")
+_MEDIA_FILE_EXTENSIONS = {".mp4", ".mp3", ".png", ".jpg", ".jpeg", ".wav"}
+_ISOLATED_MEDIA_HYGIENE_FAILURES: set[str] = set()
 
 _SRT_TIMESTAMP_RE = re.compile(
     r"^\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}"
@@ -88,6 +94,12 @@ def create_isolated_env(
     root = Path(temp_dir).resolve()
     data_dir = root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
+    # Keep any interpreter that ignores ``-B`` from placing caches beside
+    # first-party modules. The normal E2E commands still use ``-B`` and
+    # ``PYTHONDONTWRITEBYTECODE``; this additional child-process guard gives
+    # every isolated server/subprocess a disposable cache location.
+    pycache_prefix = root / ".pycache"
+    pycache_prefix.mkdir(parents=True, exist_ok=True)
     for sub in _DATA_SUBDIRS:
         (data_dir / sub).mkdir(parents=True, exist_ok=True)
 
@@ -107,6 +119,7 @@ def create_isolated_env(
         {
             "PYTHONPATH": str(REPO_ROOT),
             "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPYCACHEPREFIX": str(pycache_prefix),
             "PYTHONUTF8": "1",
             "DATA_ROOT_PATH": str(data_dir),
             "DATABASE_URL": f"sqlite:///{dst_db.as_posix()}",
@@ -197,7 +210,7 @@ def run_isolated_python(
     root.mkdir(parents=True, exist_ok=True)
     env = create_isolated_env(root, copy_db=copy_db, extra_env=extra_env)
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    return subprocess.run(
+    result = subprocess.run(
         [str(VENV_PYTHON), "-B", "-c", snippet],
         cwd=str(root),
         env=env,
@@ -208,6 +221,8 @@ def run_isolated_python(
         timeout=timeout,
         creationflags=creationflags,
     )
+    _record_isolated_media_hygiene(Path(env["DATA_ROOT_PATH"]))
+    return result
 
 
 def run_isolated_json(
@@ -426,6 +441,7 @@ class IsolatedServer:
             self._terminate_process()
         finally:
             self._close_logs()
+            _record_isolated_media_hygiene(self.data_dir)
             if self._owns_temp_dir and self._temp_dir_obj is not None:
                 # Windows may hold SQLite WAL -shm handles briefly after process exit
                 deadline = time.monotonic() + 3.0
@@ -736,12 +752,103 @@ def scan_cleanroom_symmetry(
 
 
 def find_forbidden_pyc(root: Path = REPO_ROOT) -> list[Path]:
-    """Recursively find any `.pyc` files under `root`, skipping build/venv/extraction dirs."""
-    scan_root = Path(root)
-    found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(scan_root):
-        dirnames[:] = [d for d in dirnames if d not in _FORBIDDEN_PYC_SKIP_DIRS]
-        for fname in filenames:
-            if fname.lower().endswith(".pyc"):
-                found.append(Path(dirpath) / fname)
+    """Find bytecode in first-party source roots and at the project root.
+
+    A repository checkout may contain vendored Python packages and generated
+    output trees. Those are not first-party source and should not make this
+    clean-room gate fail. A small temporary tree with an ``app`` directory is
+    still supported for focused tests of this helper.
+    """
+    scan_root = Path(root).resolve()
+    found: set[Path] = set()
+    for relative in _FIRST_PARTY_CODE_ROOTS:
+        code_root = scan_root / Path(relative)
+        if code_root.is_dir():
+            found.update(path.resolve() for path in code_root.rglob("*.pyc"))
+
+    # Root-level modules and their interpreter cache are first-party too.
+    found.update(path.resolve() for path in scan_root.glob("*.pyc"))
+    root_cache = scan_root / "__pycache__"
+    if root_cache.is_dir():
+        found.update(path.resolve() for path in root_cache.rglob("*.pyc"))
     return sorted(found)
+
+
+def purge_first_party_bytecode(root: Path = REPO_ROOT) -> list[Path]:
+    """Remove pre-existing first-party bytecode before an E2E run.
+
+    Only ``*.pyc`` files below the declared first-party roots (and the
+    project-root cache) are removed. The end-of-run ``find_forbidden_pyc``
+    check remains unchanged, so bytecode created during this run is still a
+    clean-room failure.
+    """
+    scan_root = Path(root).resolve()
+    removed: set[Path] = set()
+
+    def purge_cache(cache_dir: Path) -> None:
+        if not cache_dir.is_dir():
+            return
+        for pyc in cache_dir.rglob("*.pyc"):
+            resolved = pyc.resolve()
+            pyc.unlink(missing_ok=True)
+            removed.add(resolved)
+        # Do not delete unrelated files from a cache directory. Remove only
+        # directories made empty by deleting their bytecode files.
+        for directory in sorted(cache_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if directory.is_dir():
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+        try:
+            cache_dir.rmdir()
+        except OSError:
+            pass
+
+    for relative in _FIRST_PARTY_CODE_ROOTS:
+        code_root = scan_root / Path(relative)
+        if not code_root.is_dir():
+            continue
+        for cache_dir in sorted(code_root.rglob("__pycache__"), key=lambda p: len(p.parts), reverse=True):
+            purge_cache(cache_dir)
+        for pyc in code_root.rglob("*.pyc"):
+            resolved = pyc.resolve()
+            pyc.unlink(missing_ok=True)
+            removed.add(resolved)
+
+    root_cache = scan_root / "__pycache__"
+    purge_cache(root_cache)
+    for pyc in scan_root.glob("*.pyc"):
+        resolved = pyc.resolve()
+        pyc.unlink(missing_ok=True)
+        removed.add(resolved)
+    return sorted(removed)
+
+
+def find_forbidden_media(data_root: Path) -> list[Path]:
+    """Find mock/dummy-named or empty media in one isolated app data root."""
+    root = Path(data_root)
+    if not root.is_dir():
+        return []
+    bad: list[Path] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        lower_name = path.name.lower()
+        if any(token in lower_name for token in _FORBIDDEN_MEDIA_TOKENS):
+            bad.append(path)
+        elif path.suffix.lower() in _MEDIA_FILE_EXTENSIONS and path.stat().st_size == 0:
+            bad.append(path)
+    return sorted(bad)
+
+
+def _record_isolated_media_hygiene(data_root: Path) -> None:
+    """Record hygiene findings before an isolated test data root is removed."""
+    _ISOLATED_MEDIA_HYGIENE_FAILURES.update(
+        str(path) for path in find_forbidden_media(data_root)
+    )
+
+
+def isolated_media_hygiene_failures() -> list[str]:
+    """Return artifacts found in isolated data roots during this E2E run."""
+    return sorted(_ISOLATED_MEDIA_HYGIENE_FAILURES)

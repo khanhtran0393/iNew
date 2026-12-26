@@ -10,8 +10,9 @@ from fastapi import Request, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db, SessionLocal
-from app.models import User, RoleSlug
+from app.models import AppSetting, User, RoleSlug
 from app.init_db import hash_password, verify_password
+from app.services.passwords import PASSWORD_CHANGED_PREFIX
 
 SESSION_TTL_SECONDS = 7 * 86400
 
@@ -90,20 +91,28 @@ def _get_signing_keys() -> List[str]:
     return [k for k in keys if k and k not in RETIRED_KEYS]
 
 
-def create_session_token(user_id: int, ttl_seconds: int = SESSION_TTL_SECONDS) -> str:
+def _password_fingerprint(user_id: int, password_hash: str, signing_key: str) -> str:
+    message = f"inew-password-session\0{user_id}\0{password_hash}".encode("utf-8")
+    return hmac.new(signing_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def create_session_token(user_id: int, ttl_seconds: int = SESSION_TTL_SECONDS,
+                         *, password_hash: Optional[str] = None) -> str:
     now = int(time.time())
     payload = {
         "uid": user_id,
         "iat": now,
         "exp": now + ttl_seconds
     }
-    payload_bytes = json.dumps(payload, separators=(',', ':')).encode("utf-8")
     keys = _get_signing_keys()
+    if password_hash is not None:
+        payload["pwd"] = _password_fingerprint(user_id, password_hash, keys[0])
+    payload_bytes = json.dumps(payload, separators=(',', ':')).encode("utf-8")
     sig = hmac.new(keys[0].encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
     return f"{base64.urlsafe_b64encode(payload_bytes).decode('utf-8')}.{sig}"
 
 
-def verify_session_token(token: str) -> Optional[int]:
+def _verified_session_payload(token: str) -> Optional[Dict[str, Any]]:
     if not token or "." not in token:
         return None
     try:
@@ -143,14 +152,21 @@ def verify_session_token(token: str) -> Optional[int]:
             return None
 
         data = json.loads(payload_bytes.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
         # Validate expiration timestamp (exp)
         exp = data.get("exp")
         if exp is not None and time.time() > float(exp):
             return None
 
-        return data.get("uid")
+        return data
     except Exception:
         return None
+
+
+def verify_session_token(token: str) -> Optional[int]:
+    payload = _verified_session_payload(token)
+    return payload.get("uid") if payload else None
 
 
 def get_current_user_optional(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
@@ -164,11 +180,22 @@ def get_current_user_optional(request: Request, db: Session = Depends(get_db)) -
         elif request.headers.get("x-session-token"):
             token = request.headers.get("x-session-token", "").strip()
 
-    uid = verify_session_token(token)
+    payload = _verified_session_payload(token)
+    uid = payload.get("uid") if payload else None
     if not uid:
         return None
     user = db.query(User).filter(User.id == uid).first()
     if not user or not getattr(user, "is_active", True):
+        return None
+    fingerprint = payload.get("pwd")
+    if fingerprint is not None:
+        if not isinstance(fingerprint, str) or not fingerprint.isascii() or not any(
+            hmac.compare_digest(fingerprint, _password_fingerprint(user.id, user.password_hash, key))
+            for key in _get_signing_keys()
+        ):
+            return None
+    elif db.get(AppSetting, PASSWORD_CHANGED_PREFIX + str(user.id)) is not None:
+        # Preserve existing sessions only until this account changes its password.
         return None
     return user
 
@@ -219,7 +246,7 @@ def user_is_admin(user: User) -> bool:
 
 
 def set_session_cookie(response, user):
-    token = create_session_token(user.id)
+    token = create_session_token(user.id, password_hash=user.password_hash)
     response.set_cookie(
         "inew_session",
         token,

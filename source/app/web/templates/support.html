@@ -14,7 +14,7 @@
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white font-bold">1</span>
             <div class="flex-1 space-y-2">
                 <h2 class="text-base font-bold text-[#1C1C1E]">Tải nhật ký lỗi</h2>
-                <p class="text-sm text-[#3C3C43] leading-relaxed">File .zip gồm nhật ký hoạt động gần nhất và thông tin phiên bản, hệ điều hành. Mọi mật khẩu, token và key kích hoạt đều đã được ẩn.</p>
+                <p class="text-sm text-[#3C3C43] leading-relaxed">File .zip gồm phần cuối nhật ký gần nhất và thông tin phiên bản, hệ điều hành. App che thông tin đăng nhập đã cấu hình và các dạng khóa nhận diện được. Hãy xem lại gói trước khi gửi.</p>
                 {% if current_user.role and current_user.role.slug == 'admin' %}
                 <a href="/support/diagnostics.zip" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold">⬇ Tải nhật ký lỗi</a>
                 {% else %}
@@ -27,11 +27,19 @@
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white font-bold">2</span>
             <div class="flex-1 space-y-2">
                 <h2 class="text-base font-bold text-[#1C1C1E]">Gửi lỗi cho tác giả</h2>
-                <p class="text-sm text-[#3C3C43] leading-relaxed">Telegram sẽ mở bot iNew. Gửi file nhật ký vừa tải, kèm vài dòng mô tả: bạn đang làm gì thì gặp lỗi, lỗi hiện ra thế nào (có ảnh chụp màn hình càng tốt). Tác giả sẽ phản hồi bạn ngay trong Telegram.</p>
-                <a href="https://t.me/{{ key_bot }}?start=support" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#229ED9] hover:opacity-90 text-white text-sm font-semibold">
+                {% set support_bot = (key_bot or '')|trim %}
+                {% set support_bot = support_bot[1:] if support_bot.startswith('@') else support_bot %}
+                {% set bot_chars = namespace(valid=true) %}
+                {% for ch in support_bot %}{% if ch not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' %}{% set bot_chars.valid = false %}{% endif %}{% endfor %}
+                {% if bot_chars.valid and 5 <= support_bot|length <= 32 %}
+                <p class="text-sm text-[#3C3C43] leading-relaxed">Mở địa chỉ hỗ trợ đã được cấu hình. Gửi file nhật ký vừa tải, kèm mô tả thao tác và lỗi bạn gặp.</p>
+                <a href="https://t.me/{{ support_bot }}?start=support" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#229ED9] hover:opacity-90 text-white text-sm font-semibold">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 4L3 11l6 2 2 6 3-4 5 4z"/></svg>
                     Gửi lỗi cho tác giả
                 </a>
+                {% else %}
+                <p class="text-sm text-amber-700">Bản cài đặt chưa có địa chỉ Telegram hỗ trợ hợp lệ. Bạn vẫn có thể tải nhật ký ở bước 1 và dùng kênh liên hệ do tác giả cung cấp.</p>
+                {% endif %}
             </div>
         </div>
     </section>

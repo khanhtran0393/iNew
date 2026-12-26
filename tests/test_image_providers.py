@@ -10,8 +10,6 @@ from io import BytesIO
 from unittest.mock import patch, AsyncMock
 from pathlib import Path
 from PIL import Image
-from starlette.testclient import TestClient
-from sqlalchemy.orm import joinedload
 
 ROOT_DIR = Path(r"d:\iNew")
 if str(ROOT_DIR) not in sys.path:
@@ -19,9 +17,8 @@ if str(ROOT_DIR) not in sys.path:
 
 from app.main import app
 from app.services import ai_image
-from app.database import SessionLocal
-from app.models import User
-from app.web.auth import get_current_user, require_editor, require_admin
+from app.web.auth import get_current_user, get_current_user_optional
+from tests.test_harness import IsolatedDatabaseHarness, create_test_client
 
 def get_valid_png_bytes() -> bytes:
     buf = BytesIO()
@@ -31,29 +28,16 @@ def get_valid_png_bytes() -> bytes:
 class TestImageProviders(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        def mock_user():
-            db = SessionLocal()
-            try:
-                u = db.query(User).options(joinedload(User.role)).filter_by(id=1).first()
-                if u and u.role:
-                    _ = u.role.slug
-                return u
-            finally:
-                db.close()
-
-        app.dependency_overrides[get_current_user] = mock_user
-        app.dependency_overrides[require_editor] = mock_user
-        app.dependency_overrides[require_admin] = mock_user
-        cls.client = TestClient(app, raise_server_exceptions=True)
+        cls.harness = IsolatedDatabaseHarness()
+        cls.post = cls.harness.create_post(title="Image provider test post")
+        cls.client = create_test_client(cls.harness)
+        admin_override = app.dependency_overrides[get_current_user]
+        app.dependency_overrides[get_current_user_optional] = admin_override
 
     @classmethod
     def tearDownClass(cls):
-        app.dependency_overrides.clear()
-        try:
-            from app.database import engine
-            engine.dispose()
-        except Exception:
-            pass
+        cls.client.close()
+        cls.harness.teardown()
 
     def test_image_providers_and_default_models(self):
         """Xác minh các provider flow, kira, xkiro đã được đăng ký trong IMAGE_PROVIDERS và DEFAULT_MODELS"""
@@ -75,6 +59,36 @@ class TestImageProviders(unittest.TestCase):
         for p in ("flow", "xkiro", "kira", "pollinations", "gemini", "openai"):
             self.assertIn(f'value="{p}"', html, f"Thiếu option '{p}' trong select ai-engine của video_editor.html!")
         print("  [✓] Giao diện Video Studio: Đã bổ sung đầy đủ các tùy chọn engine tạo ảnh.")
+
+    def test_xkiro_engine_uses_explicit_custom_account_at_xkiro_endpoint(self):
+        from app.models import AiApiKey, AiTaskRoute
+        from app.services.security_crypto import encrypt_secret
+
+        with self.harness.session_scope() as db:
+            key = AiApiKey(
+                provider="custom", label="xkiro-image-route",
+                api_key_encrypted=encrypt_secret("test-xkiro-image-key"),
+                base_url="https://xkiro.com/v1", model="sensenova/sensenova-u1.5-lite",
+                purpose="rewrite", is_active=True,
+            )
+            db.add(key)
+            db.flush()
+            db.add(AiTaskRoute(task_code="image_gen", ai_key_id=key.id,
+                               provider="custom", model=key.model))
+
+        import asyncio
+        image_bytes = get_valid_png_bytes()
+        with patch("app.services.ai_image._openai", new_callable=AsyncMock) as image_request:
+            image_request.return_value = image_bytes
+            result = asyncio.run(ai_image.generate_standard(
+                "Editorial illustration", aspect="9:16", engine="xkiro",
+                model="sensenova/sensenova-u1.5-lite", strict=True,
+            ))
+
+        self.assertEqual(result, image_bytes)
+        self.assertEqual(image_request.await_args.args[1], "test-xkiro-image-key")
+        self.assertEqual(image_request.await_args.args[5], "https://xkiro.com/v1")
+        self.assertTrue(image_request.await_args.kwargs["async_job"])
 
     def test_image_studio_template_contains_all_providers(self):
         """Xác minh giao diện /image-studio chứa đầy đủ các nguồn tạo ảnh"""
@@ -114,7 +128,7 @@ class TestImageProviders(unittest.TestCase):
             mock_gen.return_value = valid_png
 
             resp = self.client.post("/api/studio/ai-image", json={
-                "post_id": 5646,
+                "post_id": self.post.id,
                 "prompt": "Radar không lưu ban đêm",
                 "aspect": "9:16",
                 "engine": "kira",

@@ -1,10 +1,10 @@
 # SPECIFICATION (SPEC.md): iNew - Hệ Thống Tin Tức Đa Nền Tảng
 > **Phương pháp luận:** Spec-Driven Reverse Engineering (Quy trình 4 Bước Khép Kín Chuẩn REA v80)  
-> **Mục tiêu gốc:** `iNew_Original_Frozen.exe` (PyInstaller 312 MB CArchive / Windows x64) & `iNew-Setup-1.0.6.exe`  
+> **Mục tiêu gốc đã xác minh:** EXE native Nuitka x64 (312.895.488 byte) từ `iNew-Setup-1.0.6.exe`; không có PyInstaller CArchive/PYZ.
 > **Thư mục Tái cấu trúc:** `d:\iNew\app` & `d:\iNew\source\app`  
-> **Thời điểm cập nhật đặc tả:** 2026-11-22  
-> **Trạng thái:** Tái tạo sạch 100% (Clean-Room Source Reconstruction), Zero-Bytecode Residual, Parity 100% (68/68 Modules)  
-> **Chứng chỉ Phòng sạch:** REA Clean-Room Compliance Certificate v79 (Purity Score: 100/100, Violations: 0)  
+> **Thời điểm cập nhật kiểm chứng:** 2026-12-06.
+> **Trạng thái:** đặc tả lịch sử; chưa chứng minh tương đương chức năng toàn bộ với bản native gốc. Không dùng các tuyên bố 100% trong tài liệu cũ làm kết quả kiểm thử.
+> **Nguồn kiểm kê hiện hành:** `app/models.py`, mã route thực tế và báo cáo `output/integration-1.0.6/baseline/BASELINE_AUDIT.md`. Phần mô tả phía dưới được giữ làm tài liệu lịch sử; danh sách bảng và hành vi cần đối chiếu với schema thực trước khi sử dụng.
 
 ---
 
@@ -213,10 +213,10 @@ Xử lý triệt để định dạng Markdown lồng nhau từ AI:
 
 ## 6. BỘ TRÌNH KHỞI CHẠY ĐỘC LẬP (LAUNCHERS)
 
-Hệ thống được trang bị bộ khởi chạy 1-Click:
-1. **`iNew.exe` & `iNew_Original_Frozen_Launcher.exe`**: Trình thực thi Windows Subsystem GUI độc lập (không chớp màn hình đen console), nhúng Logo gốc của ứng dụng (`app.ico`), tự động kết nối môi trường Python 3.13 venv và chạy server.
-2. **`run_app.bat`**: File batch dự phòng hỗ trợ khởi chạy thủ công từ terminal khi cần debug.
-3. **`start_app.py`**: Trình khởi chạy Python thông minh có khả năng tự kiểm tra socket cổng 8000 và tự động mở trình duyệt web khi backend sẵn sàng.
+Hệ thống có hai đường khởi chạy được hỗ trợ:
+1. **`iNew.exe`** trong bản cài đặt tích hợp: launcher GUI cạnh `iNewRuntime.exe`; xác minh đúng build đang phục vụ trước khi mở trình duyệt và không dừng một tiến trình khác.
+2. **`start_app.py`** khi chạy từ source: khởi chạy backend bằng Python và kiểm tra `/health/info` trước khi báo server sẵn sàng.
+3. Hai đường khởi chạy dùng `INEW_PORT` (ưu tiên) hoặc `PORT`, mặc định là `8000`.
 
 ---
 

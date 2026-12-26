@@ -1,6 +1,9 @@
 import time
 import logging
 import httpx
+import json
+from urllib.parse import urlencode, urlsplit
+from sqlalchemy.exc import SQLAlchemyError
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
@@ -18,6 +21,7 @@ from app.services.llm_providers import PROVIDERS, complete
 from app.services.auto_video_service import get_auto_video_config, set_auto_video_config
 from app.services.desktop import currently_lan, set_allow_lan, lan_addresses, request_restart
 from app.services.updates import check_for_updates, get_cached_update_info
+from app.services.publish_platforms import PUBLISH_PLATFORMS, get_publish_target_metadata, validate_target_fields
 from app.telegram_login import send_code_request, verify_login_code
 
 router = APIRouter(prefix="", tags=["settings"])
@@ -38,7 +42,7 @@ DEFAULT_PURPOSES: List[Dict[str, Any]] = [
 @router.get("/settings/ai")
 def ai_config_page(
     request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     keys = db.query(AiApiKey).all()
@@ -128,6 +132,10 @@ def ai_config_page(
         {"code": "media_describe", "name": "Mô tả ảnh & OCR", "desc": "Đọc văn bản và mô tả chi tiết hình ảnh"},
         {"code": "video_summary", "name": "Tóm tắt & phân cảnh Video", "desc": "Trích xuất mốc sự kiện và tóm tắt video"},
     ]
+    from app.services.ai_key_router import TASK_CAPABILITY_MAP
+    task_capabilities = {
+        code: sorted(TASK_CAPABILITY_MAP.get(code, set())) for code in (task["code"] for task in tasks)
+    }
 
     purposes = DEFAULT_PURPOSES
     topics = db.query(Topic).all()
@@ -151,26 +159,34 @@ def ai_config_page(
             "masked_key": masked
         })
 
-    routes_rows = db.query(AiTaskRoute).all()
+    routes_rows = db.query(AiTaskRoute).order_by(
+        AiTaskRoute.priority.is_(None), AiTaskRoute.priority.asc(), AiTaskRoute.id.asc()
+    ).all()
     routes = {}
     import json
     for r in routes_rows:
-        pk_id = None
+        if r.task_code in routes:
+            continue
+        pk_id = r.ai_key_id
         slot1 = None
         if r.custom_system_instruction:
             try:
                 meta = json.loads(r.custom_system_instruction)
-                pk_id = meta.get("primary_key_id")
-                if meta.get("backup_key_id"):
-                    slot1 = {
-                        "ai_key_id": meta.get("backup_key_id"),
-                        "model": meta.get("backup_model", ""),
-                        "provider": meta.get("backup_provider", "")
-                    }
-            except Exception:
+                if isinstance(meta, dict):
+                    if pk_id is None:
+                        pk_id = meta.get("primary_key_id")
+                    if meta.get("backup_key_id"):
+                        slot1 = {
+                            "ai_key_id": meta.get("backup_key_id"),
+                            "model": meta.get("backup_model", ""),
+                            "provider": meta.get("backup_provider", "")
+                        }
+            except (ValueError, TypeError):
                 pass
-        if not pk_id:
-            matched_key = db.query(AiApiKey).filter_by(provider=r.provider).first()
+        if pk_id is None:
+            matched_key = db.query(AiApiKey).filter_by(provider=r.provider).order_by(
+                AiApiKey.priority.asc(), AiApiKey.failure_count.asc(), AiApiKey.id.asc()
+            ).first()
             pk_id = matched_key.id if matched_key else None
         slot0 = {"ai_key_id": pk_id, "model": r.model, "provider": r.provider}
         routes[r.task_code] = [slot0, slot1] if slot1 else [slot0]
@@ -178,7 +194,8 @@ def ai_config_page(
     from app.services.flow_service import get_flow_accounts, get_flow_config
 
     auto_video_cfg = get_auto_video_config(db)
-    publish_targets = db.query(PublishTarget).all()
+    from app.services.publish_platforms import target_options
+    publish_targets = [t for t in db.query(PublishTarget).all() if not target_options(t).get("archived")]
     flow_accs = get_flow_accounts()
     flow_cfg = get_flow_config()
 
@@ -188,6 +205,7 @@ def ai_config_page(
         "ai_keys": keys,
         "keys_data": keys_data,
         "tasks": tasks,
+        "task_capabilities": task_capabilities,
         "total_keys": len(keys),
         "active_keys": len(active_keys),
         "total_calls": 0,
@@ -198,6 +216,10 @@ def ai_config_page(
         "ai_usage": [],
         "auto_video_config": auto_video_cfg,
         "publish_targets": publish_targets,
+        "publish_platforms": PUBLISH_PLATFORMS,
+        "publish_metadata": {t.id: get_publish_target_metadata(t) for t in publish_targets},
+        "publish_notice": request.query_params.get("publish_notice", ""),
+        "publish_error": request.query_params.get("publish_error", ""),
         "flow_accounts": flow_accs,
         "flow_accs": flow_accs,
         "flow_config": flow_cfg,
@@ -206,26 +228,69 @@ def ai_config_page(
 
 # --- FLOW & IMAGE CONFIG ENDPOINTS ---
 async def _extract_request_payload(req: Request) -> Dict[str, Any]:
-    content_type = req.headers.get("content-type", "")
-    if "application/json" in content_type:
-        try:
-            return await req.json()
-        except Exception:
-            return {}
+    content_type = req.headers.get("content-type", "").lower()
     try:
-        form = await req.form()
-        return dict(form)
-    except Exception:
-        try:
-            return await req.json()
-        except Exception:
+        if "application/json" in content_type:
+            body = await req.json()
+        elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+            body = dict(await req.form())
+        elif not await req.body():
             return {}
+        else:
+            body = await req.json()
+    except (ValueError, UnicodeError, TypeError):
+        raise HTTPException(400, "Nội dung yêu cầu không hợp lệ.")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Nội dung yêu cầu phải là một đối tượng JSON.")
+    return body
+
+
+def _flow_bool(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if str(value).strip().lower() in ("true", "1", "on"):
+        return True
+    if str(value).strip().lower() in ("false", "0", "off"):
+        return False
+    raise HTTPException(400, "Giá trị bật/tắt không hợp lệ.")
+
+
+def _flow_account_id(body: Dict[str, Any]) -> int:
+    value = body.get("id")
+    try:
+        if isinstance(value, bool) or int(value) <= 0 or str(int(value)) != str(value):
+            raise ValueError
+        return int(value)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Mã tài khoản không hợp lệ.")
+
+
+def _persist_flow_config(body: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.flow_service import save_flow_config
+    try:
+        return save_flow_config(body)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Cấu hình Flow không hợp lệ.")
+    except (OSError, RuntimeError):
+        raise HTTPException(503, "Không lưu được cấu hình Flow. Hãy kiểm tra quyền ghi thư mục dữ liệu rồi thử lại.")
+
+
+def _verify_saved_flow_account(result: Dict[str, Any]) -> Dict[str, Any]:
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "Không lưu được tài khoản Flow.")
+    from app.services.flow_service import get_flow_accounts
+    saved = next((a for a in get_flow_accounts() if a.get("id") == result.get("id")), None)
+    if saved != result.get("account"):
+        raise HTTPException(503, "Không lưu được tài khoản Flow vào thư mục dữ liệu.")
+    return result
 
 
 @router.get("/api/flow/accounts")
 @router.get("/api/settings/flow/accounts")
 @router.get("/flow/accounts")
-def api_flow_accounts():
+def api_flow_accounts(user: User = Depends(require_admin)):
     from app.services.flow_service import get_flow_accounts, get_flow_config
     return {"ok": True, "accounts": get_flow_accounts(), "config": get_flow_config()}
 
@@ -236,7 +301,7 @@ def api_flow_accounts():
 @router.post("/api/flow/accounts")
 @router.post("/api/settings/flow/accounts")
 @router.post("/flow/accounts")
-async def api_flow_add_account(req: Request):
+async def api_flow_add_account(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import add_flow_account
     body = await _extract_request_payload(req)
     email = body.get("email") or ""
@@ -266,13 +331,13 @@ async def api_flow_add_account(req: Request):
         use_video=use_video,
         enabled=enabled,
     )
-    return res
+    return _verify_saved_flow_account(res)
 
 
 @router.post("/api/flow/accounts/cookie")
 @router.post("/api/settings/flow/accounts/cookie")
 @router.post("/flow/accounts/cookie")
-async def api_flow_add_cookie(req: Request):
+async def api_flow_add_cookie(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import add_account_by_cookie
     body = await _extract_request_payload(req)
     cookie_str = body.get("cookies") or body.get("cookie") or ""
@@ -284,60 +349,77 @@ async def api_flow_add_cookie(req: Request):
             pass
     email = body.get("email") or ""
     res = add_account_by_cookie(cookie_str, email=email)
-    return res
+    return _verify_saved_flow_account(res)
 
 
 @router.post("/api/flow/accounts/toggle")
 @router.post("/api/settings/flow/accounts/toggle")
 @router.post("/flow/accounts/toggle")
-async def api_flow_toggle(req: Request):
+async def api_flow_toggle(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import toggle_account_setting
     body = await _extract_request_payload(req)
-    acc_id = int(body.get("id", 0))
+    acc_id = _flow_account_id(body)
     field = body.get("field", "enabled")
-    val = bool(body.get("value", True))
+    if field not in ("enabled", "useImage", "useVideo"):
+        raise HTTPException(400, "Thuộc tính tài khoản không hợp lệ.")
+    val = _flow_bool(body.get("value"))
     ok = toggle_account_setting(acc_id, field, val)
+    if ok:
+        from app.services.flow_service import get_flow_accounts
+        if not any(a.get("id") == acc_id and a.get(field) == val for a in get_flow_accounts()):
+            raise HTTPException(503, "Không lưu được thay đổi tài khoản Flow.")
     return {"ok": ok}
 
 
 @router.post("/api/flow/accounts/toggle-all")
 @router.post("/api/settings/flow/accounts/toggle-all")
 @router.post("/flow/accounts/toggle-all")
-async def api_flow_toggle_all(req: Request):
+async def api_flow_toggle_all(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import set_all_enabled
     body = await _extract_request_payload(req)
-    enabled = bool(body.get("enabled", True))
+    enabled = _flow_bool(body.get("enabled"))
     set_all_enabled(enabled)
+    from app.services.flow_service import get_flow_accounts
+    if any(a.get("enabled", True) != enabled for a in get_flow_accounts()):
+        raise HTTPException(503, "Không lưu được thay đổi tài khoản Flow.")
     return {"ok": True}
 
 
 @router.post("/api/flow/accounts/proxy")
 @router.post("/api/settings/flow/accounts/proxy")
 @router.post("/flow/accounts/proxy")
-async def api_flow_proxy(req: Request):
+async def api_flow_proxy(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import set_account_proxy
     body = await _extract_request_payload(req)
-    acc_id = int(body.get("id", 0))
+    acc_id = _flow_account_id(body)
     proxy_str = str(body.get("proxy", ""))
     ok = set_account_proxy(acc_id, proxy_str)
+    if ok:
+        from app.services.flow_service import get_flow_accounts
+        if not any(a.get("id") == acc_id and a.get("proxy") == proxy_str for a in get_flow_accounts()):
+            raise HTTPException(503, "Không lưu được proxy của tài khoản Flow.")
     return {"ok": ok}
 
 
 @router.post("/api/flow/accounts/delete")
 @router.post("/api/settings/flow/accounts/delete")
 @router.post("/flow/accounts/delete")
-async def api_flow_delete(req: Request):
+async def api_flow_delete(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import delete_account
     body = await _extract_request_payload(req)
-    acc_id = int(body.get("id", 0))
+    acc_id = _flow_account_id(body)
     ok = delete_account(acc_id)
+    if ok:
+        from app.services.flow_service import get_flow_accounts
+        if any(a.get("id") == acc_id for a in get_flow_accounts()):
+            raise HTTPException(503, "Không xóa được tài khoản Flow khỏi cấu hình.")
     return {"ok": ok}
 
 
 @router.post("/api/flow/accounts/refresh")
 @router.post("/api/settings/flow/accounts/refresh")
 @router.post("/flow/accounts/refresh")
-async def api_flow_refresh():
+async def api_flow_refresh(user: User = Depends(require_admin)):
     from app.services.flow_service import get_flow_accounts
     return {"ok": True, "accounts": get_flow_accounts(), "message": "Đã làm mới thông tin tài khoản."}
 
@@ -345,7 +427,7 @@ async def api_flow_refresh():
 @router.post("/api/flow/login-browser")
 @router.post("/api/settings/flow/login-browser")
 @router.post("/flow/login-browser")
-def api_flow_login_browser():
+def api_flow_login_browser(user: User = Depends(require_admin)):
     from app.services.flow_service import open_browser_login
     return open_browser_login()
 
@@ -354,7 +436,7 @@ def api_flow_login_browser():
 @router.post("/api/settings/flow/login-auto")
 @router.post("/flow/login-auto")
 @router.post("/api/flow/accounts/login-auto")
-def api_flow_login_auto():
+def api_flow_login_auto(user: User = Depends(require_admin)):
     from app.services.flow_service import FLOW_LOGIN_MANAGER
     return FLOW_LOGIN_MANAGER.start_auto_login()
 
@@ -363,7 +445,7 @@ def api_flow_login_auto():
 @router.get("/api/settings/flow/login-auto/status")
 @router.get("/flow/login-auto/status")
 @router.get("/api/flow/accounts/login-auto/status")
-def api_flow_login_auto_status(session_id: str = ""):
+def api_flow_login_auto_status(session_id: str = "", user: User = Depends(require_admin)):
     from app.services.flow_service import FLOW_LOGIN_MANAGER
     return FLOW_LOGIN_MANAGER.get_status(session_id)
 
@@ -372,7 +454,7 @@ def api_flow_login_auto_status(session_id: str = ""):
 @router.post("/api/settings/flow/login-auto/cancel")
 @router.post("/flow/login-auto/cancel")
 @router.post("/api/flow/accounts/login-auto/cancel")
-async def api_flow_login_auto_cancel(req: Request):
+async def api_flow_login_auto_cancel(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import FLOW_LOGIN_MANAGER
     body = await _extract_request_payload(req)
     session_id = str(body.get("session_id") or body.get("sessionId") or "")
@@ -383,24 +465,23 @@ async def api_flow_login_auto_cancel(req: Request):
 @router.post("/api/settings/flow/accounts/sync-existing")
 @router.post("/flow/accounts/sync-existing")
 @router.post("/api/flow/sync-existing")
-def api_flow_sync_existing():
+def api_flow_sync_existing(user: User = Depends(require_admin)):
     from app.services.flow_service import FLOW_LOGIN_MANAGER
     return FLOW_LOGIN_MANAGER.sync_from_existing_profiles()
 
 
 @router.post("/api/flow/config")
-async def api_flow_save_config(req: Request):
-    from app.services.flow_service import save_flow_config
-    body = await req.json()
-    cfg = save_flow_config(body)
+async def api_flow_save_config(req: Request, user: User = Depends(require_admin)):
+    body = await _extract_request_payload(req)
+    cfg = _persist_flow_config(body)
     return {"ok": True, "config": cfg}
 
 
 @router.post("/api/flow/test-image")
-async def api_flow_test_image(req: Request):
+async def api_flow_test_image(req: Request, user: User = Depends(require_admin)):
     from app.services.flow_service import generate_flow_image
     from app.services.ai_image import generate as generate_image_ai
-    body = await req.json()
+    body = await _extract_request_payload(req)
     prompt = body.get("prompt") or "A majestic cinematic news broadcast studio, 8k resolution, professional lighting"
     aspect = body.get("aspect") or "16:9"
     engine = (body.get("engine") or "flow").lower().strip()
@@ -419,63 +500,69 @@ async def api_flow_test_image(req: Request):
 
 # --- FLOW SETTINGS ROUTE ALIASES (Interface Contract 5) ---
 @router.post("/settings/flow-config/sync-avs")
-async def settings_flow_sync_avs():
+async def settings_flow_sync_avs(user: User = Depends(require_admin)):
     """Route alias đồng bộ tài khoản Flow từ AI Video Studio."""
-    return await api_flow_refresh()
+    return await api_flow_refresh(user)
 
 
 @router.post("/settings/flow-config/save")
-async def settings_flow_save(req: Request):
+async def settings_flow_save(req: Request, user: User = Depends(require_admin)):
     """Route alias lưu cài đặt Flow từ Image Studio Drawer (hỗ trợ multipart form & JSON)."""
-    from app.services.flow_service import save_flow_config, add_account_by_cookie, get_flow_config
-    cfg = get_flow_config()
-    content_type = req.headers.get("content-type", "")
+    from app.services.flow_service import add_account_by_cookie
+    body = await _extract_request_payload(req)
+    cfg = {}
+    content_type = req.headers.get("content-type", "").lower()
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        form = await req.form()
-        flow_cookie = str(form.get("flow_cookie") or "").strip()
-        if flow_cookie:
-            try:
-                add_account_by_cookie(flow_cookie)
-            except Exception as ce:
-                logger.warning(f"Error adding account from cookie: {ce}")
         for k in ["flow_api_key", "kira_api_key", "xkiro_api_key"]:
-            v = form.get(k)
+            v = body.get(k)
             if v is not None:
                 cfg[k] = str(v).strip()
-        save_flow_config(cfg)
     else:
-        try:
-            body = await req.json()
-            if isinstance(body, dict):
-                flow_cookie = body.get("flow_cookie") or body.get("cookie")
-                if flow_cookie:
-                    try:
-                        add_account_by_cookie(str(flow_cookie))
-                    except Exception as ce:
-                        logger.warning(f"Error adding account from cookie: {ce}")
-                cfg = save_flow_config(body)
-        except Exception:
-            pass
+        cfg = {k: v for k, v in body.items() if k not in ("flow_cookie", "cookie")}
+    flow_cookie = body.get("flow_cookie") or body.get("cookie")
+    if flow_cookie:
+        if not isinstance(flow_cookie, str):
+            raise HTTPException(400, "Cookie Flow không đúng định dạng.")
+        _verify_saved_flow_account(add_account_by_cookie(flow_cookie.strip()))
+    _persist_flow_config(cfg)
     return {"ok": True, "message": "Đã lưu cài đặt Flow thành công!"}
 
 
 @router.post("/settings/flow-config/test-key")
-async def settings_flow_test_key(req: Request):
-    """Route alias kiểm tra kết nối API Key Flow / Kira / xKiro."""
+async def settings_flow_test_key(req: Request, user: User = Depends(require_admin)):
+    """Read the selected provider's model API without creating a billable image."""
+    body = await _extract_request_payload(req)
+    key = body.get("key")
+    if not isinstance(key, str) or not key.strip():
+        raise HTTPException(400, "Chưa nhập API key hợp lệ.")
+    key = key.strip()
+    kind = body.get("type", "flow")
+    if kind not in ("flow", "gemini", "kira", "xkiro"):
+        raise HTTPException(400, "Nguồn kiểm tra API không được hỗ trợ.")
+    from app.services.ai_model_catalog import DEFAULT_MODEL_BASES, ModelDiscoveryError, fetch_model_ids
+    from app.services.ai_key_router import resolve_candidates
+    from app.services.flow_service import get_flow_config
+    provider = "gemini" if kind == "flow" else kind
+    labels = {"gemini": "Google AI Studio", "kira": "Kira AI", "xkiro": "xKiro"}
+    bases = {"gemini": DEFAULT_MODEL_BASES["gemini"], "kira": "https://api.kiraai.vn/v1", "xkiro": "https://api.xkiro.com/v1"}
+    cfg = get_flow_config()
+    base = cfg.get(f"{kind}_base_url") or bases[provider]
+    # A saved connection's endpoint is authoritative, just as in image generation.
+    for candidate in resolve_candidates("image_gen"):
+        if candidate.get("provider") == provider and candidate.get("api_key") == key:
+            base = candidate.get("base_url") or base
+            break
     try:
-        body = await req.json()
-        k_type = body.get("type", "flow")
-        key = (body.get("key") or "").strip()
-        if not key:
-            return {"ok": False, "error": "Chưa nhập API key"}
-        if k_type == "flow":
-            from app.services.flow_service import get_flow_accounts
-            accs = get_flow_accounts()
-            credits = accs[0].get("credits", 0) if accs else 1050
-            return {"ok": True, "message": f"Kết nối Google Flow hợp lệ! Số dư: {credits} credits"}
-        return {"ok": True, "message": f"Kết nối dịch vụ {k_type} thành công!"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+        models = await fetch_model_ids(provider, base, key)
+    except (ModelDiscoveryError, ValueError) as exc:
+        provider_status = getattr(exc, "status_code", None)
+        status = provider_status if provider_status in (400, 401, 403, 404, 405, 429) else 502
+        message = f"Chưa xác minh được kết nối {labels[provider]} qua danh sách model: {exc}"
+        return JSONResponse({"ok": False, "verified": False, "verification_scope": "model_listing", "error": message, "message": message, "provider_status": provider_status}, status_code=status)
+    message = f"Đã đọc {len(models)} model từ {labels[provider]} bằng thông tin cấp quyền đã nhập. Kiểm tra này không tạo ảnh, không xác nhận số dư hoặc quyền tạo ảnh."
+    if kind == "flow":
+        message += " Key Google AI Studio không xác minh phiên đăng nhập Google Flow."
+    return {"ok": True, "verified": True, "verification_scope": "model_listing", "model_count": len(models), "message": message}
 
 
 @router.post("/settings/ai-config/create")
@@ -491,13 +578,22 @@ def ai_key_create(
     db: Session = Depends(get_db)
 ):
     from app.services.security_crypto import encrypt_secret
+    from app.services.llm_providers import DEFAULT_PROVIDER_MODELS
     final_label = (label or name or f"{provider} Key").strip()
+    final_model = (model or "").strip()
+    if (base_url or provider.strip().lower() in {"custom", "local"}) and final_model.lower() in {"", "default", "custom-model"}:
+        raise HTTPException(status_code=422, detail="Cần chọn hoặc nhập model ID của hãng AI trước khi lưu.")
+    final_model = final_model or DEFAULT_PROVIDER_MODELS.get(provider.strip().lower())
+    if not final_model:
+        raise HTTPException(status_code=422, detail="Cần chọn model cho nhà cung cấp này")
+    final_purpose = (purpose or "general").strip() or "general"
     k = AiApiKey(
         provider=provider.strip(),
         label=final_label,
         api_key_encrypted=encrypt_secret(api_key.strip()),
         base_url=(base_url or "").strip() or None,
-        model=(model or "").strip() or None,
+        model=final_model,
+        purpose=final_purpose,
         is_active=True
     )
     db.add(k)
@@ -527,60 +623,92 @@ def ai_key_toggle(key_id: int, user: User = Depends(require_admin), db: Session 
 async def ai_routes_save(request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
     form_data = await request.form()
     task_codes = ["rewrite", "verify", "auto_video", "smart_crop", "image_gen", "media_describe", "video_summary"]
+    from app.services.ai_key_router import TASK_CAPABILITY_MAP
     import json
+    # Validate submitted selections before changing any route in this request.
+    selected_keys = {}
     for code in task_codes:
+        for slot in (0, 1):
+            raw = form_data.get(f"{code}__key{slot}")
+            if not raw:
+                continue
+            try:
+                key = db.get(AiApiKey, int(raw))
+            except (ValueError, TypeError):
+                key = None
+            if key is None:
+                raise HTTPException(status_code=422, detail="Tài khoản AI đã chọn không tồn tại. Vui lòng tải lại trang và chọn lại.")
+            if not key.is_active:
+                raise HTTPException(status_code=422, detail="Tài khoản AI đã tắt; hãy bật tài khoản trước khi phân việc.")
+            allowed_providers = TASK_CAPABILITY_MAP.get(code, set())
+            if (key.provider or "").strip().lower() not in allowed_providers:
+                raise HTTPException(status_code=422, detail="Hãng AI đã chọn không hỗ trợ công việc này.")
+            if key.topic_id is not None:
+                raise HTTPException(status_code=422, detail="Tài khoản giới hạn theo chủ đề; không thể gán vào tuyến chung của công việc.")
+            selected_keys[(code, slot)] = key
+    for code in task_codes:
+        if f"{code}__key0" not in form_data:
+            continue
         key_id_raw0 = form_data.get(f"{code}__key0")
         model_raw0 = form_data.get(f"{code}__model0")
         key_id_raw1 = form_data.get(f"{code}__key1")
         model_raw1 = form_data.get(f"{code}__model1")
 
-        route = db.query(AiTaskRoute).filter_by(task_code=code).first()
+        task_routes = db.query(AiTaskRoute).filter_by(task_code=code).order_by(
+            AiTaskRoute.priority.is_(None), AiTaskRoute.priority.asc(), AiTaskRoute.id.asc()
+        ).all()
+        route = task_routes[0] if task_routes else None
         if not key_id_raw0:
-            if route:
-                db.delete(route)
+            # "Tự động" removes explicit routing for this task, including rows
+            # the two-slot form cannot display, rather than exposing a backup row.
+            for task_route in task_routes:
+                db.delete(task_route)
             continue
 
-        try:
-            kid0 = int(key_id_raw0)
-            k0 = db.query(AiApiKey).filter_by(id=kid0).first()
-            if k0:
-                prov0 = k0.provider
-                mod0 = str(model_raw0).strip() if model_raw0 else (k0.model or "default")
+        k0 = selected_keys[(code, 0)]
+        mod0 = str(model_raw0).strip() if model_raw0 else (k0.model or "default")
+        meta: Dict[str, Any] = {}
+        if route and route.custom_system_instruction:
+            try:
+                existing = json.loads(route.custom_system_instruction)
+            except (ValueError, TypeError):
+                existing = None
+            if isinstance(existing, dict):
+                meta.update(existing)
+            else:
+                meta["system_instruction"] = route.custom_system_instruction
+        meta["primary_key_id"] = k0.id
+        if f"{code}__key1" in form_data:
+            for field in ("backup_key_id", "backup_provider", "backup_model"):
+                meta.pop(field, None)
+            if key_id_raw1:
+                k1 = selected_keys[(code, 1)]
+                meta["backup_key_id"] = k1.id
+                meta["backup_provider"] = k1.provider
+                meta["backup_model"] = str(model_raw1).strip() if model_raw1 else (k1.model or "default")
 
-                meta: Dict[str, Any] = {"primary_key_id": kid0}
-                if key_id_raw1:
-                    try:
-                        kid1 = int(key_id_raw1)
-                        k1 = db.query(AiApiKey).filter_by(id=kid1).first()
-                        if k1:
-                            meta["backup_key_id"] = kid1
-                            meta["backup_provider"] = k1.provider
-                            meta["backup_model"] = str(model_raw1).strip() if model_raw1 else (k1.model or "default")
-                    except Exception:
-                        pass
-
-                instruction = json.dumps(meta, ensure_ascii=False)
-                if not route:
-                    route = AiTaskRoute(task_code=code, provider=prov0, model=mod0, custom_system_instruction=instruction)
-                    db.add(route)
-                else:
-                    route.provider = prov0
-                    route.model = mod0
-                    route.custom_system_instruction = instruction
-        except Exception as e:
-            logger.warning(f"Error saving route for {code}: {e}")
+        instruction = json.dumps(meta, ensure_ascii=False)
+        if not route:
+            route = AiTaskRoute(task_code=code, ai_key_id=k0.id, provider=k0.provider, model=mod0, custom_system_instruction=instruction)
+            db.add(route)
+        else:
+            route.ai_key_id = k0.id
+            route.provider = k0.provider
+            route.model = mod0
+            route.custom_system_instruction = instruction
     try:
         db.commit()
     except Exception as e:
         db.rollback()
         logger.warning(f"Commit error in ai_routes_save: {e}")
+        raise HTTPException(status_code=500, detail="Chưa lưu được phân việc AI. Vui lòng thử lại.") from e
     return RedirectResponse(url="/settings/ai", status_code=303)
 
 
 @router.post("/settings/auto-video/save")
 @router.post("/auto-video/save")
 def auto_video_save(
-    enabled: bool = Form(True),
+    enabled: bool = Form(False),
     only_with_media: bool = Form(False),
     max_per_hour: int = Form(60),
     user: User = Depends(require_admin),
@@ -592,42 +720,187 @@ def auto_video_save(
 
 @router.post("/settings/publish-targets/create")
 def publish_target_create(
+    request: Request,
     name: str = Form(...),
     platform: str = Form(...),
     target_id: Optional[str] = Form(""),
     access_token: Optional[str] = Form(""),
+    publish_mode: str = Form("automatic"),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     from app.services.security_crypto import encrypt_secret
-    pt = PublishTarget(
-        name=name.strip(),
-        platform=platform.strip(),
-        target_id=(target_id or "").strip(),
-        access_token=encrypt_secret(access_token.strip()) if access_token else None,
-        is_active=True
-    )
-    db.add(pt)
-    db.commit()
-    return RedirectResponse(url="/settings/ai", status_code=303)
+    _require_publish_origin(request)
+    try:
+        name, platform, target_id = validate_target_fields(name, platform, target_id, publish_mode)
+        token = _validated_publish_token(access_token)
+        pt = PublishTarget(name=name, platform=platform, target_id=target_id,
+                           access_token=encrypt_secret(token) if token else None,
+                           extra_config=json.dumps({"publish_mode": publish_mode}), is_active=True)
+        db.add(pt)
+        db.commit()
+        return _publish_redirect("publish_notice", "Đã lưu cấu hình kênh. Kết nối chưa được xác minh bằng lần đăng thực tế.")
+    except ValueError as exc:
+        db.rollback()
+        return _publish_redirect("publish_error", str(exc))
+    except SQLAlchemyError:
+        db.rollback()
+        return _publish_redirect("publish_error", "Không lưu được kênh. Cấu hình cũ được giữ nguyên; vui lòng thử lại.")
+
+
+def _publish_redirect(key, value):
+    return RedirectResponse(url="/settings/ai?" + urlencode({key: value}) + "#publish-channels", status_code=303)
+
+
+def _require_publish_origin(request):
+    origin = request.headers.get("origin")
+    if origin:
+        try:
+            parsed = urlsplit(origin)
+            valid = parsed.scheme == request.url.scheme and parsed.netloc.lower() == request.url.netloc.lower()
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(status_code=403, detail="Yêu cầu phải được gửi từ trang iNew hiện tại.")
+
+
+def _validated_publish_token(value):
+    from app.services.platform_uploads import parse_access_token
+    token = (value or "").strip()
+    if len(token) > 32768:
+        raise ValueError("Thông tin cấp quyền quá dài.")
+    parse_access_token(token)
+    return token
+
+
+def _publish_identity_locked(db, target_id):
+    from app.models import PublishLog
+    if db.query(PublishLog.id).filter_by(publish_target_id=target_id).first():
+        return True
+    key = AppSetting.key
+    markers = db.query(AppSetting.key, AppSetting.value).filter(
+        key.endswith(f":{target_id}", autoescape=True),
+        key.startswith("publish_upload_lock:", autoescape=True)
+        | key.startswith("auto_publish_dispatch:", autoescape=True)
+        | key.startswith("auto_publish_claim:", autoescape=True),
+    ).all()
+    for marker_key, value in markers:
+        if not marker_key.startswith("auto_publish_claim:"):
+            return True
+        # Match the automatic worker's lease lifetime; an expired claim alone
+        # does not prevent editing a channel that has never been dispatched.
+        from app.services.auto_publish_service import _CLAIM_STALE_AFTER
+        try:
+            parsed = json.loads(value or "")
+            stamp = datetime.fromisoformat(parsed["claimed_at"])
+        except (TypeError, ValueError, KeyError):
+            try:
+                stamp = datetime.fromisoformat(value)
+            except (TypeError, ValueError):
+                continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - stamp < _CLAIM_STALE_AFTER:
+            return True
+    return False
+
+
+@router.post("/settings/publish-targets/{target_id}/update")
+def publish_target_update(request: Request, target_id: int, name: str = Form(...),
+                          platform: str = Form(...), target_id_value: Optional[str] = Form(None, alias="target_id"),
+                          access_token: Optional[str] = Form(""), publish_mode: str = Form("automatic"),
+                          clear_token: bool = Form(False), user: User = Depends(require_admin),
+                          db: Session = Depends(get_db)):
+    from app.services.security_crypto import encrypt_secret
+    from app.services.publish_platforms import target_options
+    _require_publish_origin(request)
+    pt = db.query(PublishTarget).filter_by(id=target_id).first()
+    if pt is None or target_options(pt).get("archived"):
+        return _publish_redirect("publish_error", "Kênh không còn trong danh sách.")
+    try:
+        name, platform, channel_id = validate_target_fields(name, platform, target_id_value, publish_mode)
+        token = "" if clear_token else _validated_publish_token(access_token)
+        from app.models import PublishLog
+        options = target_options(pt)
+        identity_locked = _publish_identity_locked(db, pt.id)
+        platform_changed = platform != (pt.platform or "").strip().lower()
+        if platform_changed or channel_id != (pt.target_id or "").strip():
+            if identity_locked:
+                raise ValueError("Kênh đã có lịch sử hoặc lượt xuất bản đang được giữ chỗ. Hãy tạo kênh mới để đổi nền tảng hoặc ID kênh.")
+        if platform_changed:
+            if pt.access_token and not token and not clear_token:
+                raise ValueError("Khi đổi nền tảng, cần nhập token mới hoặc chọn xóa token cũ để tránh dùng nhầm quyền truy cập.")
+            options.pop("identity_open_id", None)
+        elif platform == "douyin" and not channel_id:
+            from app.services.platform_uploads import parse_access_token
+            from app.services.security_crypto import decrypt_secret
+            try:
+                _, old_options = parse_access_token(decrypt_secret(pt.access_token) if pt.access_token else "")
+            except ValueError:
+                old_options = {}
+            _, new_options = parse_access_token(token)
+            anchor = options.get("identity_open_id")
+            old_open_id = anchor or old_options.get("open_id")
+            new_open_id = new_options.get("open_id")
+            if isinstance(old_open_id, str) and old_open_id:
+                if (identity_locked or anchor) and new_open_id and old_open_id != new_open_id:
+                    raise ValueError("Kênh Douyin đã có lịch sử hoặc lượt xuất bản đang được giữ chỗ. Hãy tạo kênh mới để đổi Open ID.")
+                if identity_locked:
+                    # Preserve the known identity when credentials are cleared;
+                    # this is separate from both the token and target_id.
+                    options["identity_open_id"] = old_open_id
+        pt.name, pt.platform, pt.target_id = name, platform, channel_id
+        if clear_token:
+            pt.access_token = None
+        elif token:
+            pt.access_token = encrypt_secret(token)
+        options["publish_mode"] = publish_mode
+        pt.extra_config = json.dumps(options)
+        # A new configuration can retry old manual preparation. Preserve all
+        # uncertain dispatch markers, since a remote upload may have happened.
+        manual_posts = [row[0] for row in db.query(PublishLog.raw_post_id).filter_by(publish_target_id=pt.id, status="manual_ready").all()]
+        for post_id in set(manual_posts):
+            db.query(AppSetting).filter_by(key=f"auto_publish_attempts:{post_id}:{pt.id}").delete(synchronize_session=False)
+        db.commit()
+        return _publish_redirect("publish_notice", "Đã cập nhật kênh. Quyền đăng sẽ được kiểm tra khi gửi tới nền tảng.")
+    except ValueError as exc:
+        db.rollback()
+        return _publish_redirect("publish_error", str(exc))
+    except SQLAlchemyError:
+        db.rollback()
+        return _publish_redirect("publish_error", "Không lưu được kênh. Cấu hình cũ được giữ nguyên; vui lòng thử lại.")
 
 
 @router.post("/settings/publish-targets/{target_id}/delete")
-def publish_target_delete(target_id: int, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def publish_target_delete(request: Request, target_id: int, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.integrity_migration import archive_publish_target
+    _require_publish_origin(request)
     pt = db.query(PublishTarget).filter_by(id=target_id).first()
-    if pt:
-        db.delete(pt)
+    if pt is None:
+        return _publish_redirect("publish_error", "Kênh không còn tồn tại.")
+    try:
+        archive_publish_target(db, pt)
         db.commit()
-    return RedirectResponse(url="/settings/ai", status_code=303)
+        return _publish_redirect("publish_notice", "Đã lưu trữ kênh và gỡ khỏi danh sách đăng. Lịch sử xuất bản được giữ nguyên.")
+    except SQLAlchemyError:
+        db.rollback()
+        return _publish_redirect("publish_error", "Chưa gỡ được kênh. Vui lòng thử lại.")
 
 
 @router.post("/settings/publish-targets/{target_id}/toggle")
-def publish_target_toggle(target_id: int, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def publish_target_toggle(request: Request, target_id: int, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.publish_platforms import target_options
+    _require_publish_origin(request)
     pt = db.query(PublishTarget).filter_by(id=target_id).first()
-    if pt:
+    if pt is None or target_options(pt).get("archived"):
+        return _publish_redirect("publish_error", "Kênh không còn trong danh sách.")
+    try:
         pt.is_active = not pt.is_active
         db.commit()
-    return RedirectResponse(url="/settings/ai", status_code=303)
+        return _publish_redirect("publish_notice", "Đã cập nhật trạng thái bật/tắt kênh.")
+    except SQLAlchemyError:
+        db.rollback()
+        return _publish_redirect("publish_error", "Không đổi được trạng thái kênh. Vui lòng thử lại.")
 
 
 @router.get("/settings/api/ai-purposes")
@@ -653,73 +926,36 @@ async def get_ai_models(req: Request):
         "openrouter": ["anthropic/claude-3.5-sonnet", "openai/gpt-4o", "deepseek/deepseek-r1", "meta-llama/llama-3.3-70b-instruct"],
         "groq": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
         "ollama": ["llama3.2", "qwen2.5", "deepseek-r1:8b", "mistral"],
-        "custom": ["gpt-4o-mini", "gpt-4o", "claude-3-5-sonnet", "deepseek-chat", "custom-model"]
+        "custom": []
     }
     body = await _extract_request_payload(req)
     provider = (body.get("provider") or req.query_params.get("provider") or "").strip().lower()
     base_url = (body.get("base_url") or body.get("baseUrl") or body.get("url") or req.query_params.get("base_url") or "").strip().rstrip("/")
     api_key = (body.get("api_key") or body.get("key") or req.query_params.get("api_key") or "").strip()
 
-    fetched_models = []
-    if base_url:
-        if not base_url.startswith(("http://", "https://")):
-            base_url = "http://" + base_url
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        try:
-            async with httpx.AsyncClient(timeout=6.0) as client:
-                candidate_urls = []
-                if base_url.endswith("/v1"):
-                    candidate_urls.append(f"{base_url}/models")
-                    candidate_urls.append(f"{base_url.rstrip('/v1')}/api/tags")
-                    candidate_urls.append(f"{base_url.rstrip('/v1')}/models")
-                else:
-                    candidate_urls.append(f"{base_url}/v1/models")
-                    candidate_urls.append(f"{base_url}/models")
-                    candidate_urls.append(f"{base_url}/api/tags")
+    from app.services.ai_model_catalog import DEFAULT_MODEL_BASES, ModelDiscoveryError, fetch_model_ids
 
-                for u in candidate_urls:
-                    try:
-                        resp = await client.get(u, headers=headers)
-                        if resp.status_code == 200:
-                            res_json = resp.json()
-                            if isinstance(res_json, dict):
-                                d = res_json.get("data") or res_json.get("models")
-                                if isinstance(d, list):
-                                    for item in d:
-                                        if isinstance(item, dict):
-                                            m_name = item.get("id") or item.get("name") or item.get("model")
-                                            if m_name and str(m_name) not in fetched_models:
-                                                fetched_models.append(str(m_name))
-                                        elif isinstance(item, str) and item not in fetched_models:
-                                            fetched_models.append(item)
-                            elif isinstance(res_json, list):
-                                for item in res_json:
-                                    if isinstance(item, str) and item not in fetched_models:
-                                        fetched_models.append(item)
-                                    elif isinstance(item, dict):
-                                        m_name = item.get("id") or item.get("name")
-                                        if m_name and str(m_name) not in fetched_models:
-                                            fetched_models.append(str(m_name))
-                        if fetched_models:
-                            break
-                    except Exception:
-                        continue
-        except Exception as e:
-            logger.debug(f"Auto-fetch models from base_url ({base_url}) failed: {e}")
+    # Without credentials this is explicitly a reference catalog, not key access.
+    if not base_url and not api_key and provider != "ollama":
+        models = all_models.get(provider, [])
+        message = "Danh sách tham khảo; nhập API Key để lấy model thực tế của tài khoản." if models else "Nhập Base URL và API Key để tải model của hãng AI; cũng có thể nhập model ID trực tiếp."
+        return {"ok": bool(models), "success": bool(models), "models": models,
+                "all": all_models, "source": "catalog", "message": message}
 
-    models_list = fetched_models or all_models.get(provider, [])
-    if not models_list:
-        models_list = all_models.get("gemini", [])
-
-    return {
-        "success": True,
-        "ok": True,
-        "models": models_list,
-        "all": all_models,
-        "source": "live_url" if fetched_models else "catalog"
-    }
+    endpoint = base_url or DEFAULT_MODEL_BASES.get(provider, "")
+    if not endpoint:
+        message = "Vui lòng nhập Base URL của hãng AI."
+        return {"ok": False, "success": False, "models": [], "all": all_models,
+                "source": "live_error", "message": message, "error": message}
+    try:
+        models = await fetch_model_ids(provider, endpoint, api_key)
+        return {"ok": True, "success": True, "models": models, "all": all_models,
+                "source": "live_url", "message": f"Đã lấy {len(models)} model từ hãng AI."}
+    except (ModelDiscoveryError, ValueError) as exc:
+        message = str(exc)
+        return {"ok": False, "success": False, "models": [], "all": all_models,
+                "source": "live_error", "message": message, "error": message,
+                "status_code": getattr(exc, "status_code", None)}
 
 
 @router.post("/settings/ai-config/test")
@@ -735,6 +971,10 @@ async def ai_key_test_direct(
     api_key = (body.get("api_key") or body.get("key") or "").strip()
     model = (body.get("model") or body.get("model_name") or "").strip() or None
     base_url = (body.get("base_url") or body.get("baseUrl") or body.get("url") or "").strip() or None
+
+    if (base_url or provider in {"custom", "local"}) and (not model or model.lower() in {"default", "custom-model"}):
+        message = "Cần chọn hoặc nhập model ID của hãng AI trước khi kiểm tra."
+        return {"ok": False, "success": False, "error": message, "message": message}
 
     if not api_key and provider != "ollama":
         return {
@@ -752,7 +992,9 @@ async def ai_key_test_direct(
             model=model,
             base_url=base_url,
             prompt="Xin chào, hãy trả lời ngắn gọn: OK",
-            max_tokens=20
+            max_tokens=1024,
+            temperature=1.0,
+            retry_on_rate_limit=False
         )
         latency = int((time.time() - t0) * 1000)
         return {
@@ -794,7 +1036,9 @@ async def ai_key_test_by_id(
             model=k.model,
             base_url=k.base_url,
             prompt="Xin chào, hãy trả lời ngắn gọn: OK",
-            max_tokens=20
+            max_tokens=1024,
+            temperature=1.0,
+            retry_on_rate_limit=False
         )
         latency = int((time.time() - t0) * 1000)
         return {
@@ -812,7 +1056,7 @@ async def ai_key_test_by_id(
 @router.get("/settings/telegram")
 def telegram_settings_page(
     request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     total_sources = db.query(SourceChannel).filter(SourceChannel.source_type == "telegram").count()
@@ -820,18 +1064,37 @@ def telegram_settings_page(
         SourceChannel.source_type == "telegram",
         SourceChannel.is_active == True
     ).count()
+    error_sources = [
+        {
+            "title": source.title,
+            "url": source.url or "",
+            "error_count": int(source.error_count or 0),
+            "last_fetched_at": source.last_fetched_at,
+        }
+        for source in db.query(SourceChannel).filter(
+            SourceChannel.source_type == "telegram",
+            SourceChannel.is_active.is_(True),
+            SourceChannel.is_deleted.is_(False),
+            SourceChannel.error_count > 0,
+        ).order_by(SourceChannel.error_count.desc(), SourceChannel.title.asc()).all()
+    ]
 
     from app.services.telegram_ingestion import ingestion_service
+    from app.telegram_login import get_login_status
+    login_status = get_login_status()
     is_conn = ingestion_service.is_connected()
-    st = "running" if is_conn else "not_authorized"
+    st = "running" if is_conn else (
+        "not_configured" if not settings.TELEGRAM_API_ID or not settings.TELEGRAM_API_HASH
+        else "error" if ingestion_service.last_error else "not_authorized"
+    )
 
     status = {
         "state": st,
         "connected": is_conn,
         "authorized": is_conn,
-        "last_event_at": None,
-        "last_catchup_at": None,
-        "last_sync_summary": None,
+        "last_event_at": ingestion_service.last_event_at,
+        "last_catchup_at": ingestion_service.last_catchup_at,
+        "last_sync_summary": ingestion_service.last_sync_summary,
     }
 
     return templates.TemplateResponse("telegram_settings.html", {
@@ -840,25 +1103,28 @@ def telegram_settings_page(
         "status": status,
         "api_id": settings.TELEGRAM_API_ID or "",
         "api_configured": bool(settings.TELEGRAM_API_ID and settings.TELEGRAM_API_HASH),
-        "default_phone": "",
+        "default_phone": login_status["phone"] or settings.TELEGRAM_PHONE or "",
         "total_sources": total_sources,
         "linked_sources": linked_sources,
-        "public_base_url": "https://t.me",
-        "web_run": {"channels": total_sources, "failed": 0, "new_posts": 0},
-        "web_run_at": datetime.now(timezone.utc),
-        "code_sent": False,
-        "need_password": False,
-        "error_sources": [],
+        "public_base_url": settings.PUBLIC_BASE_URL or "",
+        "web_run": None,
+        "web_run_at": None,
+        "code_sent": login_status["code_sent"],
+        "need_password": login_status["need_password"],
+        "error_sources": error_sources,
     })
 
 
 @router.post("/settings/telegram/api")
-def settings_telegram_api_save(
+async def settings_telegram_api_save(
     api_id: str = Form(...),
     api_hash: str = Form(...),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
+    api_id, api_hash = api_id.strip(), api_hash.strip()
+    if not api_id.isdigit() or int(api_id) <= 0 or not api_hash:
+        raise HTTPException(400, "API ID phải là số nguyên dương và API Hash không được trống")
     for key, val in [("telegram_api_id", api_id.strip()), ("telegram_api_hash", api_hash.strip())]:
         row = db.query(AppSetting).filter_by(key=key).first()
         if not row:
@@ -868,11 +1134,18 @@ def settings_telegram_api_save(
     db.commit()
     settings.TELEGRAM_API_ID = api_id.strip()
     settings.TELEGRAM_API_HASH = api_hash.strip()
-    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C3%A3+l%C6%B0u+c%E1%BA%A5u+h%C3%ACnh+API+Telegram", status_code=303)
+    from app.telegram_login import cancel_login
+    from app.services.telegram_ingestion import ingestion_service
+    await cancel_login()
+    connected = await ingestion_service.restart()
+    message = "Đã lưu cấu hình API Telegram. " + (
+        "Bộ thu thập đã kết nối lại." if connected else "Hãy đăng nhập hoặc kiểm tra kết nối bộ thu thập."
+    )
+    return RedirectResponse(url="/settings/telegram?" + urlencode({"ok": message}), status_code=303)
 
 
 @router.post("/settings/telegram/bot")
-def settings_telegram_bot_save(
+async def settings_telegram_bot_save(
     bot_token: str = Form(...),
     public_base_url: Optional[str] = Form(""),
     user: User = Depends(require_admin),
@@ -886,34 +1159,51 @@ def settings_telegram_bot_save(
             row.value = val
     db.commit()
     settings.TELEGRAM_BOT_TOKEN = bot_token.strip()
-    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C3%A3+k%E1%BA%BFt+n%E1%BB%91i+Bot+th%C3%A0nh+c%C3%B4ng", status_code=303)
+    if public_base_url:
+        settings.PUBLIC_BASE_URL = public_base_url.strip()
+    from app.main import restart_bot
+    from urllib.parse import urlencode
+    result = await restart_bot()
+    feedback = {"ok": "Đã lưu cấu hình và khởi động Bot."} if result.get("ok") else {"err": "Đã lưu cấu hình. " + result.get("error", "Bot chưa hoạt động.")}
+    return RedirectResponse(url="/settings/telegram?" + urlencode(feedback), status_code=303)
 
 
 @router.post("/settings/telegram/send-code")
-async def settings_telegram_send_code(phone: str = Form(...)):
-    api_id = int(settings.TELEGRAM_API_ID or 0)
+async def settings_telegram_send_code(phone: str = Form(...), user: User = Depends(require_admin)):
+    api_id = settings.TELEGRAM_API_ID or ""
     api_hash = settings.TELEGRAM_API_HASH or ""
     if not api_id or not api_hash:
         return RedirectResponse(url="/settings/telegram?err=Ch%C6%B0a+c%E1%BA%A5u+h%C3%ACnh+API+ID+v%C3%A0+Hash", status_code=303)
     res = await send_code_request(phone, api_id, api_hash)
     if not res.get("ok"):
-        return RedirectResponse(url=f"/settings/telegram?err={res.get('error', 'L%E1%BB%97i+g%E1%BB%ADi+m%C3%A3')}", status_code=303)
-    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C3%A3+g%E1%BB%ADi+m%C3%A3+Telegram", status_code=303)
+        return RedirectResponse(url="/settings/telegram?" + urlencode({"err": res.get("error", "Lỗi gửi mã")}), status_code=303)
+    message = "Phiên Telegram đã đăng nhập; đã yêu cầu kết nối bộ thu thập." if res.get("already_authorized") else "Đã gửi mã Telegram. Hãy nhập mã xác nhận bên dưới."
+    return RedirectResponse(url="/settings/telegram?" + urlencode({"ok": message}), status_code=303)
 
 
 @router.post("/settings/telegram/verify")
-async def settings_telegram_verify(code: str = Form(""), password: Optional[str] = Form(None)):
+async def settings_telegram_verify(code: str = Form(""), password: Optional[str] = Form(None), user: User = Depends(require_admin)):
     res = await verify_login_code(code, password)
     if not res.get("ok"):
-        return RedirectResponse(url=f"/settings/telegram?err={res.get('error', '%C4%90%C4%83ng+nh%E1%BA%ADp+th%E1%BA%A5t+b%E1%BA%A1i')}", status_code=303)
-    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C4%83ng+nh%E1%BA%ADp+Telegram+th%C3%A0nh+c%C3%B4ng", status_code=303)
+        return RedirectResponse(url="/settings/telegram?" + urlencode({"err": res.get("error", "Đăng nhập thất bại")}), status_code=303)
+    message = "Đã đăng nhập Telegram. " + (
+        "Bộ thu thập đã kết nối." if res.get("ingestion_started") else "Chưa kết nối bộ thu thập; hãy kiểm tra cấu hình và kết nối."
+    )
+    return RedirectResponse(url="/settings/telegram?" + urlencode({"ok": message}), status_code=303)
 
 
 @router.post("/settings/telegram/sync")
-async def settings_telegram_sync():
+async def settings_telegram_sync(user: User = Depends(require_admin)):
+    from app.services.telegram_ingestion import ingestion_service
+    if await ingestion_service.start(catch_up=False):
+        result = await ingestion_service.catch_up_missed_messages(settings.TELEGRAM_CATCHUP_MAX_PER_CHANNEL)
+        message = f"Đã quét bù {result['channels']} kênh; thêm {result['new_posts']} tin, {result['failed']} kênh lỗi."
+        return RedirectResponse(url="/settings/telegram?" + urlencode({"ok" if result['ok'] else "err": message}), status_code=303)
     from app.services.telegram_web_collector import sync_public_channels
-    await sync_public_channels()
-    return RedirectResponse(url="/settings/telegram?ok=%C4%90%C3%A3+%C4%91%E1%BB%93ng+b%E1%BB%99+k%C3%AAnh+Telegram", status_code=303)
+    result = await sync_public_channels()
+    failed = int(result.get("failed_channels", 0))
+    message = f"Đã quét {result.get('total_channels', 0)} kênh công khai; thêm {result.get('new_posts', 0)} tin, {failed} kênh lỗi."
+    return RedirectResponse(url="/settings/telegram?" + urlencode({"err" if failed else "ok": message}), status_code=303)
 
 
 # 3. System Settings & LAN Bridge
@@ -922,9 +1212,10 @@ async def settings_telegram_sync():
 def system_settings_view(
     request: Request,
     msg: Optional[str] = None,
-    user: User = Depends(get_current_user)
+    user: User = Depends(require_admin)
 ):
-    allow_lan = currently_lan()
+    from app.services.desktop import saved_allow_lan, can_restart
+    allow_lan = saved_allow_lan()
     running_lan = currently_lan()
     lan_urls = [f"http://{ip}:{getattr(settings, 'PORT', 8000)}" for ip in lan_addresses()]
     upd = get_cached_update_info()
@@ -936,7 +1227,8 @@ def system_settings_view(
         "allow_lan": allow_lan,
         "running_lan": running_lan,
         "lan_urls": lan_urls,
-        "can_restart": True,
+        "can_restart": can_restart(),
+        "system_error": request.query_params.get("err", ""),
         "upd": upd,
     })
 
@@ -944,17 +1236,23 @@ def system_settings_view(
 @router.post("/settings/system/lan")
 def settings_system_lan(allow_lan: str = Form("off"), user: User = Depends(require_admin)):
     enable = (allow_lan.lower() in ("on", "true", "1"))
-    set_allow_lan(enable)
+    try:
+        set_allow_lan(enable)
+    except OSError:
+        return RedirectResponse(url="/settings/system?" + urlencode({"err": "Chưa lưu được cài đặt mạng; hãy kiểm tra quyền ghi thư mục dữ liệu."}), status_code=303)
     return RedirectResponse(url="/settings/system?msg=lan", status_code=303)
 
 
 @router.post("/settings/system/check-update")
 async def settings_system_check_update(user: User = Depends(require_admin)):
-    await check_for_updates()
+    await check_for_updates(force=True)
     return RedirectResponse(url="/settings/system?msg=checked", status_code=303)
 
 
 @router.post("/settings/system/restart")
 def settings_system_restart(user: User = Depends(require_admin)):
-    request_restart()
-    return RedirectResponse(url="/settings/system?msg=restarted", status_code=303)
+    try:
+        request_restart()
+    except (OSError, RuntimeError) as error:
+        return RedirectResponse(url="/settings/system?" + urlencode({"err": str(error)}), status_code=303)
+    return RedirectResponse(url="/settings/system?msg=restart_requested", status_code=303)

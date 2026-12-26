@@ -1,19 +1,39 @@
+import logging
 from typing import Optional
-from fastapi import APIRouter, Request, Depends, Form
+from urllib.parse import urlencode, urlsplit
+from fastapi import APIRouter, Request, Depends, Form, HTTPException
 from fastapi.responses import RedirectResponse
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User, Role
 from app.web.templating import templates
-from app.web.auth import get_current_user, require_roles, hash_password, verify_password
+from app.web.auth import get_current_user, require_roles, hash_password, verify_password, set_session_cookie
+from app.services.user_accounts import delete_user_account
+from app.services.passwords import replace_password
 
 router = APIRouter(prefix="", tags=["users"])
+logger = logging.getLogger(__name__)
+
+
+def _require_password_origin(request: Request):
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    try:
+        parsed = urlsplit(origin)
+        if (parsed.scheme, parsed.netloc) == (request.url.scheme, request.url.netloc):
+            return
+    except ValueError:
+        pass
+    raise HTTPException(status_code=403, detail="Yêu cầu đổi mật khẩu phải được gửi từ iNew.")
 
 
 @router.get("/users")
 def users_view(
     request: Request,
     notice: str = "",
+    error: str = "",
     user: User = Depends(require_roles(["admin"])),
     db: Session = Depends(get_db)
 ):
@@ -26,10 +46,12 @@ def users_view(
             "users": users,
             "roles": [r.value for r in Role] if hasattr(Role, "__iter__") else ["admin", "lead", "editor", "viewer"],
             "notice": notice,
+            "error": error,
         }
     )
 
 
+@router.get("/users/me/password")
 @router.get("/users/change-password")
 @router.get("/change-password")
 def change_password_page(
@@ -110,28 +132,80 @@ def toggle_user(
 @router.post("/users/reset_password/{user_id}")
 @router.post("/users/{user_id}/reset-password")
 def reset_user_password(
+    request: Request,
     user_id: int,
-    new_password: str = Form(...),
+    new_password: str = Form(""),
     user: User = Depends(require_roles(["admin"])),
     db: Session = Depends(get_db)
 ):
-    target = db.query(User).filter(User.id == user_id).first()
-    if target and new_password:
-        target.password_hash = hash_password(new_password)
+    _require_password_origin(request)
+    try:
+        target = db.query(User).filter(User.id == user_id).first()
+        if target is None:
+            raise ValueError("Tài khoản không tồn tại hoặc đã được xóa.")
+        username = target.username
+        replace_password(db, target, new_password)
+        response = RedirectResponse(url="/users?" + urlencode({
+            "notice": f'Đã đặt lại mật khẩu cho tài khoản "{username}". Các phiên đăng nhập cũ đã kết thúc.'
+        }), status_code=303)
+        if target.id == user.id:
+            # Bind the cookie to this transaction's password, before another
+            # administrator can replace it after our commit.
+            set_session_cookie(response, target)
         db.commit()
-    return RedirectResponse(url="/users", status_code=303)
+    except ValueError as exc:
+        db.rollback()
+        return RedirectResponse(url="/users?" + urlencode({"error": str(exc)}), status_code=303)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("Failed to reset password for user %s (%s)", user_id, type(exc).__name__)
+        return RedirectResponse(url="/users?" + urlencode({
+            "error": "Chưa đặt lại được mật khẩu. Mật khẩu cũ được giữ nguyên; vui lòng thử lại."
+        }), status_code=303)
+    return response
+
+
+@router.post("/users/{user_id}/delete")
+def delete_user(
+    request: Request,
+    user_id: int,
+    confirm_username: Optional[str] = Form(None),
+    user: User = Depends(require_roles(["admin"])),
+    db: Session = Depends(get_db)
+):
+    origin = request.headers.get("origin")
+    if origin and (urlsplit(origin).scheme, urlsplit(origin).netloc) != (request.url.scheme, request.url.netloc):
+        raise HTTPException(status_code=403, detail="Yêu cầu xóa phải được gửi từ iNew.")
+    try:
+        username = delete_user_account(db, user_id, user.id, confirm_username)
+        db.commit()
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        db.rollback()
+        return RedirectResponse(url="/users?" + urlencode({"error": str(exc)}), status_code=303)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Failed to delete user %s", user_id)
+        return RedirectResponse(url="/users?" + urlencode({
+            "error": "Chưa xóa được tài khoản. Dữ liệu đã được giữ nguyên; vui lòng thử lại."
+        }), status_code=303)
+    return RedirectResponse(url="/users?" + urlencode({"notice": f'Đã xóa tài khoản "{username}".'}), status_code=303)
 
 
 @router.post("/users/me/password")
 def change_own_password(
+    request: Request,
     old_password: Optional[str] = Form(None),
     current_password: Optional[str] = Form(None),
-    new_password: str = Form(...),
+    new_password: str = Form(""),
     new_password_confirm: Optional[str] = Form(None),
     confirm_password: Optional[str] = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _require_password_origin(request)
     curr_pass = old_password if old_password is not None else (current_password or "")
     conf_pass = new_password_confirm if new_password_confirm is not None else (confirm_password or "")
     if new_password != conf_pass:
@@ -139,9 +213,24 @@ def change_own_password(
     if not verify_password(user.password_hash, curr_pass):
         return RedirectResponse(url="/change-password?err=M%E1%BA%ADt+kh%E1%BA%A9u+c%C5%A9+kh%C3%B4ng+%C4%91%C3%BAng", status_code=303)
 
-    user.password_hash = hash_password(new_password)
-    db.commit()
-    return RedirectResponse(url="/change-password?ok=%C4%90%E1%BB%95i+m%E1%BA%ADt+kh%E1%BA%A9u+th%C3%A0nh+c%C3%B4ng", status_code=303)
+    user_id = user.id
+    try:
+        replace_password(db, user, new_password)
+        response = RedirectResponse(url="/change-password?" + urlencode({
+            "ok": "Đã đổi mật khẩu thành công. Các phiên đăng nhập cũ khác đã kết thúc."
+        }), status_code=303)
+        set_session_cookie(response, user)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        return RedirectResponse(url="/change-password?" + urlencode({"err": str(exc)}), status_code=303)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("Failed to change password for user %s (%s)", user_id, type(exc).__name__)
+        return RedirectResponse(url="/change-password?" + urlencode({
+            "err": "Chưa đổi được mật khẩu. Mật khẩu cũ được giữ nguyên; vui lòng thử lại."
+        }), status_code=303)
+    return response
 
 
 @router.post("/users/me/telegram-link")

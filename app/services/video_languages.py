@@ -2,6 +2,22 @@ from typing import Dict, List, Optional, Any
 
 DEFAULT_LANGUAGE = "vi"
 
+# Edge retired these voice IDs. Preserve saved choices within the same locale
+# and gender without rewriting the user's stored settings.
+LEGACY_EDGE_VOICE_ALIASES = {
+    "fr-FR-DeniseNeural": "fr-FR-YvetteNeural",
+    "fr-FR-HenriNeural": "fr-FR-YvesNeural",
+    "de-DE-KatjaNeural": "de-DE-TanjaNeural",
+    "de-DE-ConradNeural": "de-DE-ChristophNeural",
+}
+
+
+def normalize_edge_voice_key(voice_key: str) -> str:
+    key = (voice_key or "").strip()
+    prefix = "edge:" if key.startswith("edge:") else ""
+    raw_key = key.removeprefix("edge:")
+    return prefix + LEGACY_EDGE_VOICE_ALIASES.get(raw_key, raw_key)
+
 LANGUAGES: Dict[str, Dict[str, Any]] = {
     "vi": {
         "name": "Tiếng Việt",
@@ -88,10 +104,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
     "fr": {
         "name": "Français",
         "code": "fr",
-        "default_voice": "fr-FR-DeniseNeural",
+        "default_voice": "fr-FR-YvetteNeural",
         "voices": [
-            {"id": "fr-FR-DeniseNeural", "name": "Denise (Nữ Pháp)", "gender": "Female"},
-            {"id": "fr-FR-HenriNeural", "name": "Henri (Nam Pháp)", "gender": "Male"},
+            {"id": "fr-FR-YvetteNeural", "name": "Yvette (Nữ Pháp)", "gender": "Female"},
+            {"id": "fr-FR-YvesNeural", "name": "Yves (Nam Pháp)", "gender": "Male"},
         ],
         "newsroom_header": "FLASH INFO MULTIPLATEFORME",
         "newsroom_footer": "Suivez-nous pour ne rien manquer de l'actualité!",
@@ -99,10 +115,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
     "de": {
         "name": "Deutsch",
         "code": "de",
-        "default_voice": "de-DE-KatjaNeural",
+        "default_voice": "de-DE-TanjaNeural",
         "voices": [
-            {"id": "de-DE-KatjaNeural", "name": "Katja (Đức Nữ)", "gender": "Female"},
-            {"id": "de-DE-ConradNeural", "name": "Conrad (Đức Nam)", "gender": "Male"},
+            {"id": "de-DE-TanjaNeural", "name": "Tanja (Đức Nữ)", "gender": "Female"},
+            {"id": "de-DE-ChristophNeural", "name": "Christoph (Đức Nam)", "gender": "Male"},
         ],
         "newsroom_header": "EILMELDUNG MULTIPLATTEFORM",
         "newsroom_footer": "Folgen Sie uns, um keine Neuigkeiten zu verpassen!",
@@ -141,6 +157,7 @@ def edge_voices(lang: Optional[str] = None) -> List[Dict[str, Any]]:
     return result
 
 def language_of_voice(voice_key: str) -> str:
+    voice_key = normalize_edge_voice_key(voice_key).removeprefix("edge:")
     for l_code, l_info in LANGUAGES.items():
         for v in l_info["voices"]:
             if v["id"].lower() == voice_key.lower():

@@ -44,6 +44,26 @@ def setup_bot_handlers(dp: Dispatcher):
             parse_mode="HTML"
         )
 
+    @dp.my_chat_member()
+    async def bot_group_membership_changed(update: types.ChatMemberUpdated):
+        chat = update.chat
+        if getattr(chat, "type", "") not in {"group", "supergroup"}:
+            return
+        old_status = getattr(update.old_chat_member, "status", "")
+        new_status = getattr(update.new_chat_member, "status", "")
+        if old_status not in {"left", "kicked"} or new_status not in {"member", "administrator", "creator", "restricted"}:
+            return
+        try:
+            from app.services.telegram_groups import record_detected_group
+            detected = record_detected_group(
+                chat_id=chat.id,
+                title=getattr(chat, "title", "") or "",
+                username=getattr(chat, "username", None),
+            )
+            logger.info("Detected new Telegram editorial group #%s (%s)", detected["chat_id"], detected.get("title") or "untitled")
+        except Exception:
+            logger.exception("Could not persist newly detected Telegram group")
+
 
 async def send_telegram_message(
     chat_id: int,

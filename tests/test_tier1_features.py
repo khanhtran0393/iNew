@@ -213,11 +213,17 @@ class TestTier1F2SQLiteConcurrency(unittest.TestCase):
 class TestTier1F3SafeMaintenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.original_data_root = settings.DATA_ROOT_PATH
+        (ROOT_DIR / ".tmp_test").mkdir(exist_ok=True)
+        cls.data_root_temp = tempfile.TemporaryDirectory(dir=ROOT_DIR / ".tmp_test", prefix="tier1-maintenance-")
+        settings.DATA_ROOT_PATH = Path(cls.data_root_temp.name)
         cls.harness = IsolatedDatabaseHarness()
 
     @classmethod
     def tearDownClass(cls):
         cls.harness.teardown()
+        settings.DATA_ROOT_PATH = cls.original_data_root
+        cls.data_root_temp.cleanup()
 
     def test_f3_01_archive_old_posts_not_active(self):
         """F3.1: run_maintenance_once archives posts older than cutoff in non-editing states."""
@@ -245,9 +251,10 @@ class TestTier1F3SafeMaintenance(unittest.TestCase):
     def test_f3_02_cleanup_old_media_items_and_eliminate_ghost_records(self):
         """F3.2: Old media item files are removed and DB records eliminated with 0 ghost entries."""
         from app.services.maintenance_service import run_maintenance_once
-        temp_file = Path(tempfile.mktemp(suffix=".jpg"))
-        temp_file.write_bytes(create_sample_jpeg_bytes())
-        post = self.harness.create_post(title="Media Post Host")
+        with tempfile.NamedTemporaryFile(suffix=".jpg", dir=settings.data_dir, delete=False) as handle:
+            temp_file = Path(handle.name)
+            handle.write(create_sample_jpeg_bytes())
+        post = self.harness.create_post(title="Media Post Host", workflow_status=WorkflowStatus.COMPLETED.value)
 
         db = self.harness.get_session()
         try:
@@ -276,8 +283,9 @@ class TestTier1F3SafeMaintenance(unittest.TestCase):
     def test_f3_03_cleanup_old_videos_and_eliminate_ghost_records(self):
         """F3.3: Old generated video files and DB records are cleanly deleted."""
         from app.services.maintenance_service import run_maintenance_once
-        temp_vid = Path(tempfile.mktemp(suffix=".mp4"))
-        temp_vid.write_bytes(b"dummy_mp4_bytes")
+        with tempfile.NamedTemporaryFile(suffix=".mp4", dir=settings.data_dir, delete=False) as handle:
+            temp_vid = Path(handle.name)
+            handle.write(b"dummy_mp4_bytes")
 
         db = self.harness.get_session()
         try:
@@ -305,6 +313,8 @@ class TestTier1F3SafeMaintenance(unittest.TestCase):
         raw_dir.mkdir(parents=True, exist_ok=True)
         part_file = raw_dir / "temp_download.part"
         part_file.write_bytes(b"downloading...")
+        old_epoch = (datetime.now(timezone.utc) - timedelta(hours=25)).timestamp()
+        os.utime(part_file, (old_epoch, old_epoch))
         self.assertTrue(part_file.exists())
 
         run_maintenance_once(media_days=30, video_days=14)
@@ -852,10 +862,12 @@ class TestTier1F10VideoProducerCleanup(unittest.TestCase):
             "engine": "kira",
             "model": "hy-image-v3.5-free"
         }
-        with MockOfflineTTS(), patch("app.services.video_producer.assemble_flow_video") as mock_assemble:
-            mock_assemble.return_value = {"ok": True, "video_id": 999, "file_path": "test.mp4"}
+        with MockOfflineTTS(), patch("app.web.routes.image_studio.assemble_flow_video") as mock_assemble:
+            mock_assemble.return_value = {"ok": True, "success": True, "video_id": 999, "file_path": "test.mp4"}
             resp = client.post("/api/image-studio/create-video", json=payload)
             self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["success"])
+            mock_assemble.assert_awaited_once()
 
 
 # =====================================================================

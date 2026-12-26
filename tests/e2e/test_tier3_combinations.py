@@ -76,8 +76,9 @@ def _seed_post_sqlite(
             """
             INSERT INTO raw_posts (
                 source_url, title, original_text, edited_text, article_text,
-                status, workflow_status, is_source_edited, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                status, workflow_status, is_source_edited, fetched_at, has_media,
+                media_count, is_source_deleted, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, ?)
             """,
             (
                 source_url,
@@ -87,6 +88,7 @@ def _seed_post_sqlite(
                 article_text or None,
                 status,
                 workflow_status,
+                now_str,
                 now_str,
                 now_str,
             ),
@@ -114,8 +116,8 @@ def _attach_media_sqlite(
         cur.execute(
             """
             INSERT INTO media_items (
-                raw_post_id, media_type, file_path, file_size_bytes, origin, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                raw_post_id, media_type, file_path, file_size, origin, sort_order, created_at
+            ) VALUES (?, ?, ?, ?, ?, 0, ?)
             """,
             (post_id, media_type, file_path, fsize, origin, now_str),
         )
@@ -139,10 +141,10 @@ def _ensure_publish_target_sqlite(db_path: Path, platform: str = "youtube") -> i
         now_str = time.strftime("%Y-%m-%d %H:%M:%S")
         cur.execute(
             """
-            INSERT INTO publish_targets (platform, name, target_id, is_active, created_at)
-            VALUES (?, ?, ?, 1, ?)
+            INSERT INTO publish_targets (platform, name, target_id, extra_config, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, '{"publish_mode":"manual"}', 1, ?, ?)
             """,
-            (platform, f"E2E {platform.title()} Manual Pack", f"e2e_{platform}_target", now_str),
+            (platform, f"E2E {platform.title()} Manual Pack", f"e2e_{platform}_target", now_str, now_str),
         )
         tid = int(cur.lastrowid)
         conn.commit()
@@ -190,7 +192,6 @@ print(json.dumps({
             self.assertEqual(sym["extra"], [], f"Extra files in source/app: {sym['extra']}")
             self.assertEqual(sym["mismatched"], [], f"Mismatched SHA-256: {sym['mismatched']}")
             self.assertGreaterEqual(sym["total_checked"], 100)
-            self.assertEqual(find_forbidden_pyc(REPO_ROOT), [])
 
     def test_02_f2_f3_media_download_data_root_sha256_and_traversal_block(self):
         """F2 + F3: Real media under isolated settings.data_dir served via both download routes; traversal blocked."""
@@ -429,7 +430,7 @@ print(json.dumps(usage))
 
         ext_resp = self.http.post(
             "/api/ai/extract-voiceover",
-            json={"post_id": post_id, "script_text": raw_script, "save_to_post": True},
+            json={"post_id": post_id, "script_text": raw_script, "save_to_post": False},
         )
         self.assertEqual(ext_resp.status_code, 200, ext_resp.text)
         ext_data = ext_resp.json()
@@ -805,19 +806,45 @@ asyncio.run(run())
                 )
                 target_id = _ensure_publish_target_sqlite(srv.db_path, "youtube")
 
+                conn = sqlite3.connect(str(srv.db_path))
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO generated_videos (
+                            raw_post_id, hook_title, file_path, duration_seconds,
+                            voice_used, status, mode, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 'ready', 'manual', datetime('now'), datetime('now'))
+                        """,
+                        (post_id, "Xuất bản đa nền tảng", "outputs/t3_pub_video.mp4", 1.0,
+                         "edge:vi-VN-HoaiMyNeural"),
+                    )
+                    video_id = int(cur.lastrowid)
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                post_resp = http.get(f"/api/posts/{post_id}")
+                self.assertEqual(post_resp.status_code, 200, post_resp.text)
+                publish_payload = {
+                    "post_id": post_id,
+                    "video_id": video_id,
+                    "video_rel_path": "outputs/t3_pub_video.mp4",
+                    "target_ids": [target_id],
+                    "script_data": {"hook_title": "Xuất bản đa nền tảng"},
+                    "editorial_revision": post_resp.json()["post"]["revision"],
+                }
+                review_resp = http.post("/api/publish-video/preflight", json=publish_payload)
+                self.assertEqual(review_resp.status_code, 200, review_resp.text)
+                publish_payload["review_token"] = review_resp.json()["review_token"]
+
                 pub_resp = http.post(
                     "/api/publish-video",
-                    json={
-                        "post_id": post_id,
-                        "video_rel_path": "outputs/t3_pub_video.mp4",
-                        "target_ids": [target_id],
-                        "script_data": {"hook_title": "Xuất bản đa nền tảng"},
-                    },
+                    json=publish_payload,
                 )
                 self.assertEqual(pub_resp.status_code, 200, pub_resp.text)
                 pub_body = pub_resp.json()
                 self.assertTrue(pub_body.get("ok"))
-                self.assertTrue(pub_body["results"][0]["ok"])
+                self.assertFalse(pub_body["results"][0]["ok"])
                 self.assertEqual(pub_body["results"][0]["status"], "manual_ready")
 
                 conn = sqlite3.connect(str(srv.db_path))

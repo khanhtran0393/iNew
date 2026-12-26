@@ -146,7 +146,7 @@
                             <div class="font-semibold text-sm text-[#1C1C1E]">{{ grp.name }}</div>
                             <div class="flex items-center space-x-2 text-xs text-[#8A8A8E] mt-1">
                                 <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px]">
-                                    {{ grp.topic.name }}
+                                    {{ grp.topic.name if grp.topic else 'Chưa gắn chủ đề' }}
                                 </span>
                                 <span class="font-mono text-[#AEAEB2]">Chat ID: {{ grp.telegram_chat_id }}</span>
                             </div>

@@ -5,11 +5,11 @@ app_dir = Path("app")
 app_dir.mkdir(exist_ok=True)
 
 # 1. app/__init__.py
-(app_dir / "__init__.py").write_text('"""iNew News Aggregation and Multi-Platform Publishing System."""\n__version__ = "1.0.0"\n', encoding="utf-8")
+(app_dir / "__init__.py").write_text('"""iNew News Aggregation and Multi-Platform Publishing System."""\nfrom .version import VERSION as __version__\n', encoding="utf-8")
 
 # 2. app/_build_info.py
 (app_dir / "_build_info.py").write_text('''"""Build information and default licensing keys."""
-VERSION = "1.0.0"
+from .version import VERSION, BUILD_ID
 PUBLIC_KEY = "VnOm9l4HxzfkSKJAvRhrveS-W6HmP759iP9jcPW1wEM"
 LICENSE_SERVER_URL = ""
 ENFORCE = True

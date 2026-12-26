@@ -4,6 +4,7 @@ import json
 import socket
 import logging
 import webbrowser
+import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -20,37 +21,53 @@ def get_desktop_config_path() -> Path:
 
 
 def read_desktop_config() -> Dict[str, Any]:
+    defaults = {"allow_lan": settings.ALLOW_LAN, "port": settings.PORT, "auto_open_browser": True}
     cfg_path = get_desktop_config_path()
     if cfg_path.exists():
         try:
-            return json.loads(cfg_path.read_text(encoding="utf-8"))
+            value = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(value, dict):
+                raise ValueError("Desktop configuration must be an object")
+            return {**defaults, **value}
         except Exception as e:
             logger.warning(f"Failed to read desktop config: {e}")
-    return {"allow_lan": False, "port": DEFAULT_PORT, "auto_open_browser": True}
+    return defaults
 
 
 def write_desktop_config(cfg: Dict[str, Any]) -> None:
     cfg_path = get_desktop_config_path()
+    temporary = cfg_path.with_name(f"{cfg_path.name}.{uuid.uuid4().hex}.tmp")
     try:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        temporary.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        temporary.replace(cfg_path)
     except Exception as e:
         logger.error(f"Failed to write desktop config: {e}")
+        raise
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def saved_allow_lan() -> bool:
+    value = read_desktop_config().get("allow_lan", settings.ALLOW_LAN)
+    return value is True or str(value).lower() in ("true", "on", "1")
 
 
 def currently_lan() -> bool:
-    env_val = os.environ.get("INEW_BOUND_HOST", "")
-    if env_val in ("0.0.0.0", "*"):
-        return True
-    cfg = read_desktop_config()
-    return bool(cfg.get("allow_lan", settings.ALLOW_LAN))
+    host = os.environ.get("INEW_BOUND_HOST", settings.HOST)
+    return host not in ("127.0.0.1", "localhost", "::1")
+
+
+def get_bind_host() -> str:
+    # An explicit process override is used by isolated runs and deployments.
+    return os.environ.get("HOST") or ("0.0.0.0" if saved_allow_lan() else "127.0.0.1")
 
 
 def set_allow_lan(enabled: bool) -> None:
-    settings.ALLOW_LAN = enabled
     cfg = read_desktop_config()
     cfg["allow_lan"] = enabled
     write_desktop_config(cfg)
+    settings.ALLOW_LAN = enabled
     logger.info(f"LAN access setting changed to: {enabled}")
 
 
@@ -82,20 +99,24 @@ def lan_addresses() -> List[str]:
     except Exception:
         pass
 
-    if not addresses:
-        addresses.append("127.0.0.1")
     return addresses
 
 
 def get_server_port() -> int:
-    env_port = os.environ.get("INEW_PORT")
-    if env_port:
+    for name in ("INEW_PORT", "PORT"):
+        env_port = os.environ.get(name)
         try:
-            return int(env_port)
-        except ValueError:
-            pass
+            port = int(env_port)
+            if 1 <= port <= 65535:
+                return port
+        except (TypeError, ValueError):
+            continue
     cfg = read_desktop_config()
-    return int(cfg.get("port", DEFAULT_PORT))
+    try:
+        port = int(cfg.get("port", settings.PORT))
+        return port if 1 <= port <= 65535 else settings.PORT
+    except (ValueError, TypeError):
+        return settings.PORT
 
 
 def open_browser(port: Optional[int] = None) -> None:
@@ -108,10 +129,17 @@ def open_browser(port: Optional[int] = None) -> None:
         logger.warning(f"Could not open browser automatically: {e}")
 
 
+def can_restart() -> bool:
+    return os.environ.get("INEW_RESTART_OWNER_PID") == str(os.getpid())
+
+
 def request_restart() -> None:
+    if not can_restart():
+        raise RuntimeError("Bản đang chạy chưa hỗ trợ tự khởi động lại; hãy đóng rồi mở lại iNew.")
     restart_flag = settings.data_dir / ".restart_pending"
     try:
-        restart_flag.write_text("1", encoding="utf-8")
+        restart_flag.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
         logger.info("Restart request flag written.")
     except Exception as e:
         logger.error(f"Failed to write restart flag: {e}")
+        raise

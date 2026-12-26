@@ -10,18 +10,14 @@ from io import BytesIO
 from unittest.mock import patch, AsyncMock, MagicMock
 from pathlib import Path
 from PIL import Image
-from starlette.testclient import TestClient
-from sqlalchemy.orm import joinedload
-
 ROOT_DIR = Path(r"d:\iNew")
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.main import app
 from app.services import ai_image, llm_providers
-from app.database import SessionLocal
-from app.models import User
-from app.web.auth import get_current_user, require_editor, require_admin, get_current_user_optional
+from app.web.auth import get_current_user, get_current_user_optional
+from tests.test_harness import IsolatedDatabaseHarness, create_test_client
 
 def get_valid_png_bytes() -> bytes:
     buf = BytesIO()
@@ -31,30 +27,15 @@ def get_valid_png_bytes() -> bytes:
 class TestAiSettingsAndFlowModels(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        def mock_user():
-            db = SessionLocal()
-            try:
-                u = db.query(User).options(joinedload(User.role)).filter_by(id=1).first()
-                if u and u.role:
-                    _ = u.role.slug
-                return u
-            finally:
-                db.close()
-
-        app.dependency_overrides[get_current_user] = mock_user
-        app.dependency_overrides[get_current_user_optional] = mock_user
-        app.dependency_overrides[require_editor] = mock_user
-        app.dependency_overrides[require_admin] = mock_user
-        cls.client = TestClient(app, raise_server_exceptions=True)
+        cls.harness = IsolatedDatabaseHarness()
+        cls.client = create_test_client(cls.harness)
+        admin_override = app.dependency_overrides[get_current_user]
+        app.dependency_overrides[get_current_user_optional] = admin_override
 
     @classmethod
     def tearDownClass(cls):
-        app.dependency_overrides.clear()
-        try:
-            from app.database import engine
-            engine.dispose()
-        except Exception:
-            pass
+        cls.client.close()
+        cls.harness.teardown()
 
     def test_image_providers_and_models_decoupling(self):
         """Xác minh Nguồn Tạo Ảnh và Model Flow hoàn toàn tách bạch, OpenAI (DALL-E 3) không phải model Flow"""

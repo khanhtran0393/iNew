@@ -17,7 +17,9 @@ sys.dont_write_bytecode = True
 import os
 sys.path.insert(0, os.path.abspath("."))
 import json
+import subprocess
 import tempfile
+import shutil
 from pathlib import Path
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock
@@ -27,12 +29,16 @@ from starlette.testclient import TestClient
 from tests.test_harness import IsolatedDatabaseHarness, create_test_client, create_sample_png_bytes
 from app.main import app as fastapi_app
 from app.models import RawPost, User, Role, GeneratedVideo, LipsyncJob, PublishTarget
+from app.config import settings
 from app.services import studio_store
 from app.services.web_image_search import parse_bing_images
 
 
 class TestUnblockedBottlenecks(unittest.TestCase):
     def setUp(self):
+        self._original_data_root = settings.DATA_ROOT_PATH
+        self._temporary_data_root = Path(tempfile.mkdtemp(prefix="inew_unblocked_data_"))
+        settings.DATA_ROOT_PATH = self._temporary_data_root
         self.harness = IsolatedDatabaseHarness()
         self.client = create_test_client(self.harness, as_user_id=1)
 
@@ -48,8 +54,12 @@ class TestUnblockedBottlenecks(unittest.TestCase):
             db.merge(self.post)
 
     def tearDown(self):
-        fastapi_app.dependency_overrides.clear()
-        self.harness.teardown()
+        try:
+            fastapi_app.dependency_overrides.clear()
+            self.harness.teardown()
+        finally:
+            settings.DATA_ROOT_PATH = self._original_data_root
+            shutil.rmtree(self._temporary_data_root, ignore_errors=True)
 
     def _auth_headers(self, user_id: int = 1) -> dict:
         self.client = create_test_client(self.harness, as_user_id=user_id)
@@ -101,7 +111,7 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         self._auth_headers(2)
 
         # Create sample base image
-        sample_img = Path("data/outputs") / "test_base.png"
+        sample_img = settings.outputs_dir / "test_base.png"
         sample_img.parent.mkdir(parents=True, exist_ok=True)
         sample_img.write_bytes(create_sample_png_bytes(1080, 1920))
 
@@ -109,12 +119,16 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         import base64
         layer_b64 = "data:image/png;base64," + base64.b64encode(create_sample_png_bytes(200, 100)).decode()
 
-        with patch("app.services.proc.run") as mock_proc, \
-             patch("app.services.video_remixer.get_media_duration_seconds", return_value=24.0):
-            def side_proc(cmd):
-                # Touch output mp4
-                out_path = Path(cmd[-1])
-                out_path.write_bytes(b"MOCK_MP4_RENDER")
+        with patch("app.services.proc.run") as mock_proc:
+            def side_proc(cmd, **kwargs):
+                # Run the exact FFmpeg graph built by the application and return
+                # the real process result to its output validation.
+                return subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=kwargs.get("timeout", 120),
+                )
             mock_proc.side_effect = side_proc
 
             resp = self.client.post("/api/video-editor/render", json={
@@ -142,21 +156,26 @@ class TestUnblockedBottlenecks(unittest.TestCase):
             self.assertTrue(data.get("success"))
             self.assertIn("file_path", data)
             self.assertIn("video_url", data)
-            self.assertEqual(data.get("duration"), 24.0)
+            self.assertEqual(data.get("duration"), 5.0)
 
     def test_04_lipsync_render_and_jobs_normalized_done(self):
         """4. /api/lipsync/render accepts alias fields and /api/lipsync/jobs/{id} returns status: done."""
         self._auth_headers(2)
 
         # Dispatch job
-        resp = self.client.post("/api/lipsync/render", json={
-            "raw_post_id": 101,
-            "mode": "talking_photo",
-            "source_media_path": "local",
-            "audio_path": "data/sample_voice.mp3",
-            "layout": "pip_bottom_right",
-            "engine": "local"
-        })
+        audio_fixture = settings.voices_dir / "test_synth.mp3"
+        shutil.copy2(Path(__file__).resolve().parent.parent / "data" / "voices" / "test_synth.mp3", audio_fixture)
+        avatar_fixture = settings.outputs_dir / "lipsync_avatar.png"
+        avatar_fixture.write_bytes(create_sample_png_bytes())
+        with patch("app.services.tasks.spawn", side_effect=lambda coro, **kwargs: coro.close()):
+            resp = self.client.post("/api/lipsync/render", json={
+                "raw_post_id": 101,
+                "mode": "talking_photo",
+                "source_media_path": str(avatar_fixture),
+                "audio_path": str(audio_fixture),
+                "layout": "pip_bottom_right",
+                "engine": "local"
+            })
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertTrue(data.get("ok"))
@@ -167,8 +186,13 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         with self.harness.session_scope() as db:
             j = db.query(LipsyncJob).filter_by(id=job_id).first()
             j.status = "completed"
-            test_out = Path("data/outputs") / f"lipsync_{job_id}.mp4"
-            test_out.write_bytes(b"MOCK_LIPSYNC_VIDEO")
+            test_out = settings.outputs_dir / f"lipsync_{job_id}.mp4"
+            from app.services.proc import FFMPEG_BIN
+            subprocess.run(
+                [FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                 "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(test_out)],
+                capture_output=True, check=True, timeout=60,
+            )
             j.output_path = str(test_out)
 
         with patch("app.services.video_remixer.get_media_duration_seconds", return_value=8.4):
@@ -187,16 +211,25 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         self._auth_headers(2)
 
         # Prepare dummy videos
-        anchor_file = Path("data/outputs/mock_anchor.mp4")
-        news_file = Path("data/outputs/mock_news.mp4")
+        anchor_file = settings.outputs_dir / "mock_anchor.mp4"
+        news_file = settings.outputs_dir / "mock_news.mp4"
         anchor_file.parent.mkdir(parents=True, exist_ok=True)
-        anchor_file.write_bytes(b"MOCK_ANCHOR")
-        news_file.write_bytes(b"MOCK_NEWS")
+        from app.services.proc import FFMPEG_BIN
+        for source in (anchor_file, news_file):
+            subprocess.run(
+                [FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                 "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)],
+                capture_output=True, check=True, timeout=60,
+            )
 
         with patch("app.services.lipsync_service.composite_video", return_value=True) as mock_comp, \
              patch("app.services.video_remixer.get_media_duration_seconds", return_value=15.0):
             def side_comp(talking_video_path, background_media_path, output_path, layout, aspect_ratio):
-                Path(output_path).write_bytes(b"MOCK_COMPOSITE_RESULT")
+                subprocess.run(
+                    [FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                     "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(output_path)],
+                    capture_output=True, check=True, timeout=60,
+                )
                 return True
             mock_comp.side_effect = side_comp
 
@@ -273,9 +306,14 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         mock_bot.session.close = AsyncMock()
 
         with patch("aiogram.Bot", return_value=mock_bot):
-            dummy_vid = Path("data/outputs/dummy_pub.mp4")
+            dummy_vid = settings.outputs_dir / "dummy_pub.mp4"
             dummy_vid.parent.mkdir(parents=True, exist_ok=True)
-            dummy_vid.write_bytes(b"VIDEO_PUB")
+            from app.services.proc import FFMPEG_BIN
+            subprocess.run(
+                [FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                 "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(dummy_vid)],
+                capture_output=True, check=True, timeout=60,
+            )
 
             from app.services.multi_platform_publisher import publish_video_to_telegram
             import asyncio
@@ -293,28 +331,21 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         """9. render_custom_edited_video preserves custom layers and composites onto base."""
         from app.services.video_editor_service import render_custom_edited_video
 
-        sample_img = Path("data/outputs/test_base_custom.png")
+        sample_img = settings.outputs_dir / "test_base_custom.png"
         sample_img.parent.mkdir(parents=True, exist_ok=True)
         sample_img.write_bytes(create_sample_png_bytes(1080, 1920))
 
-        layer_img = Path("data/outputs/test_layer_custom.png")
+        layer_img = settings.outputs_dir / "test_layer_custom.png"
         layer_img.write_bytes(create_sample_png_bytes(200, 100))
 
-        with patch("app.services.proc.run") as mock_proc:
-            def side_proc(cmd):
-                out_path = Path(cmd[-1])
-                out_path.write_bytes(b"MOCK_CUSTOM_MP4")
-            mock_proc.side_effect = side_proc
-
-            out = render_custom_edited_video({
-                "post_id": 101,
-                "source_media": [str(sample_img)],
-                "layers": [
-                    {"png": str(layer_img), "x": 100, "y": 200, "width": 200, "height": 100}
-                ]
-            })
-            self.assertTrue(out.exists())
-            self.assertTrue(mock_proc.called)
+        out = render_custom_edited_video({
+            "post_id": 101,
+            "source_media": [str(sample_img)],
+            "layers": [
+                {"png": str(layer_img), "x": 100, "y": 200, "width": 200, "height": 100}
+            ]
+        })
+        self.assertTrue(out.exists())
 
     def test_10_article_fetcher_sets_has_media(self):
         """10. fetch_for_post marks post.has_media = True when extracting images."""
@@ -348,12 +379,11 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         from app.services.lipsync_service import dispatch_lipsync_job, composite_video
         import asyncio
 
-        dummy_audio = Path("data/outputs/dummy_voice.mp3")
-        dummy_audio.parent.mkdir(parents=True, exist_ok=True)
-        dummy_audio.write_bytes(b"MOCK_VOICE_AUDIO")
+        dummy_audio = settings.voices_dir / "test_synth.mp3"
+        shutil.copy2(Path(__file__).resolve().parent.parent / "data" / "voices" / "test_synth.mp3", dummy_audio)
 
         with patch("app.services.tasks.spawn") as mock_spawn:
-            mock_spawn.side_effect = lambda coro: coro.close()
+            mock_spawn.side_effect = lambda coro, **kwargs: coro.close()
             job = dispatch_lipsync_job(
                 mode="talking_photo",
                 avatar_path="local",
@@ -364,17 +394,22 @@ class TestUnblockedBottlenecks(unittest.TestCase):
             self.assertIsNotNone(job.id)
             self.assertTrue(mock_spawn.called)
 
-        bg_img = Path("data/outputs/dummy_bg.jpg")
+        bg_img = settings.outputs_dir / "dummy_bg.jpg"
         bg_img.write_bytes(create_sample_png_bytes(1080, 1920))
-        anchor_vid = Path("data/outputs/dummy_anchor.mp4")
-        anchor_vid.write_bytes(b"MOCK_ANCHOR")
-        comp_out = Path("data/outputs/dummy_comp_out.mp4")
+        anchor_vid = settings.outputs_dir / "dummy_anchor.mp4"
+        from app.services.proc import FFMPEG_BIN
+        subprocess.run(
+            [FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+             "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(anchor_vid)],
+            capture_output=True, check=True, timeout=60,
+        )
+        comp_out = settings.outputs_dir / "dummy_comp_out.mp4"
 
         with patch("app.services.lipsync_service.run") as mock_run:
             mock_res = MagicMock()
             mock_res.returncode = 0
-            def side_comp(cmd):
-                comp_out.write_bytes(b"COMPOSITE_OK")
+            def side_comp(cmd, **kwargs):
+                subprocess.run(cmd, capture_output=True, check=True, timeout=kwargs.get("timeout", 120))
                 return mock_res
             mock_run.side_effect = side_comp
 
@@ -407,9 +442,10 @@ class TestUnblockedBottlenecks(unittest.TestCase):
             media_id = m.id
 
         with patch("app.services.media_fetcher.download_media_file", new_callable=AsyncMock) as mock_dl:
+            downloaded_png = create_sample_png_bytes()
             def side_dl(url, target_path):
                 Path(target_path).parent.mkdir(parents=True, exist_ok=True)
-                Path(target_path).write_bytes(b"DOWNLOADED_IMAGE_DATA_12345")
+                Path(target_path).write_bytes(downloaded_png)
                 return True
             mock_dl.side_effect = side_dl
 
@@ -422,7 +458,7 @@ class TestUnblockedBottlenecks(unittest.TestCase):
         with self.harness.session_scope() as db:
             refreshed = db.query(MediaItem).filter_by(id=media_id).first()
             self.assertFalse(str(refreshed.file_path).startswith("http"))
-            self.assertEqual(refreshed.file_size_bytes, len(b"DOWNLOADED_IMAGE_DATA_12345"))
+            self.assertEqual(refreshed.file_size_bytes, len(downloaded_png))
 
     def test_13_videos_source_filter_and_pagination(self):
         """13. /videos filters by source_id across source & generated tabs with proper pagination."""

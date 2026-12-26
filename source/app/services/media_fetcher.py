@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from PIL import Image
 
-from app.config import settings
+from app.config import resolve_media_path, settings
 from app.services.proc import FFPROBE_BIN, run_process_async
 
 logger = logging.getLogger("ak_news.media_fetcher")
@@ -389,13 +389,19 @@ async def download_media_for_post(post_id: int) -> bool:
 
         updated = False
         for idx, item in enumerate(post.media_items):
-            fp = item.file_path or ""
-            if fp.startswith("http"):
+            fp = (item.file_path or "").strip()
+            file_is_remote = fp.lower().startswith(("http://", "https://"))
+            local_path = None if file_is_remote else resolve_media_path(fp, media_only=True)
+            if local_path is not None and local_path.is_file():
+                continue
+
+            remote_url = fp if file_is_remote else (item.remote_url or "").strip()
+            if remote_url.lower().startswith(("http://", "https://")):
                 if not item.remote_url:
-                    item.remote_url = fp
+                    item.remote_url = remote_url
                 ext = ".mp4" if item.media_type == "video" else ".jpg"
                 tgt_path = prepare_media_target_path(post_id, f"media_{idx}{ext}")
-                ok = await download_media_file(fp, str(tgt_path), media_type=item.media_type)
+                ok = await download_media_file(remote_url, str(tgt_path), media_type=item.media_type)
                 if ok and tgt_path.exists():
                     item.file_path = str(tgt_path)
                     item.file_size_bytes = tgt_path.stat().st_size
@@ -404,7 +410,7 @@ async def download_media_for_post(post_id: int) -> bool:
 
         if updated:
             db.commit()
-        return True
+        return updated
     except Exception as e:
         logger.error(f"download_media_for_post failed for #{post_id}: {e}")
         return False

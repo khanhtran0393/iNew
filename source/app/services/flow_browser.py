@@ -17,8 +17,10 @@ import os
 import random
 import socket
 import subprocess
+import threading
 import time
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -136,6 +138,45 @@ def mark_clean_exit(profile_dir: Path) -> None:
 
 class FlowBrowserError(RuntimeError):
     """Error with an explicit code while working with Flow (tool 42)."""
+
+
+class FlowRequestCancelled(FlowBrowserError):
+    pass
+
+
+class FlowRequestTimeout(FlowBrowserError):
+    pass
+
+
+class FlowRequestBudget:
+    """One monotonic deadline shared by async callers and their blocking worker."""
+
+    def __init__(self, timeout: float = 300.0):
+        self.started = time.monotonic()
+        self.deadline = self.started + max(0.0, float(timeout))
+        self.cancel_event = threading.Event()
+        self.phase = "queued"
+        self.request_id = "%x" % id(self)
+
+    def check(self, phase: Optional[str] = None) -> float:
+        remaining = self.deadline - time.monotonic()
+        active = phase or self.phase
+        if remaining <= 0:
+            raise FlowRequestTimeout("FLOW_DEADLINE phase=%s: hết thời gian xử lý Flow" % active)
+        if self.cancel_event.is_set():
+            raise FlowRequestCancelled("FLOW_CANCELLED phase=%s: yêu cầu Flow đã dừng" % active)
+        if phase and phase != self.phase:
+            self.phase = phase
+            logger.info("Flow request=%s phase=%s elapsed=%.2fs remaining=%.2fs",
+                        self.request_id, phase, time.monotonic() - self.started, remaining)
+        return remaining
+
+    def limit(self, seconds: float, phase: Optional[str] = None) -> float:
+        return min(float(seconds), self.check(phase))
+
+    def pause(self, seconds: float) -> None:
+        self.cancel_event.wait(self.limit(seconds))
+        self.check()
 
 
 def find_chrome() -> Optional[Path]:
@@ -363,11 +404,13 @@ class _CDP:
     waiting for a command reply (the old inline-recv loop silently dropped them).
     """
 
-    def __init__(self, ws_url: str):
+    def __init__(self, ws_url: str, request_budget: Optional[FlowRequestBudget] = None):
         import threading
         from websockets.sync.client import connect
 
-        self._ws = connect(ws_url, max_size=None, open_timeout=30)
+        self.request_budget = request_budget
+        self._ws = connect(ws_url, max_size=None,
+                           open_timeout=request_budget.limit(30, "cdp_connect") if request_budget else 30)
         self._id = 0
         self._lock = threading.Lock()
         self._replies: Dict[int, Dict[str, Any]] = {}
@@ -381,11 +424,16 @@ class _CDP:
         while True:
             try:
                 raw = self._ws.recv(timeout=1.0)
-            except Exception:
+            except TimeoutError:
                 with self._event_cv:
                     if self._closed:
                         return
                 continue
+            except Exception:
+                with self._event_cv:
+                    self._closed = True
+                    self._event_cv.notify_all()
+                return
             try:
                 msg = json.loads(raw)
             except Exception:
@@ -399,20 +447,28 @@ class _CDP:
                     self._event_cv.notify_all()
 
     def send(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 60.0) -> Dict[str, Any]:
+        if self.request_budget:
+            timeout = self.request_budget.limit(timeout)
         with self._lock:
+            if self._closed:
+                raise FlowBrowserError("FLOW_CDP_CLOSED: kết nối Flow đã đóng")
             self._id += 1
             mid = self._id
         try:
             self._ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
         except Exception as e:
             raise FlowBrowserError("%s: send failed (%s)" % (method, e))
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         with self._event_cv:
             while mid not in self._replies:
-                remaining = deadline - time.time()
+                if self.request_budget:
+                    self.request_budget.check()
+                if self._closed:
+                    raise FlowBrowserError("FLOW_CDP_CLOSED: kết nối Flow đã đóng")
+                remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise FlowBrowserError("%s: timeout" % method)
-                self._event_cv.wait(min(remaining, 1.0))
+                self._event_cv.wait(min(remaining, .2))
             msg = self._replies.pop(mid)
         if "error" in msg:
             raise FlowBrowserError("%s: %s" % (method, msg["error"]))
@@ -464,26 +520,52 @@ class FlowBrowser:
     """One Chrome session for a Flow account (own persistent profile)."""
 
     def __init__(self, profile_dir: Path, cookies: Optional[List[Dict[str, Any]]] = None,
-                 chrome_path: Optional[Path] = None, timeout: float = 90.0):
+                 chrome_path: Optional[Path] = None, timeout: float = 90.0,
+                 request_budget: Optional[FlowRequestBudget] = None):
         self.profile_dir = Path(profile_dir)
         self.cookies = cookies or []
         self.chrome_path = chrome_path or find_chrome()
         self.timeout = timeout
+        self.request_budget = request_budget
         self._proc: Optional[subprocess.Popen] = None
         self._cdp: Optional[_CDP] = None
         self.port = 0
 
+    def set_request_budget(self, request_budget: FlowRequestBudget) -> None:
+        self.request_budget = request_budget
+        if self._cdp:
+            self._cdp.request_budget = request_budget
+
+    def _check_request(self, phase: Optional[str] = None) -> None:
+        if self.request_budget:
+            self.request_budget.check(phase)
+
+    def _request_timeout(self, seconds: float) -> float:
+        return self.request_budget.limit(seconds) if self.request_budget else seconds
+
+    def _pause(self, seconds: float) -> None:
+        if self.request_budget:
+            self.request_budget.pause(seconds)
+        else:
+            time.sleep(seconds)
+
     def start(self) -> None:
+        self._check_request("browser_start")
         if not self.chrome_path or not self.chrome_path.exists():
             raise FlowBrowserError("Khong tim thay Chrome de chay Flow (can Chrome hoac Chrome for Testing).")
         self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self._check_request()
         # Clear locks and session files to avoid tab stacking and ensure clean background launch
         clean_profile_locks(self.profile_dir)
+        self._check_request()
         wipe_sessions(self.profile_dir)
+        self._check_request()
         mark_clean_exit(self.profile_dir)
+        self._check_request()
         # A leftover Chrome on the same profile would swallow our launch and
         # never open the debugging port -> clear it first.
         self._kill_orphans()
+        self._check_request()
         self.port = _free_port()
         args = [
             str(self.chrome_path),
@@ -494,9 +576,10 @@ class FlowBrowser:
             "--window-position=9999,9999",
             "about:blank",
         ]
+        self._check_request()
         self._proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         target = self._wait_target()
-        self._cdp = _CDP(target["webSocketDebuggerUrl"])
+        self._cdp = _CDP(target["webSocketDebuggerUrl"], request_budget=self.request_budget)
         self._cdp.send("Network.enable", {})
         self._cdp.send("Page.enable", {})
         self._cdp.send("Runtime.enable", {})
@@ -505,23 +588,30 @@ class FlowBrowser:
             w = self._cdp.send("Browser.getWindowForTarget", {}, timeout=5)
             if w and w.get("windowId"):
                 self._cdp.send("Browser.setWindowBounds", {"windowId": w["windowId"], "bounds": {"windowState": "minimized"}}, timeout=5)
+        except (FlowRequestCancelled, FlowRequestTimeout):
+            raise
         except Exception:
             pass
         if self.cookies:
             self.inject_cookies(self.cookies)
 
     def _wait_target(self) -> Dict[str, Any]:
-        deadline = time.time() + 30
+        self._check_request("cdp_start")
+        deadline = time.monotonic() + self._request_timeout(30)
         last: Optional[Exception] = None
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
+            self._check_request()
             try:
-                raw = urllib.request.urlopen("http://127.0.0.1:%d/json/list" % self.port, timeout=3).read()
+                raw = urllib.request.urlopen("http://127.0.0.1:%d/json/list" % self.port,
+                                             timeout=self._request_timeout(min(3, max(.01, deadline-time.monotonic())))).read()
                 for t in json.loads(raw):
                     if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
                         return t
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception as e:
                 last = e
-            time.sleep(0.4)
+            self._pause(.4)
         raise FlowBrowserError("Khong ket noi duoc Chrome (CDP): %s" % last)
 
     def _profile_lock_owners(self) -> List[int]:
@@ -649,10 +739,12 @@ class FlowBrowser:
     # -- cookies --
     def inject_cookies(self, cookies: List[Dict[str, Any]]) -> int:
         """Load Google cookies into the Chrome session (empty profile + imported cookies)."""
+        self._check_request("session_setup")
         if not self._cdp:
             return 0
         n = 0
         for c in cookies:
+            self._check_request()
             name = c.get("name")
             value = c.get("value")
             if not name or value is None:
@@ -665,10 +757,12 @@ class FlowBrowser:
                     "path": c.get("path") or "/", "secure": True,
                     "httpOnly": bool(c.get("httpOnly")),
                     "sameSite": "None",
-                }, timeout=15)
+                }, timeout=self._request_timeout(15))
                 n += 1
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception as e:
-                logger.debug("setCookie %s failed: %s", name, e)
+                logger.debug("Flow session setup failed: %s", type(e).__name__)
         return n
 
     def _focus_page(self) -> None:
@@ -679,39 +773,71 @@ class FlowBrowser:
         """
         if not self._cdp:
             return
+        self._check_request()
         for method, params in (
             ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
             ("Page.setWebLifecycleState", {"state": "active"}),
         ):
             try:
-                self._cdp.send(method, params, timeout=10)
+                self._cdp.send(method, params, timeout=self._request_timeout(10))
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception as e:
                 logger.debug("%s failed: %s", method, e)
         try:
             state = self._cdp.eval(
-                "JSON.stringify({v:document.visibilityState,f:document.hasFocus()})")
+                "JSON.stringify({v:document.visibilityState,f:document.hasFocus()})",
+                timeout=self._request_timeout(5))
             logger.debug("page focus state: %s", state)
+        except (FlowRequestCancelled, FlowRequestTimeout):
+            raise
         except Exception:
             pass
 
     # -- navigation --
     def open_project(self, project_id: str) -> None:
+        self._check_request("project_ready")
         if not self._cdp:
             raise FlowBrowserError("CDP chua san sang")
         target = "%s/project/%s" % (FLOW_ORIGIN, project_id)
-        deadline = time.time() + self.timeout
+        deadline = time.monotonic() + self._request_timeout(self.timeout)
+
+        def poll_timeout(seconds: float) -> float:
+            self._check_request()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise FlowRequestTimeout("FLOW_PROJECT_TIMEOUT: trang dự án Flow chưa sẵn sàng")
+            return self._request_timeout(min(seconds, remaining))
+
+        def check_login_redirect(href: str) -> None:
+            location = urlsplit(str(href))
+            host, path = (location.hostname or "").lower(), location.path.lower()
+            if host == "accounts.google.com" or (
+                host.endswith(".google.com") and ("/signin" in path or "/servicelogin" in path)
+            ):
+                raise FlowBrowserError("FLOW_AUTH_REQUIRED: phiên Flow cần đăng nhập lại trong Cài đặt AI trước khi tạo ảnh")
+
         reloaded = False
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
+            self._check_request()
             try:
-                href = self._cdp.eval("location.href") or ""
+                href = self._cdp.eval("location.href", timeout=poll_timeout(5)) or ""
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
             except Exception:
                 href = ""
+            check_login_redirect(href)
             if "/project/" + project_id not in href:
                 try:
-                    self._cdp.send("Page.navigate", {"url": target}, timeout=30)
+                    self._cdp.send("Page.navigate", {"url": target}, timeout=poll_timeout(15))
+                except (FlowRequestCancelled, FlowRequestTimeout):
+                    raise
                 except Exception:
                     try:
-                        self._cdp.eval("window.location.href = %s; 'nav'" % json.dumps(target), await_promise=False)
+                        self._cdp.eval("window.location.href = %s; 'nav'" % json.dumps(target),
+                                       await_promise=False, timeout=poll_timeout(5))
+                    except (FlowRequestCancelled, FlowRequestTimeout):
+                        raise
                     except Exception:
                         pass
             elif not reloaded:
@@ -719,31 +845,41 @@ class FlowBrowser:
                 # server Flow tu choi. Ep tai lai MOT lan de lay token moi.
                 reloaded = True
                 try:
-                    self._cdp.send("Page.reload", {"ignoreCache": True}, timeout=30)
+                    self._cdp.send("Page.reload", {"ignoreCache": True}, timeout=poll_timeout(15))
+                except (FlowRequestCancelled, FlowRequestTimeout):
+                    raise
                 except Exception:
                     try:
-                        self._cdp.eval("location.reload()", await_promise=False)
+                        self._cdp.eval("location.reload()", await_promise=False, timeout=poll_timeout(5))
+                    except (FlowRequestCancelled, FlowRequestTimeout):
+                        raise
                     except Exception:
                         pass
-            time.sleep(2.0)
+            self._pause(min(2, max(.01, deadline-time.monotonic())))
             try:
-                href = self._cdp.eval("location.href") or ""
-                ready = self._cdp.eval("!!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e)")
+                href = self._cdp.eval("location.href", timeout=poll_timeout(5)) or ""
+                check_login_redirect(href)
+                ready = self._cdp.eval("!!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e)",
+                                       timeout=poll_timeout(5))
+            except (FlowRequestCancelled, FlowRequestTimeout):
+                raise
+            except FlowBrowserError as error:
+                if str(error).startswith("FLOW_AUTH_REQUIRED"):
+                    raise
+                continue
             except Exception:
                 continue
             if "/project/" + project_id in href and ready:
-                at = self._cdp.eval("(window.WIZ_global_data||{}).SNlM0e") or ""
-                sid = self._cdp.eval("(window.WIZ_global_data||{}).FdrFJe") or ""
                 # Bat buoc: tab phai visible+focus truoc khi tao anh (offscreen tab
                 # bi Chrome bo qua Input.* va khong gui request).
                 self._focus_page()
-                logger.info("Flow project page ready (at=%s sid=%s)", str(at)[-12:], str(sid)[-10:])
+                logger.info("Flow project page ready host=flow.google.com")
                 return
-        raise FlowBrowserError(
-            "Khong mo duoc trang du an Flow (%s) - tai khoan co the chua dang nhap." % project_id)
+        raise FlowRequestTimeout("FLOW_PROJECT_TIMEOUT: trang dự án Flow chưa sẵn sàng; hãy kiểm tra phiên đăng nhập trong Cài đặt AI")
 
     # -- reCAPTCHA --
     def mint_captcha(self, action: str = "IMAGE_GENERATION") -> str:
+        self._check_request("captcha")
         js = """
 (async (args) => {
   const s = Date.now();
@@ -760,7 +896,8 @@ class FlowBrowser:
   } catch (e) { return ''; }
 })(%s)
 """ % json.dumps({"siteKey": SITE_KEY, "action": action})
-        token = self._cdp.eval(js, timeout=60)
+        token = self._cdp.eval(js, timeout=self._request_timeout(60))
+        self._check_request()
         token = str(token or "")
         if len(token) < 100:
             raise FlowBrowserError(
@@ -768,6 +905,8 @@ class FlowBrowser:
         return token
     # -- batchexecute --
     def batchexecute(self, rpcid: str, freq: str, source_path: str, timeout: float = 180.0) -> Dict[str, Any]:
+        self._check_request("generation_rpc" if rpcid == RPC_IMAGE else "flow_rpc")
+        timeout = self._request_timeout(timeout)
         js = """
 (async (args) => {
   const W = window.WIZ_global_data || {};
@@ -786,14 +925,19 @@ class FlowBrowser:
     '&bl=' + encodeURIComponent(bl) + '&f.sid=' + encodeURIComponent(sid || '') +
     '&hl=en&_reqid=' + window.__novaBxReqid + '&rt=c';
   const body = 'f.req=' + encodeURIComponent(args.freq) + '&at=' + encodeURIComponent(at);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), args.timeoutMs);
   try {
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded;charset=utf-8', 'x-same-domain': '1' }, body, credentials: 'include' });
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded;charset=utf-8', 'x-same-domain': '1' }, body, credentials: 'include', signal: controller.signal });
     const text = await r.text();
     return JSON.stringify({ ok: r.ok, status: r.status, text: text.slice(0, 2000000) });
   } catch (e) { return JSON.stringify({ error: 'BX_FETCH: ' + ((e && e.message) || e) }); }
+  finally { clearTimeout(timer); }
 })(%s)
-""" % (BATCHEXECUTE_PATH, json.dumps({"rpcid": rpcid, "freq": freq, "sourcePath": source_path}))
+""" % (BATCHEXECUTE_PATH, json.dumps({"rpcid": rpcid, "freq": freq, "sourcePath": source_path,
+                                       "timeoutMs": max(1, int(timeout * 1000))}))
         raw = self._cdp.eval(js, timeout=timeout)
+        self._check_request()
         try:
             data = json.loads(raw)
         except Exception:
@@ -822,9 +966,11 @@ class FlowBrowser:
     def generate_image(self, prompt: str, project_id: str, seed: Optional[int] = None,
                       aspect_ratio: str = "1:1", model: str = MODEL_BELUGA,
                       count: int = 1) -> Dict[str, Any]:
+        self._check_request("generation")
         if not self._cdp:
             raise FlowBrowserError("CDP chua san sang")
         captcha = self.mint_captcha()
+        self._check_request("generation_rpc")
         seed = seed if seed is not None else random.randint(1, 2000000000)
         payload = build_image_payload(prompt, project_id, captcha, seed,
                                       aspect_ratio=aspect_ratio, model=model,
@@ -843,9 +989,18 @@ class FlowBrowser:
         return parsed
 
     def download(self, url: str) -> bytes:
+        self._check_request("download")
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            data = resp.read()
+        with urllib.request.urlopen(req, timeout=self._request_timeout(90)) as resp:
+            chunks = []
+            while True:
+                self._check_request()
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        self._check_request()
         if len(data) < 1000:
             raise FlowBrowserError("Anh tai ve qua nho - co the link da het han.")
         return data

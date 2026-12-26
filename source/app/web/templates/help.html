@@ -86,7 +86,7 @@
             <ul class="list-disc pl-5 space-y-1.5">
                 <li>Bốn ô số liệu: kênh đang theo dõi, tổng bài thu thập (và số tin mới trong ngày), số bài đang xử lý, dung lượng ổ đĩa còn trống.</li>
                 <li><b>Tiến độ quy trình biên tập</b>: số bài ở từng bước. Bấm vào một ô để mở danh sách bài ở bước đó.</li>
-                <li><b>Tin mới nhận gần đây</b> và <b>Trạng thái hệ thống</b>: thu thập Telegram, bot cảnh báo, sao lưu gần nhất, tự tạo video nháp. Dòng <b>Tự động xuất bản</b> luôn ở trạng thái khoá: iNew không bao giờ tự đăng bài.</li>
+                <li><b>Tin mới nhận gần đây</b> và <b>Trạng thái hệ thống</b>: thu thập Telegram, bot cảnh báo, sao lưu gần nhất. Quản trị viên có thể bật/tắt riêng <b>Tự tạo video nháp</b> và <b>Tự động xuất bản</b> ngay tại đây; lựa chọn được lưu lại. Khi bật, hệ thống chạy theo cài đặt đã lưu. Tự động xuất bản chỉ xử lý video sẵn sàng của bài đã được duyệt; Telegram/Facebook có thể tự đăng khi cấu hình hợp lệ, còn YouTube, TikTok, Douyin và Zalo chỉ chuẩn bị gói tải lên thủ công.</li>
                 <li>Khi ổ đĩa gần đầy, iNew tạm ngừng tự tải ảnh/video và chỉ lưu chữ kèm đường link. Quản trị viên có thể bấm <b>Dọn dẹp ngay</b> để xoá các tệp ảnh/video quá hạn (thông tin bài vẫn được giữ để tải lại khi cần).</li>
             </ul>
 
@@ -188,7 +188,7 @@
             <p class="font-semibold text-[#1C1C1E]">Tạo video nhanh từ trang bài</p>
             <p>Trên trang chi tiết bài, khung <b>Phòng Dựng Video &amp; Xuất Bản Đa Nền Tảng</b> có:</p>
             <ul class="list-disc pl-5 space-y-1.5">
-                <li><b>🚀 1-CLICK TẠO VIDEO</b>: tự tải ảnh/video gốc, nhờ AI viết kịch bản, lồng tiếng và dựng video 9:16. Video được lưu vào Kho video, không tự đăng.</li>
+                <li><b>🚀 1-CLICK TẠO VIDEO</b>: dùng cài đặt AI Copilot, giọng lời bình và nguồn/model ảnh đã lưu; mở Studio, lắp ảnh và phụ đề theo mốc SRT rồi xuất theo thiết kế đã lưu. Màn hình hiện trạng thái và đầu ra thật từng bước. Video được lưu vào Kho video để duyệt rồi đăng.</li>
                 <li><b>⬇️ Tải Media Gốc Về Máy</b>, <b>⚡ 1-Click Remix Nhanh</b> và <b>🎛️ Xưởng Dựng Video (Studio)</b> nếu bạn muốn làm từng bước.</li>
                 <li>Kèm theo video là gói dựng cho CapCut: tệp phụ đề .srt, âm thanh giọng đọc và kịch bản.</li>
             </ul>
@@ -311,18 +311,18 @@
             <ol class="list-decimal pl-5 space-y-1.5">
                 <li>Bấm <b>➕ Thêm Tài Khoản Mới</b>.</li>
                 <li>Chọn <b>Hãng AI</b>, đặt <b>Tên Gợi Nhớ</b>, dán <b>API Key</b> (có liên kết <b>lấy key ở đâu?</b> cho từng hãng).</li>
-                <li>Chọn <b>Phiên Bản Mô Hình AI</b>. Bấm <b>Lấy danh sách</b> để xem các mô hình mà key này dùng được.</li>
+                <li>Chọn <b>Phiên Bản Mô Hình AI</b>. iNew tự tải danh sách model khi bạn nhập API key và địa chỉ máy chủ; bạn cũng có thể bấm <b>Lấy danh sách</b> để tải lại. Chọn một model từ danh sách hoặc nhập chính xác mã model do hãng cung cấp.</li>
                 <li>Bấm <b>⚡ Kiểm Tra Ngay</b> để chắc chắn key hoạt động, rồi lưu tài khoản.</li>
             </ol>
             <ul class="list-disc pl-5 space-y-1.5">
-                <li>Bảng <b>Phân việc cho AI</b> cho phép chọn AI chính và AI dự phòng cho từng việc. Để <b>Tự động</b> thì iNew tự chọn. Đọc video hiện chỉ Google Gemini làm được. Việc <b>Tạo ảnh minh hoạ</b> (ở Xưởng Video) cần key Gemini hoặc OpenAI đã bật thanh toán: gói miễn phí của các hãng không tạo được ảnh.</li>
+                <li>Bảng <b>Phân việc cho AI</b> cho phép chọn AI chính và AI dự phòng cho từng việc. Để <b>Tự động</b> thì iNew tự chọn. Đọc video hiện chỉ Google Gemini làm được. Việc <b>Tạo ảnh minh hoạ</b> hỗ trợ Gemini, OpenAI, OpenRouter, Pollinations, Kira, xKiro và dịch vụ tương thích OpenAI; khả năng dùng còn tùy tài khoản và model đã cấu hình.</li>
                 <li>Mỗi tài khoản có nút <b>Thử Kết Nối</b>, nút tạm dừng và nút xoá.</li>
                 <li>Khung <b>Lượt dùng AI hôm nay</b> cho biết mỗi người đã dùng bao nhiêu lượt. iNew giới hạn số lượt mỗi ngày cho từng người và cho cả tòa soạn.</li>
             </ul>
             <p class="font-semibold text-[#1C1C1E]">Tự động tạo video nháp</p>
             <p>Ở khung <b>Tự Động Tạo Video Từ Tin Thu Thập</b>, bật <b>Bật tự động tạo video nháp</b>, chọn có <b>Chỉ tạo cho tin có ảnh/video gốc</b> hay không và đặt <b>Tối đa mỗi giờ</b>, rồi bấm <b>Lưu cài đặt</b>. Video chỉ được lưu vào Kho video làm bản nháp; iNew không bao giờ tự đăng.</p>
             <p class="font-semibold text-[#1C1C1E]">Kênh xuất bản</p>
-            <p>Ở khung <b>Đấu Nối Kênh Xuất Bản Ngoại Vi</b>, thêm kênh Telegram, kênh YouTube Shorts hoặc Trang Facebook để đăng video từ trang bài. Với kênh Telegram, bot phải được thêm làm quản trị viên của kênh và có quyền đăng bài.</p>
+            <p>Ở khung <b>Kết nối kênh xuất bản</b>, thêm Telegram, YouTube Shorts, Facebook/Fanpage, TikTok, Douyin hoặc Zalo OA. Chọn chế độ đăng qua API khi có token đúng tài khoản và đủ quyền, hoặc tải gói ZIP chứa video thật, tiêu đề, nội dung và hướng dẫn để đăng thủ công. “Đã bật” chỉ là trạng thái cấu hình; chỉ báo đã đăng sau khi nền tảng xác nhận. TikTok cần xác nhận quyền riêng tư và đồng ý cho từng video. Douyin dùng tài khoản và trang đăng riêng, không dùng TikTok. Có thể sửa cấu hình kênh đã lưu, giữ token bằng cách để trống ô token khi sửa. Với Telegram, bot phải là quản trị viên kênh và có quyền đăng bài.</p>
             <div class="rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-sm p-3">💡 Google AI Studio (aistudio.google.com) cấp key Gemini miễn phí. Bạn có thể dùng vài tài khoản Google cho các việc khác nhau để không bị hết lượt.</div>
         </div>
     </section>

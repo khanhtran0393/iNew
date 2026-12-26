@@ -3,50 +3,21 @@
 {% block title %}Biên Tập Bài #{{ post.id }} — iNew{% endblock %}
 
 {% block content %}
-{% set status_labels = status_labels if (status_labels is defined and status_labels) else {
-    'new': 'Tin Mới', 'claimed': 'Đã Nhận', 'verifying': 'Đang Xác Minh', 'editing': 'Đang Biên Tập',
-    'reviewing': 'Chờ Duyệt', 'pending_review': 'Chờ Duyệt', 'approved': 'Đã Duyệt', 'rejected': 'Bác Bỏ',
-    'skipped': 'Bỏ Qua', 'completed': 'Hoàn Thành', 'archived': 'Lưu Trữ', 'ready': 'Sẵn Sàng', 'duplicate': 'Trùng Lặp'
-} %}
-{% set can_approve = can_approve if can_approve is defined else True %}
-{% set can_assign = can_assign if can_assign is defined else True %}
-{% set can_claim = can_claim if can_claim is defined else True %}
-{% set can_edit = can_edit if can_edit is defined else True %}
-{% set can_publish = can_publish if can_publish is defined else True %}
-{% set can_skip = can_skip if can_skip is defined else True %}
-{% set can_work = can_work if can_work is defined else True %}
-{% set is_admin = is_admin if is_admin is defined else True %}
-{% set is_owner = is_owner if is_owner is defined else True %}
-{% set flash_msg = flash_msg if flash_msg is defined else None %}
-{% set flash_err = flash_err if flash_err is defined else None %}
-{% set last_feedback = last_feedback if last_feedback is defined else None %}
-{% set staff = staff if staff is defined else [] %}
-{% set publish_targets = publish_targets if publish_targets is defined else [] %}
-{% set latest_video = latest_video if latest_video is defined else None %}
-{% set latest_script = latest_script if latest_script is defined else None %}
-{% set media_ai_actions = media_ai_actions if (media_ai_actions is defined and media_ai_actions) else {
-    'image_describe': {'title': '🖼️ Mô tả & đọc chữ', 'label': '🖼️ Mô tả & đọc chữ', 'media': 'photo'},
-    'image_verify': {'title': '🔎 Gợi ý kiểm chứng ảnh', 'label': '🔎 Gợi ý kiểm chứng ảnh', 'media': 'photo'},
-    'video_summary': {'title': '🎞️ Tóm tắt theo mốc', 'label': '🎞️ Tóm tắt theo mốc', 'media': 'video'},
-    'video_transcript': {'title': '🗣️ Chép lời + dịch', 'label': '🗣️ Chép lời + dịch', 'media': 'video'},
-    'video_subtitles': {'title': '💬 Phụ đề tiếng Việt (SRT)', 'label': '💬 Phụ đề tiếng Việt (SRT)', 'media': 'video'},
-    'video_highlights': {'title': '✂️ Gợi ý đoạn cắt Shorts', 'label': '✂️ Gợi ý đoạn cắt Shorts', 'media': 'video'}
-} %}
-{% set ai_media = ai_media if ai_media is defined else (post.media_items if (post.media_items is defined and post.media_items) else []) %}
-{% macro fmt_dt(dt, fmt='%H:%M:%S %d/%m/%Y') %}{{ dt.strftime(fmt) if (dt and dt.strftime is defined) else (dt or '') }}{% endmacro %}
+{% set review_query = '?video_id=' ~ selected_video_id if selected_video_id else '' %}
+{% if request.query_params.get('return_to') %}{% set review_query = review_query ~ ('&' if review_query else '?') ~ 'return_to=' ~ (request.query_params.get('return_to')|urlencode) %}{% endif %}
 <div class="space-y-6">
     <!-- Breadcrumb & Status Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div class="flex items-center space-x-2 text-sm text-[#8A8A8E]">
-            <a href="/feed" class="hover:text-[#1C1C1E] transition">&larr; Quay lại Kho tin</a>
+            <a id="editor-back-feed" href="/feed" class="hover:text-[#1C1C1E] transition">&larr; Quay lại Kho tin</a>
             <span>/</span>
             <span class="text-[#1C1C1E] font-semibold">Bài viết #{{ post.id }}</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             <!-- Current Status Badge -->
             <span class="px-3 py-1 rounded-xl text-xs font-bold uppercase tracking-wider
-                {% if post.workflow_status == 'new' %}bg-blue-50 text-blue-700 border border-blue-700
-                {% elif post.workflow_status == 'claimed' %}bg-indigo-50 text-indigo-700 border border-indigo-700
+                {% if post.workflow_display_status == 'new' %}bg-blue-50 text-blue-700 border border-blue-700
+                {% elif post.workflow_display_status == 'claimed' %}bg-indigo-50 text-indigo-700 border border-indigo-700
                 {% elif post.workflow_status == 'verifying' %}bg-amber-50 text-amber-700 border border-amber-700
                 {% elif post.workflow_status == 'editing' %}bg-purple-50 text-purple-700 border border-purple-700
                 {% elif post.workflow_status == 'reviewing' %}bg-yellow-50 text-yellow-700 border border-yellow-700
@@ -54,7 +25,7 @@
                 {% elif post.workflow_status == 'completed' %}bg-emerald-100 text-emerald-700 border border-emerald-600
                 {% elif post.workflow_status in ['skipped', 'archived'] %}bg-[#EFEFF4] text-[#8A8A8E] border border-[#D9D9DE]
                 {% else %}bg-rose-100 text-rose-700 border border-rose-200{% endif %}">
-                Trạng thái: {{ status_labels.get(post.workflow_status, post.workflow_status) }}
+                Trạng thái: {{ status_labels.get(post.workflow_display_status, post.workflow_display_status) }}
             </span>
 
             {% if post.assigned_user %}
@@ -65,6 +36,36 @@
         </div>
     </div>
 
+    <nav id="post-action-guide" aria-label="Bước tiếp theo" class="p-3 rounded-xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="text-blue-900">
+            <b>Bước tiếp theo:</b>
+            {% if post.workflow_display_status == 'new' and can_claim %}
+                nhận bài để bắt đầu xử lý.
+            {% elif post.workflow_display_status in ['claimed', 'verifying', 'editing'] and can_work %}
+                lưu nội dung hoàn chỉnh rồi gửi trưởng ban duyệt.
+            {% elif post.workflow_display_status == 'reviewing' %}
+                bài đang chờ trưởng ban hoặc quản trị viên duyệt.
+            {% elif post.workflow_display_status in ['approved', 'completed'] %}
+                xem video, nội dung và đích đăng trước khi gửi.
+            {% else %}
+                kiểm tra trạng thái hiện tại và quyền thao tác của bạn.
+            {% endif %}
+        </span>
+        {% if post.workflow_display_status == 'new' %}
+        <a href="#workflow-actions" class="font-semibold underline text-blue-800">Mở thao tác nhận bài</a>
+        {% elif post.workflow_display_status in ['claimed', 'verifying', 'editing'] and can_work %}
+        <a href="#editor-form" class="font-semibold underline text-blue-800">Mở nội dung biên tập</a>
+        {% elif post.workflow_display_status == 'reviewing' %}
+        <a href="#workflow-actions" class="font-semibold underline text-blue-800">Mở phần duyệt bài</a>
+        {% elif post.workflow_display_status in ['approved', 'completed'] %}
+        <a href="#video-studio" class="font-semibold underline text-blue-800">Mở video và xuất bản</a>
+        {% else %}
+        <a href="#workflow-actions" class="font-semibold underline text-blue-800">Xem thao tác khả dụng</a>
+        {% endif %}
+    </nav>
+    <div id="post-action-error" hidden role="status" aria-live="polite" aria-atomic="false"
+         class="space-y-2" aria-label="Thông báo và thao tác khắc phục"></div>
+
     {% if flash_msg %}
     <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-700/60 text-emerald-700 text-sm">✓ {{ flash_msg }}</div>
     {% endif %}
@@ -74,13 +75,13 @@
     {% if last_feedback and post.workflow_status in ['editing', 'rejected', 'skipped'] %}
     <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 text-sm">
         <b>{{ 'Nhận xét của người duyệt' if last_feedback.to_status == 'editing' else ('Lý do bác bỏ' if last_feedback.to_status == 'rejected' else 'Ghi chú bỏ qua') }}</b>
-        ({{ last_feedback.user.full_name if (last_feedback.user is defined and last_feedback.user) else 'Hệ thống' }}, {{ fmt_dt(last_feedback.created_at, '%H:%M %d/%m') }}):
+        ({{ last_feedback.user.full_name if last_feedback.user else 'Hệ thống' }}, {{ last_feedback.created_at.strftime('%H:%M %d/%m') }}):
         {{ last_feedback.notes }}
     </div>
     {% endif %}
     {% if post.published_url %}
     <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
-        🏁 Đã đăng lúc {{ fmt_dt(post.published_at, '%H:%M %d/%m/%Y') }}:
+        🏁 Đã đăng lúc {{ post.published_at.strftime('%H:%M %d/%m/%Y') if post.published_at else '' }}:
         <a href="{{ post.published_url if post.published_url.startswith('http') else '#' }}" target="_blank" rel="noopener" class="underline break-all">{{ post.published_url }}</a>
     </div>
     {% endif %}
@@ -89,7 +90,7 @@
     {% if post.is_source_deleted %}
     <div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
         <svg class="w-5 h-5 flex-shrink-0 text-rose-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
-        <span><b>Cảnh báo:</b> Bài viết này đã bị kênh nguồn xóa bỏ khỏi Telegram vào lúc {{ fmt_dt(post.deleted_at, '%H:%M %d/%m/%Y') }}. Cần thận trọng khi kiểm chứng!</span>
+        <span><b>Cảnh báo:</b> Bài viết này đã bị kênh nguồn xóa bỏ khỏi Telegram vào lúc {{ post.deleted_at.strftime('%H:%M %d/%m/%Y') if post.deleted_at else '' }}. Cần thận trọng khi kiểm chứng!</span>
     </div>
     {% endif %}
 
@@ -110,14 +111,14 @@
                 <div class="grid grid-cols-2 gap-3 text-xs">
                     <div>
                         <span class="text-[#8A8A8E]">Kênh:</span>
-                        <div class="font-medium text-[#1C1C1E] mt-0.5">{{ post.source.title if (post.source is defined and post.source) else (post.source_channel.title if (post.source_channel is defined and post.source_channel) else 'Không rõ') }}</div>
+                        <div class="font-medium text-[#1C1C1E] mt-0.5">{{ post.source.title if post.source else 'Không rõ' }}</div>
                     </div>
                     <div>
                         <span class="text-[#8A8A8E]">Thời gian thu thập:</span>
-                        <div class="font-medium text-[#1C1C1E] mt-0.5">{{ fmt_dt(post.created_at, '%H:%M:%S %d/%m/%Y') }}</div>
+                        <div class="font-medium text-[#1C1C1E] mt-0.5">{{ post.created_at.strftime('%H:%M:%S %d/%m/%Y') }}</div>
                     </div>
                     <div>
-                        <span class="text-[#8A8A8E]">{{ 'Link Telegram gốc:' if (post.source is defined and post.source and post.source.source_type == 'telegram') else 'Link bài gốc:' }}</span>
+                        <span class="text-[#8A8A8E]">{{ 'Link Telegram gốc:' if post.source and post.source.source_type == 'telegram' else 'Link bài gốc:' }}</span>
                         <div class="mt-0.5">
                             {% if post.source_url and post.source_url.startswith('http') %}
                             <a href="{{ post.source_url }}" target="_blank" rel="noopener" class="text-blue-700 hover:underline font-mono text-[11px] truncate block">
@@ -143,7 +144,7 @@
 
             {% if post.source and post.source.source_type in ['rss', 'web'] %}
             <!-- Full article body (newspapers): the reading view, above the RSS headline + lead -->
-            <div class="glass-panel p-5 rounded-2xl">
+            <div id="workflow-actions" class="glass-panel p-5 rounded-2xl">
                 <div class="flex items-center justify-between mb-2 gap-2">
                     <h2 class="text-base font-semibold text-[#1C1C1E]">Toàn Văn Bài Báo</h2>
                     <button type="button" id="btn-fetch-article" onclick="fetchArticle(this)" class="px-2.5 py-1 rounded-lg bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#1C1C1E] border border-[#D9D9DE] text-[11px]">
@@ -154,7 +155,7 @@
                 <article class="p-5 rounded-xl bg-white border border-[#ECECEE] text-[15px] text-[#1C1C1E] leading-7 space-y-3">
                     {% for para in post.article_text.split('\n') if para.strip() %}<p>{{ para }}</p>{% endfor %}
                 </article>
-                <p class="mt-2 text-[11px] text-[#AEAEB2]">Trích từ <a href="{{ post.source_url }}" target="_blank" rel="noopener" class="underline">trang gốc</a>{% if post.article_fetched_at %} lúc {{ fmt_dt(post.article_fetched_at, '%H:%M %d/%m') }} UTC{% endif %}. Nội dung thuộc bản quyền của báo; đăng lại phải xin phép và ghi nguồn.</p>
+                <p class="mt-2 text-[11px] text-[#AEAEB2]">Trích từ <a href="{{ post.source_url }}" target="_blank" rel="noopener" class="underline">trang gốc</a>{% if post.article_fetched_at %} lúc {{ post.article_fetched_at.strftime('%H:%M %d/%m') }} UTC{% endif %}. Nội dung thuộc bản quyền của báo; đăng lại phải xin phép và ghi nguồn.</p>
                 {% elif post.article_status == 'failed' %}
                 <p class="text-xs text-amber-700">Chưa trích được toàn văn (trang chặn truy cập, trang video hoặc cần đăng nhập). Bấm "Lấy toàn văn" để thử lại, hoặc mở <a href="{{ post.source_url }}" target="_blank" rel="noopener" class="underline">link gốc</a> để đọc.</p>
                 {% else %}
@@ -184,16 +185,17 @@
                             <span class="uppercase font-semibold text-blue-700">{{ m.media_type }}</span>
                             <span>{{ (m.file_size / 1024 / 1024) | round(2) if m.file_size else '0' }} MB</span>
                         </div>
-                        {% set is_local = m.file_path and m.file_path != 'pending_download' and not m.file_path.startswith('http') %}
+                        {% set is_local = m.local_media_available %}
+                        {% set remote_media_url = m.remote_media_url or '' %}
                         {% if m.media_type == 'photo' and is_local %}
                         <img src="/media/download?path={{ m.file_path | urlencode }}" alt="" loading="lazy" class="my-1 w-full h-28 object-cover rounded-lg">
-                        {% elif m.media_type == 'photo' and m.file_path and m.file_path.startswith('http') %}
-                        <img src="{{ m.file_path }}" alt="" loading="lazy" referrerpolicy="no-referrer" class="my-1 w-full h-28 object-cover rounded-lg opacity-80" title="Ảnh xem trước từ nguồn (chưa lưu về server)">
+                        {% elif m.media_type == 'photo' and remote_media_url.startswith('http') %}
+                        <img src="{{ remote_media_url }}" alt="" loading="lazy" referrerpolicy="no-referrer" class="my-1 w-full h-28 object-cover rounded-lg opacity-80" title="Ảnh xem trước từ nguồn (chưa lưu về server)">
                         {% elif m.media_type == 'video' and is_local %}
                         <video src="/media/download?path={{ m.file_path | urlencode }}" preload="metadata" controls class="my-1 w-full h-28 rounded-lg bg-black"></video>
                         {% else %}
-                        <div class="my-2 text-center text-xs text-[#AEAEB2] truncate" title="{{ m.file_path }}">
-                            📁 {{ m.file_path.split('/')[-1] if m.file_path else 'media' }}
+                        <div class="my-2 text-center text-xs text-[#AEAEB2] truncate" title="{{ m.file_path or '' }}">
+                            📁 {{ m.file_path.split('/')[-1] if m.file_path else 'media' }}{% if m.file_path and not is_local and not remote_media_url.startswith('http') %} · Tệp không còn trên máy chủ{% endif %}
                         </div>
                         {% endif %}
                         {% if is_local %}
@@ -202,7 +204,7 @@
                             Tải về máy
                         </a>
                         {% elif can_edit %}
-                        <button type="button" onclick="{{ 'downloadFromSource(' ~ m.id ~ ', this)' if (post.source and post.source.source_type == 'telegram') or (m.file_path or '').startswith('http') else 'fetchOriginalMedia(this)' }}"
+                        <button type="button" onclick="{{ 'downloadFromSource(' ~ m.id ~ ', this)' if (post.source and post.source.source_type == 'telegram') or (m.file_path or '').startswith('http') else 'fetchOriginalMedia()' }}"
                             class="w-full text-center py-1.5 rounded-lg bg-amber-50 hover:bg-amber-800/40 text-amber-700 text-xs font-medium border border-amber-200 transition">
                             ⬇️ Tải từ nguồn về server
                         </button>
@@ -223,46 +225,46 @@
             <!-- Workflow Transition Actions -->
             <div class="glass-panel p-5 rounded-2xl">
                 <h2 class="text-base font-semibold text-[#1C1C1E] mb-3">Thao Tác Quy Trình</h2>
-                {% set st = post.workflow_status %}
+                {% set st = post.workflow_display_status %}
                 {% set btn = "px-3.5 py-2 rounded-xl font-medium text-xs transition border" %}
                 {% if not (can_claim or can_skip) %}
                 <p class="text-xs text-[#AEAEB2]">Tài khoản Người xem chỉ được xem bài, không thao tác quy trình.</p>
                 {% else %}
                 <div class="flex flex-wrap gap-2">
                     {% if st == 'new' and can_claim %}
-                    <form action="/posts/{{ post.id }}/claim" method="POST">
+                    <form action="/posts/{{ post.id }}/claim{{ review_query }}" method="POST">
                         <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-500/20 transition">📌 Nhận xử lý</button>
                     </form>
                     {% endif %}
 
                     {% if can_work and st == 'claimed' %}
-                    <form action="/posts/{{ post.id }}/status" method="POST"><input type="hidden" name="status" value="verifying">
+                    <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST"><input type="hidden" name="status" value="verifying">
                         <button type="submit" class="{{ btn }} bg-amber-50 hover:bg-amber-800/40 text-amber-700 border-amber-200">🔍 Cần xác minh</button></form>
                     {% endif %}
                     {% if can_work and st in ['claimed', 'verifying'] %}
-                    <form action="/posts/{{ post.id }}/status" method="POST"><input type="hidden" name="status" value="editing">
+                    <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST"><input type="hidden" name="status" value="editing">
                         <button type="submit" class="{{ btn }} bg-purple-50 hover:bg-purple-800/40 text-purple-700 border-purple-200">✍️ Bắt đầu biên tập</button></form>
                     {% endif %}
                     {% if can_work and st == 'editing' %}
-                    <form action="/posts/{{ post.id }}/status" method="POST"><input type="hidden" name="status" value="reviewing">
+                    <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST"><input type="hidden" name="status" value="reviewing">
                         <button type="submit" class="{{ btn }} bg-yellow-50 hover:bg-yellow-800/40 text-yellow-700 border-yellow-200">📤 Gửi chờ duyệt</button></form>
                     {% endif %}
                     {% if can_work and st in ['claimed', 'verifying', 'editing'] %}
-                    <form action="/posts/{{ post.id }}/status" method="POST" onsubmit="return confirm('Trả bài về hàng chờ cho người khác nhận?');"><input type="hidden" name="status" value="{{ 'new' if st == 'claimed' else 'claimed' }}">
+                    <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST" onsubmit="return confirm('Trả bài về hàng chờ cho người khác nhận?');"><input type="hidden" name="status" value="{{ 'new' if st == 'claimed' else 'claimed' }}">
                         <button type="submit" class="{{ btn }} bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] border-[#D9D9DE]">↩️ {{ 'Trả bài' if st == 'claimed' else 'Lùi một bước' }}</button></form>
                     {% endif %}
                     {% if can_approve and st == 'reviewing' %}
-                    <form action="/posts/{{ post.id }}/status" method="POST"><input type="hidden" name="status" value="approved">
+                    <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST"><input type="hidden" name="status" value="approved">
                         <button type="submit" class="{{ btn }} bg-emerald-50 hover:bg-emerald-800/40 text-emerald-700 border-emerald-200 font-semibold">✅ Phê duyệt</button></form>
                     {% endif %}
                     {% if is_admin and st in ['rejected', 'skipped', 'archived'] or (can_assign and st in ['rejected', 'skipped']) %}
-                    <form action="/posts/{{ post.id }}/status" method="POST"><input type="hidden" name="status" value="new">
+                    <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST"><input type="hidden" name="status" value="new">
                         <button type="submit" class="{{ btn }} bg-blue-50 hover:bg-blue-800/40 text-blue-700 border-blue-200">♻️ Mở lại tin</button></form>
                     {% endif %}
                 </div>
 
                 {% if can_approve and st == 'reviewing' %}
-                <form action="/posts/{{ post.id }}/status" method="POST" class="mt-3 flex flex-wrap gap-2 items-center">
+                <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST" class="mt-3 flex flex-wrap gap-2 items-center">
                     <input type="hidden" name="status" value="editing">
                     <input type="text" name="notes" required placeholder="Nhận xét yêu cầu sửa (bắt buộc)" class="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E]">
                     <button type="submit" class="{{ btn }} bg-orange-50 hover:bg-orange-800/40 text-orange-700 border-orange-200">↩️ Trả bài về sửa</button>
@@ -272,7 +274,7 @@
                 {% endif %}
 
                 {% if can_work and st == 'approved' %}
-                <form action="/posts/{{ post.id }}/status" method="POST" class="mt-3 flex flex-wrap gap-2 items-center">
+                <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST" class="mt-3 flex flex-wrap gap-2 items-center">
                     <input type="hidden" name="status" value="completed">
                     <input type="url" name="published_url" required placeholder="Link bài đã đăng (https://...)" class="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E]">
                     <button type="submit" class="{{ btn }} bg-emerald-700 hover:bg-emerald-600 text-white border-emerald-600 font-semibold">🏁 Xác nhận đã đăng</button>
@@ -280,14 +282,14 @@
                 {% endif %}
 
                 {% if st in ['new', 'claimed'] and can_skip and (st == 'new' or can_work) %}
-                <form action="/posts/{{ post.id }}/status" method="POST" class="mt-3 flex flex-wrap gap-2 items-center">
+                <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST" class="mt-3 flex flex-wrap gap-2 items-center">
                     <input type="hidden" name="status" value="skipped">
                     <input type="text" name="notes" placeholder="Ghi chú (không bắt buộc)" class="flex-1 min-w-[160px] px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E]">
                     <button type="submit" class="{{ btn }} bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] border-[#D9D9DE]">⏭ Bỏ qua (không giá trị)</button>
                 </form>
                 {% endif %}
                 {% if can_work and st in ['new', 'claimed', 'verifying', 'editing'] %}
-                <form action="/posts/{{ post.id }}/status" method="POST" class="mt-2 flex flex-wrap gap-2 items-center" onsubmit="return confirm('Bác bỏ tin này?');">
+                <form action="/posts/{{ post.id }}/status{{ review_query }}" method="POST" class="mt-2 flex flex-wrap gap-2 items-center" onsubmit="return confirm('Bác bỏ tin này?');">
                     <input type="hidden" name="status" value="rejected">
                     <input type="text" name="notes" required placeholder="Lý do bác bỏ: tin giả, chưa kiểm chứng được... (bắt buộc)" class="flex-1 min-w-[160px] px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E]">
                     <button type="submit" class="{{ btn }} bg-rose-50 hover:bg-rose-50 text-rose-700 border-rose-200">🚫 Bác bỏ</button>
@@ -295,7 +297,7 @@
                 {% endif %}
 
                 {% if can_assign and staff and st in ['new', 'claimed', 'verifying', 'editing'] %}
-                <form action="/posts/{{ post.id }}/assign" method="POST" class="mt-3 pt-3 border-t border-[#ECECEE] flex flex-wrap gap-2 items-center">
+                <form action="/posts/{{ post.id }}/assign{{ review_query }}" method="POST" class="mt-3 pt-3 border-t border-[#ECECEE] flex flex-wrap gap-2 items-center">
                     <span class="text-xs text-[#8A8A8E]">Giao bài cho:</span>
                     <select name="assignee_id" class="px-2.5 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E]">
                         {% for u in staff %}<option value="{{ u.id }}" {{ 'selected' if u.id == post.assigned_user_id else '' }}>{{ u.full_name }} ({{ u.role.name.split(' (')[0] }})</option>{% endfor %}
@@ -307,392 +309,329 @@
                 {% endif %}
             </div>
 
-            <!-- 1. AI Copilot Panel (On-Demand Assistant) -->
-            <div class="glass-panel p-5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-950/30 to-[#F2F2F7] space-y-4">
-                <div class="flex items-center justify-between">
-                    <div class="flex items-center space-x-2">
-                        <span class="text-xl">✨</span>
-                        <h2 class="text-base font-bold text-indigo-700">1. AI Copilot Biên Tập</h2>
-                    </div>
-                    <span class="text-[10px] px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-semibold">
-                        On-Demand · Không Tự Đăng
+            <!-- AI Copilot Panel (On-Demand Assistant) -->
+            <div class="glass-panel p-5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-950/30 to-[#F2F2F7]">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-base font-semibold text-indigo-700 flex items-center space-x-2">
+                        <span>✨ AI Copilot Biên Tập</span>
+                    </h2>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono">
+                        Trợ lý (Không tự đăng)
                     </span>
                 </div>
-                <p class="text-xs text-[#8A8A8E] leading-relaxed">
-                    Trợ lý tư duy kết hợp chuẩn báo chí <b>5W1H + Tháp Ngược</b>, tự động tối ưu hóa kịch bản theo thời lượng và phong cách tiêu đề đã chọn.
-                    <span id="ai-usage" class="text-indigo-600 font-medium">(Không giới hạn lượt dùng)</span>
+                <p class="text-xs text-[#8A8A8E] mb-4">
+                    AI chỉ tạo bản nháp từ đúng nội dung nguồn; luôn kiểm tra lại trước khi dùng.
+                    <span id="ai-usage" class="text-indigo-700"></span>
                 </p>
 
                 {% if can_edit %}
-                <!-- 4 Config Dropdowns Grid -->
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/80 border border-indigo-100 shadow-sm text-xs">
-                    <!-- Dropdown 1: Ngôn ngữ -->
-                    <div>
-                        <label class="block font-bold text-[#3C3C43] mb-1">🌐 1. Ngôn ngữ:</label>
-                        <select id="ai-lang" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-indigo-500">
-                            <option value="vi" selected>🇻🇳 Tiếng Việt</option>
-                            <option value="en">🇬🇧 English</option>
-                            <option value="ko">🇰🇷 한국어 (Hàn)</option>
-                            <option value="ja">🇯🇵 日本語 (Nhật)</option>
-                            <option value="zh">🇨🇳 中文 (Trung)</option>
-                            <option value="th">🇹🇭 ไทย (Thái)</option>
-                            <option value="id">🇮🇩 Bahasa Indonesia</option>
-                            <option value="fr">🇫🇷 Français (Pháp)</option>
-                            <option value="de">🇩🇪 Deutsch (Đức)</option>
-                            <option value="es">🇪🇸 Español (Tây Ban Nha)</option>
-                        </select>
-                    </div>
-
-                    <!-- Dropdown 2: Độ dài kịch bản -->
-                    <div>
-                        <label class="block font-bold text-[#3C3C43] mb-1">⏱️ 2. Độ dài kịch bản:</label>
-                        <select id="ai-script-length" onchange="toggleCustomMinutes()" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-indigo-500">
-                            <option value="shorts_60s" selected>🎬 Kịch bản Shorts 60s (~140 từ)</option>
-                            <option value="youtube_3_5m">📺 Kịch bản YouTube 3-5 phút (~650 từ)</option>
-                            <option value="podcast_10_15m">🎙️ Kịch bản podcast 10-15 phút (~1800 từ)</option>
-                            <option value="custom">⏱️ Kịch bản độ dài tùy chọn</option>
-                        </select>
-                        <div id="custom-minutes-wrap" style="display: none;" class="mt-2 p-2 rounded-lg bg-indigo-50/70 border border-indigo-100 space-y-1.5">
-                            <div class="flex items-center space-x-2">
-                                <label for="ai-custom-minutes" class="text-[11px] text-indigo-900 font-bold whitespace-nowrap">Nhập số phút:</label>
-                                <input type="number" id="ai-custom-minutes" value="3" min="0.5" max="60" step="0.5" oninput="updateScriptMinutesEstimate()"
-                                    class="w-20 px-2.5 py-1 rounded-md bg-white border border-indigo-300 text-xs text-center font-bold text-indigo-700 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-sm">
-                                <span class="text-[11px] text-[#3C3C43] font-medium">phút</span>
-                            </div>
-                            <div class="text-[11px] text-indigo-700 font-semibold flex items-center space-x-1">
-                                <span>⚡ Ước tính:</span>
-                                <span id="custom-words-preview" class="font-extrabold text-indigo-900">420</span>
-                                <span class="text-[10px] text-indigo-600 font-normal">(tốc độ chuẩn phát thanh ~140 từ/phút)</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Dropdown 3: 5 Tít -->
-                    <div>
-                        <label class="block font-bold text-[#3C3C43] mb-1">🏷️ 3. Phong cách 5 Tít:</label>
-                        <select id="ai-headline-style" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-indigo-500">
-                            <option value="sensational" selected>💥 Tít giật gân thu hút</option>
-                            <option value="serious">📰 Tít thời sự nghiêm túc</option>
-                            <option value="curiosity">🔍 Tít kích thích tò mò</option>
-                            <option value="question">❓ Tít dạng câu hỏi</option>
-                            <option value="seo">🏷️ Tít chuẩn SEO</option>
-                        </select>
-                    </div>
-
-                    <!-- Dropdown 4: Tỉ lệ video -->
-                    <div>
-                        <label class="block font-bold text-[#3C3C43] mb-1">📐 4. Tỉ lệ khung hình video:</label>
-                        <select id="ai-aspect-ratio" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#D9D9DE] text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-indigo-500">
-                            <option value="9:16" selected>📱 Khung dọc 9:16 (Shorts / TikTok / Reels)</option>
-                            <option value="16:9">🖥️ Khung ngang 16:9 (YouTube / Web / TV)</option>
-                            <option value="1:1">⏹️ Khung vuông 1:1 (Facebook / Instagram Feed)</option>
-                            <option value="9:16_4k">✨ Khung dọc 4K (2160x3840 Ultra HD)</option>
-                            <option value="16:9_4k">🖥️ Khung ngang 4K (3840x2160 Ultra HD)</option>
-                            <option value="1:1_2k">⏹️ Khung vuông 2K (2160x2160 High Res)</option>
-                            <option value="21:9">🎬 Khung điện ảnh Ultrawide (21:9)</option>
-                            <option value="4:5">🖼️ Khung dọc 4:5 (Facebook Feed)</option>
-                        </select>
-                    </div>
-                </div>
-
-                <!-- Master Integrated Action Button -->
-                <button type="button" onclick="generateIntegratedAiScript()" id="btn-integrated-script"
-                    class="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 hover:from-indigo-500 hover:to-blue-500 text-white font-bold text-xs shadow-md shadow-indigo-500/20 transition flex items-center justify-center space-x-2 active:scale-98">
-                    <span>✨ TẠO KỊCH BẢN TÍCH HỢP (5W1H + THÁP NGƯỢC)</span>
-                </button>
-
-                <!-- Quick Individual Sub-Actions -->
-                <div class="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span class="text-[10px] text-[#8A8A8E] font-medium mr-1">Thao tác lẻ:</span>
-                    <button type="button" onclick="callAiApi('summarize')" class="px-2 py-1 rounded-lg bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] text-[11px] font-medium">📑 5W1H</button>
-                    <button type="button" onclick="callAiApi('rewrite')" class="px-2 py-1 rounded-lg bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] text-[11px] font-medium">✍️ Tháp ngược</button>
-                    <button type="button" onclick="callAiApi('headlines')" class="px-2 py-1 rounded-lg bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] text-[11px] font-medium">🏷️ 5 Tít</button>
-                    <button type="button" onclick="callAiApi('translate')" class="px-2 py-1 rounded-lg bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] text-[11px] font-medium">🌐 Dịch bài</button>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-4">
+                    {% for code, label in [('translate', '🌐 Dịch tiếng Việt'), ('summarize', '📑 Tóm tắt 5W1H'), ('rewrite', '✍️ Viết bài (tháp ngược)'), ('headlines', '🏷️ Gợi ý 5 tít'), ('script', '🎬 Kịch bản Shorts 60s'), ('script_long', '📺 Kịch bản YouTube 3-5 phút')] %}
+                    <button type="button" onclick="callAiApi('{{ code }}')" class="p-2 rounded-xl bg-indigo-50 hover:bg-indigo-800/40 text-indigo-700 border border-indigo-700/60 text-xs font-medium transition text-center">{{ label }}</button>
+                    {% endfor %}
                 </div>
                 {% else %}
                 <p class="text-xs text-[#AEAEB2] mb-3">Vai trò của bạn không dùng được AI.</p>
                 {% endif %}
 
-                <div id="ai-loading" class="hidden text-center py-4 text-xs text-indigo-700 animate-pulse font-medium">
-                    ⏳ Đang xử lý bóc tách 5W1H, cấu trúc Tháp ngược và sinh kịch bản (khoảng 10-25 giây)...
+                <div class="grid grid-cols-2 gap-2 text-xs mb-3" id="integrated-settings">
+                    <label>Ngôn ngữ<select id="ai-lang" class="w-full p-2 rounded border">{% for code,label in [('vi','Tiếng Việt'),('en','English'),('ko','한국어'),('ja','日本語'),('zh','中文'),('th','ไทย'),('id','Indonesia'),('fr','Français'),('de','Deutsch'),('es','Español')] %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select></label>
+                    <label>Độ dài<select id="ai-script-length" class="w-full p-2 rounded border"><option value="shorts_60s">Shorts dưới 60 giây</option><option value="youtube_3_5m">YouTube 3–5 phút</option><option value="podcast_10_15m">Podcast 10–15 phút</option><option value="custom">Tùy chỉnh</option></select></label>
+                    <label>Số phút tùy chỉnh<input id="ai-custom-minutes" type="number" min="0.25" max="60" step="0.25" value="1" class="w-full p-2 rounded border"></label>
+                    <label>Kiểu tiêu đề<select id="ai-headline-style" class="w-full p-2 rounded border"><option value="sensational">Thu hút</option><option value="serious">Thời sự nghiêm túc</option><option value="curiosity">Gợi tò mò</option><option value="question">Câu hỏi</option><option value="seo">SEO</option></select></label>
+                    <label>Tỷ lệ khung hình<select id="ai-aspect-ratio" class="w-full p-2 rounded border"><option value="9:16">9:16</option><option value="16:9">16:9</option><option value="1:1">1:1</option><option value="9:16_4k">9:16 4K (2160×3840)</option><option value="16:9_4k">16:9 4K (3840×2160)</option><option value="1:1_2k">1:1 2K (2160×2160)</option><option value="4:5">4:5</option><option value="3:4">3:4</option><option value="4:3">4:3</option><option value="21:9">21:9</option></select></label>
                 </div>
-                <div id="ai-result-box" class="{% if not latest_ai_script %}hidden {% endif %}space-y-2">
+                <p id="copilot-settings-status" class="text-xs text-red-700"></p>
+                <button type="button" onclick="callIntegratedScript()" class="w-full p-3 mb-3 rounded-xl bg-indigo-600 text-white font-bold text-xs">✨ TẠO KỊCH BẢN TÍCH HỢP (5W1H + THÁP NGƯỢC)</button>
+                <div id="ai-loading" class="hidden text-center py-4 text-xs text-indigo-700 animate-pulse">
+                    Đang chờ AI xử lý (có thể mất 10-40 giây)...
+                </div>
+                <div id="ai-result-box" class="hidden space-y-2">
                     <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
-                        <span class="font-bold text-indigo-700">Kịch bản & Tiêu đề đề xuất:</span>
-                        <div class="flex items-center space-x-2">
-                            <button type="button" onclick="copyAiVoiceoverOnly(this)" class="text-cyan-700 hover:text-cyan-600 font-semibold flex items-center space-x-1 transition" title="Chỉ trích xuất phần lời bình đọc thoại (bỏ qua mô tả cảnh và hashtag)">
-                                <span>🎙️ Chép riêng lời bình</span>
-                            </button>
-                            <span class="text-[#D9D9DE]">|</span>
-                            <button type="button" id="btn-copy-ai" onclick="copyAiToEditor(this)" class="text-indigo-700 hover:text-indigo-600 font-semibold flex items-center space-x-1 transition" title="Chép toàn bộ nội dung kịch bản xuống ô biên tập và lưu vào bộ nhớ tạm">
-                                <span>&darr; Chép vào bản biên tập</span>
-                            </button>
-                        </div>
+                        <span>Kịch bản & Tiêu đề đề xuất:</span>
+                        <span class="space-x-3"><button type="button" id="copy-ai-voiceover" class="text-cyan-700 hover:underline font-semibold">🎙️ Chép riêng lời bình</button><button type="button" onclick="copyAiToEditor()" class="text-indigo-700 hover:underline font-semibold">&darr; Chép vào bản biên tập</button></span>
                     </div>
-                    <textarea id="ai-result-text" rows="10" readonly
-                        class="w-full p-3 rounded-xl bg-white border border-indigo-200 text-xs text-[#1C1C1E] leading-relaxed custom-scroll font-sans">{{ latest_ai_script or '' }}</textarea>
+                    <textarea id="ai-result-text" rows="8" readonly
+                        class="w-full p-3 rounded-xl bg-[#F2F2F7] border border-indigo-200 text-xs text-[#1C1C1E] custom-scroll"></textarea>
                 </div>
 
                 {% if can_edit %}
-                <details class="text-xs" id="ai-history-box" ontoggle="if (this.open) loadAiHistory()">
+                <details class="mt-3 text-xs" id="ai-history-box" ontoggle="if (this.open) loadAiHistory()">
                     <summary class="cursor-pointer text-[#8A8A8E] hover:text-[#1C1C1E]">🕘 Lịch sử AI của bài này</summary>
                     <div id="ai-history-list" class="mt-2 space-y-2 max-h-80 overflow-y-auto custom-scroll"></div>
                 </details>
                 {% endif %}
             </div>
 
-            <!-- 2. AI Xem Ảnh & Video (Multimodal Computer Vision & Script Scenes) -->
-            <div id="section-2-container" class="glass-panel p-5 rounded-2xl border border-cyan-200 bg-gradient-to-b from-cyan-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
-                <div class="flex items-center justify-between">
-                    <div class="flex items-center space-x-2">
-                        <span class="text-xl">🖼️</span>
-                        <h2 class="text-base font-bold text-cyan-700">2. AI Xem Ảnh & Video</h2>
-                    </div>
-                    <span class="text-[10px] px-2.5 py-0.5 rounded-full bg-cyan-50 text-cyan-700 border border-cyan-200 font-mono font-semibold">
-                        Multimodal & Visual Studio
-                    </span>
+            <!-- Gemini image / video analysis -->
+            {% set ai_media = post.media_items | selectattr('media_type', 'in', ['photo', 'video']) | list %}
+            {% if ai_media %}
+            <div class="glass-panel p-5 rounded-2xl border border-cyan-200 bg-gradient-to-b from-cyan-950/20 to-[#F2F2F7]">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-base font-semibold text-cyan-700">🖼️ AI Xem Ảnh & Video</h2>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200 font-mono">AI · Bản nháp</span>
                 </div>
-
-                <!-- Sub-Module 2A: Thu gọn "Kiểm chứng thị giác" -->
-                {% set ai_media = post.media_items | selectattr('media_type', 'in', ['photo', 'video']) | list %}
-                <details class="p-3.5 rounded-xl bg-white/90 border border-[#ECECEE] text-xs group" {{ 'open' if False else '' }}>
-                    <summary class="cursor-pointer font-bold text-[#1C1C1E] flex items-center justify-between select-none">
-                        <span class="flex items-center space-x-2">
-                            <span>🔍 Kiểm chứng thị giác</span>
-                            <span class="text-[11px] font-normal text-[#8A8A8E]">({{ ai_media|length }} tệp từ nguồn: OCR, OSINT, Chép lời video)</span>
-                        </span>
-                        <span class="text-[11px] text-blue-700 group-open:rotate-180 transition-transform">▼</span>
-                    </summary>
-
-                    <div class="mt-3 pt-3 border-t border-[#ECECEE] space-y-3">
-                        <p class="text-[11px] text-[#8A8A8E]">Phân tích tệp ảnh/video gốc từ nguồn tin để kiểm tra tính xác thực hoặc bóc tách phụ đề SRT.</p>
-                        {% if ai_media %}
-                        <div class="space-y-2">
-                            {% for m in ai_media %}
-                            {% set is_local = m.file_path and m.file_path != 'pending_download' and not m.file_path.startswith('http') %}
-                            <div class="p-2 rounded-xl bg-[#F2F2F7] border border-[#ECECEE] flex flex-col sm:flex-row sm:items-center gap-2">
-                                <div class="flex items-center gap-2 sm:w-32 flex-shrink-0">
-                                    {% if m.media_type == 'photo' and is_local %}
-                                    <img src="/media/download?path={{ m.file_path | urlencode }}" alt="" loading="lazy" class="w-10 h-10 object-cover rounded-lg">
-                                    {% elif m.media_type == 'photo' and m.file_path and m.file_path.startswith('http') %}
-                                    <img src="{{ m.file_path }}" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-10 h-10 object-cover rounded-lg">
-                                    {% else %}
-                                    <span class="w-10 h-10 rounded-lg bg-white flex items-center justify-center text-sm">{{ '🎞️' if m.media_type == 'video' else '🖼️' }}</span>
-                                    {% endif %}
-                                    <span class="text-[11px] font-semibold text-[#3C3C43]">{{ 'Video' if m.media_type == 'video' else 'Ảnh' }} {{ loop.index }}</span>
-                                </div>
-                                <div class="flex flex-wrap gap-1">
-                                    {% for code, spec in (media_ai_actions or {}).items() if (spec.media if spec.media is defined else (spec.media_type.value if (spec.media_type is defined and spec.media_type.value is defined) else spec.media_type)) == m.media_type %}
-                                    <button type="button" onclick="startMediaAi({{ m.id }}, '{{ code }}', this)"
-                                        class="px-2 py-1 rounded bg-white hover:bg-cyan-50 text-cyan-700 border border-cyan-200 text-[10px] font-medium transition">{{ spec.title }}</button>
-                                    {% endfor %}
-                                </div>
-                            </div>
+                <p class="text-xs text-[#8A8A8E] mb-3">AI xem trực tiếp ảnh/video của tin: mô tả, đọc chữ trong ảnh, gợi ý kiểm chứng, tóm tắt và chép lời video, làm phụ đề. Video có thể mất 1-3 phút.</p>
+                {% if can_edit %}
+                <div class="space-y-2">
+                    {% for m in ai_media %}
+                    {% set is_local = m.local_media_available %}
+                    {% set remote_media_url = m.remote_media_url or '' %}
+                    <div class="p-2.5 rounded-xl bg-white/70 border border-[#ECECEE] flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div class="flex items-center gap-2 sm:w-36 flex-shrink-0">
+                            {% if m.media_type == 'photo' and is_local %}
+                            <img src="/media/download?path={{ m.file_path | urlencode }}" alt="" loading="lazy" class="w-12 h-12 object-cover rounded-lg">
+                            {% elif m.media_type == 'photo' and remote_media_url.startswith('http') %}
+                            <img src="{{ remote_media_url }}" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-12 h-12 object-cover rounded-lg">
+                            {% else %}
+                            <span class="w-12 h-12 rounded-lg bg-[#EFEFF4] flex items-center justify-center text-lg">{{ '🎞️' if m.media_type == 'video' else '🖼️' }}</span>
+                            {% endif %}
+                            <span class="text-xs text-[#3C3C43]">{{ 'Video' if m.media_type == 'video' else 'Ảnh' }} {{ loop.index }}</span>
+                        </div>
+                        {% if is_local or remote_media_url.startswith('http') %}
+                        <div class="flex flex-wrap gap-1.5">
+                            {% for code, spec in media_ai_actions.items() if spec.media == m.media_type %}
+                            <button type="button" onclick="startMediaAi({{ m.id }}, '{{ code }}', this)"
+                                class="px-2.5 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-800/40 text-cyan-700 border border-cyan-200 text-[11px] font-medium transition">{{ spec.label }}</button>
                             {% endfor %}
                         </div>
                         {% else %}
-                        <p class="text-xs text-[#AEAEB2]">Bài viết không có tệp ảnh/video nào từ nguồn.</p>
+                        <span class="text-[11px] text-amber-700">Tệp chưa có trên server: bấm "Tải từ nguồn về server" ở khung media trước.</span>
                         {% endif %}
-
-                        <div id="media-ai-status" class="hidden text-xs"></div>
-                        <div id="media-ai-box" class="hidden space-y-2 pt-2">
-                            <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
-                                <span id="media-ai-title" class="font-bold text-cyan-700">Kết quả phân tích:</span>
-                                <span class="space-x-2">
-                                    <a id="media-ai-file" href="#" class="hidden text-cyan-700 hover:underline font-semibold">⬇️ Tải file phụ đề .srt</a>
-                                    <button type="button" onclick="copyMediaAiToEditor()" class="text-cyan-700 hover:underline font-semibold">&darr; Chép vào bản biên tập</button>
-                                </span>
-                            </div>
-                            <textarea id="media-ai-text" rows="6" readonly class="w-full p-2.5 rounded-xl bg-[#F2F2F7] border border-cyan-200 text-xs text-[#1C1C1E] custom-scroll"></textarea>
-                        </div>
                     </div>
-                </details>
-
-                <!-- Sub-Module 2B: Module mới "Ảnh Cho Kịch Bản" -->
-                <div class="p-4 rounded-xl bg-white/90 border border-cyan-100 space-y-3 shadow-sm">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                            <h3 class="text-xs font-bold text-cyan-800 uppercase tracking-wider flex items-center space-x-1.5">
-                                <span>🎨 Ảnh Cho Kịch Bản</span>
-                            </h3>
-                            <p class="text-[11px] text-[#8A8A8E]">Phân tích kịch bản của AI Copilot để chia phân cảnh và sinh ảnh minh họa AI tương ứng.</p>
-                        </div>
-                        <span class="text-[10px] px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200 font-mono font-semibold self-start sm:self-auto">
-                            Text-to-Scene
-                        </span>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" onclick="analyzeScriptScenes()" id="btn-scene-breakdown"
-                            class="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1.5">
-                            <span>✨ Phân Tích Cảnh Kịch Bản (Scene Breakdown)</span>
-                        </button>
-                        <button type="button" onclick="generateAllSceneImages()" id="btn-generate-all-scenes" disabled
-                            class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1.5 disabled:opacity-50 disabled:cursor-not-allowed">
-                            <span>🎨 Tự Động Vẽ Tất Cả Ảnh Cho Kịch Bản</span>
-                        </button>
-                    </div>
-
-                    <div id="scene-loading" class="hidden text-xs text-cyan-700 py-2 animate-pulse font-medium">
-                        ⏳ Đang phân tích kịch bản thành các phân cảnh và sinh prompt ảnh AI...
-                    </div>
-
-                    <!-- Scenes Container -->
-                    <div id="scenes-container" class="hidden space-y-2.5 pt-2 border-t border-[#ECECEE]">
-                        <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
-                            <span class="font-bold text-[#1C1C1E]">Danh sách các phân cảnh gợi ý:</span>
-                            <span id="scene-count-badge" class="font-mono text-cyan-700 font-semibold"></span>
-                        </div>
-                        <div id="scenes-list" class="space-y-2 max-h-96 overflow-y-auto custom-scroll pr-1"></div>
-                    </div>
+                    {% endfor %}
                 </div>
 
-                <!-- Sub-Module 2C: Tìm ảnh trên Web (Bing & DuckDuckGo) -->
-                <div class="p-4 rounded-xl bg-white/90 border border-cyan-100 space-y-3 shadow-sm">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                            <h3 class="text-xs font-bold text-cyan-800 uppercase tracking-wider flex items-center space-x-1.5">
-                                <span>🌐 Tìm Kiếm & Bổ Sung Ảnh Web (Bing / DuckDuckGo)</span>
-                            </h3>
-                            <p class="text-[11px] text-[#8A8A8E]">Tìm ảnh báo chí, phóng sự thực tế từ Internet và tải gắn trực tiếp vào bài viết để dựng video.</p>
-                        </div>
-                        <span class="text-[10px] px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200 font-mono font-semibold self-start sm:self-auto">
-                            Web Search
+                <div id="media-ai-status" class="hidden mt-3 text-xs"></div>
+                <div id="media-ai-box" class="hidden mt-2 space-y-2">
+                    <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
+                        <span id="media-ai-title">Kết quả</span>
+                        <span class="space-x-3">
+                            <a id="media-ai-file" href="#" class="hidden text-cyan-700 hover:underline font-semibold">⬇️ Tải file phụ đề .srt</a>
+                            <button type="button" onclick="copyMediaAiToEditor()" class="text-cyan-700 hover:underline font-semibold">&darr; Chép vào bản biên tập</button>
                         </span>
                     </div>
+                    <textarea id="media-ai-text" rows="10" readonly class="w-full p-3 rounded-xl bg-[#F2F2F7] border border-cyan-200 text-xs text-[#1C1C1E] custom-scroll"></textarea>
+                </div>
 
+                <details class="mt-3 text-xs" ontoggle="if (this.open) loadMediaAiHistory()">
+                    <summary class="cursor-pointer text-[#8A8A8E] hover:text-[#1C1C1E]">🕘 Lịch sử AI ảnh/video của bài này</summary>
+                    <div id="media-ai-history" class="mt-2 space-y-2 max-h-80 overflow-y-auto custom-scroll"></div>
+                </details>
+                {% else %}
+                <p class="text-xs text-[#AEAEB2]">Vai trò của bạn không dùng được AI.</p>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            <!-- Restored author media controls: manual scenes and web image search. -->
+            {% if can_edit %}
+            <div id="author-media-tools" class="glass-panel p-5 rounded-2xl border border-cyan-200 bg-gradient-to-b from-cyan-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
+                <div class="flex items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-base font-bold text-cyan-700">🖼️ Ảnh cho kịch bản &amp; ảnh web</h2>
+                        <p class="text-xs text-[#8A8A8E]">Phân cảnh thủ công dùng đúng kịch bản hiện có; ảnh web được tải về và gắn vào bài trước khi dựng.</p>
+                    </div>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200 font-mono">Media tools</span>
+                </div>
+
+                <div class="p-3 rounded-xl bg-white border border-cyan-100 space-y-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" id="btn-scene-breakdown" class="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs">✨ Phân tích cảnh kịch bản</button>
+                        <button type="button" id="btn-generate-all-scenes" disabled class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs disabled:opacity-50">🎨 Tạo tất cả ảnh cảnh</button>
+                    </div>
+                    <p id="scene-tools-status" role="status" class="hidden text-xs"></p>
+                    <div id="scene-tools-list" class="hidden space-y-2 max-h-96 overflow-y-auto custom-scroll"></div>
+                </div>
+
+                <div class="p-3 rounded-xl bg-white border border-cyan-100 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <label for="web-image-query" class="text-xs font-bold text-cyan-800">🌐 Tìm ảnh phóng sự trên web</label>
+                        <span id="web-image-count-badge" class="text-[10px] text-cyan-700 font-mono"></span>
+                    </div>
                     <div class="flex items-center gap-2">
-                        <input type="text" id="web-image-query" value="{{ (post.title or '')[:60] }}" placeholder="Nhập từ khóa tìm ảnh phóng sự..."
-                            class="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-cyan-500">
-                        <button type="button" onclick="searchWebImagesForPost()" id="btn-web-image-search"
-                            class="px-3.5 py-2 rounded-xl bg-cyan-700 hover:bg-cyan-600 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1.5 flex-shrink-0">
-                            <span>🔍 Tìm Ảnh</span>
-                        </button>
+                        <input type="text" id="web-image-query" value="{{ (post.title or '')[:60] }}" placeholder="Nhập từ khóa tìm ảnh..." class="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs">
+                        <button type="button" id="btn-web-image-search" class="px-3.5 py-2 rounded-xl bg-cyan-700 hover:bg-cyan-600 text-white font-bold text-xs">🔍 Tìm ảnh</button>
                     </div>
-
-                    <div id="web-image-loading" class="hidden text-xs text-cyan-700 py-2 animate-pulse font-medium">
-                        ⏳ Đang tìm ảnh phóng sự từ Bing và DuckDuckGo...
-                    </div>
-
-                    <!-- Search Results Grid -->
-                    <div id="web-image-results-container" class="hidden space-y-2 pt-2 border-t border-[#ECECEE]">
-                        <div class="flex items-center justify-between text-xs text-[#8A8A8E]">
-                            <span class="font-bold text-[#1C1C1E]">Kết quả tìm ảnh:</span>
-                            <span id="web-image-count-badge" class="font-mono text-cyan-700 font-semibold"></span>
-                        </div>
-                        <div id="web-image-results-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-80 overflow-y-auto custom-scroll pr-1"></div>
-                    </div>
+                    <p id="web-image-status" role="status" class="hidden text-xs"></p>
+                    <div id="web-image-results-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-80 overflow-y-auto custom-scroll"></div>
                 </div>
             </div>
+            {% endif %}
 
-            <!-- 3. Phòng Dựng Video & Xuất Bản Đa Nền Tảng Thật -->
-            <div id="section-3-container" class="glass-panel p-5 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <!-- Real Video Production & Omnichannel Publishing Studio -->
+            <div id="video-studio" class="glass-panel p-5 rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-950/20 via-[#F2F2F7] to-[#F2F2F7] space-y-4">
+                <div class="flex items-center justify-between">
                     <div class="flex items-center space-x-2.5">
                         <span class="text-2xl">🎬</span>
                         <div>
-                            <h2 class="text-base font-bold text-rose-700">3. Phòng Dựng Video & Xuất Bản Đa Nền Tảng Thật</h2>
-                            <p class="text-[11px] text-[#8A8A8E]">
-                                Nguyên tắc an toàn <b>Zero-Auto-Publish</b>: Video lưu vào Kho Video, không tự đăng. Tự động đổi tít cố định trên khung hình.
-                            </p>
+                            <h2 class="text-base font-bold text-rose-700">Phòng Dựng Video & Xuất Bản Đa Nền Tảng Thật</h2>
+                            <p class="text-[11px] text-[#8A8A8E]">Tải media gốc từ nguồn &rarr; Tự động dựng video 9:16 &rarr; Admin duyệt &rarr; Người bấm đăng lên Telegram, YouTube, Facebook</p>
                         </div>
                     </div>
-                    <span class="text-[10px] px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold uppercase tracking-wider self-start sm:self-auto">
+                    <span class="text-[10px] px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold uppercase tracking-wider">
                         ⚡ Real Pipeline
                     </span>
                 </div>
 
-                <div class="p-2.5 rounded-xl bg-white/70 border border-[#ECECEE] text-xs text-[#3C3C43] flex items-center justify-between">
-                    <div class="flex items-center space-x-2">
-                        <span>🎙️</span>
-                        <span>Giọng đọc phát thanh: <b>Tự động theo giá trị mặc định trong Phòng Giọng Đọc</b></span>
+                <!-- Master 1-Click Action Bar -->
+                <div class="p-4 rounded-xl bg-gradient-to-r from-amber-500/20 via-rose-500/20 to-indigo-500/20 border border-amber-500/40 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-xl">
+                    <div class="flex items-center space-x-3">
+                        <span class="text-3xl">⚡</span>
+                        <div>
+                            <h3 class="text-sm font-extrabold text-amber-700">TỰ ĐỘNG TẠO VIDEO TRONG 1 CLICK</h3>
+                            <p class="text-[11px] text-[#3C3C43]">Kịch bản tích hợp → Giọng đã lưu → Phân cảnh & prompt → Vẽ đủ ảnh → Studio dựng theo SRT. Hiện đầu ra từng bước; không tự đăng.</p>
+                        </div>
                     </div>
-                    <a href="/voice?post_id={{ post.id }}" class="text-[11px] text-blue-700 hover:underline">Xem giọng đọc ↗</a>
-                </div>
-
-                <!-- Master Action Buttons Bar (1-Click & Studio side by side) -->
-                <div class="p-4 rounded-xl bg-gradient-to-r from-amber-500/20 via-rose-500/20 to-indigo-500/20 border border-amber-500/40 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-lg">
-                    <div>
-                        <h3 class="text-sm font-extrabold text-amber-700">TỰ ĐỘNG TẠO VIDEO THEO THIẾT LẬP MỤC 1 & 2</h3>
-                        <p class="text-[11px] text-[#3C3C43]">
-                            AI viết kịch bản &rarr; TTS lồng tiếng &rarr; Phân tích SRT chia prompt &rarr; FFmpeg render video.
-                        </p>
-                    </div>
-
-                    <div class="w-full sm:w-auto flex flex-wrap items-center gap-2 flex-shrink-0">
-                        <button type="button" onclick="runFullAutoPipeline()" id="btn-full-auto"
-                            class="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 via-rose-600 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white font-black text-xs shadow-md transition transform active:scale-95 flex items-center justify-center space-x-1.5">
-                            <span>🚀 1-CLICK TẠO VIDEO</span>
-                        </button>
-                        <a href="/editor/video?post_id={{ post.id }}"
-                            class="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md transition flex items-center justify-center space-x-1.5">
-                            <span>🎛️ Xưởng Dựng Video (Studio)</span>
-                        </a>
+                    <div class="w-full sm:w-auto flex flex-col sm:flex-row items-stretch gap-2 flex-shrink-0">
+                    <button type="button" onclick="runFullAutoPipeline()" id="btn-full-auto"
+                        class="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 via-rose-600 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white font-black text-xs shadow-xl shadow-rose-900/40 transition transform active:scale-95 flex items-center justify-center space-x-2 flex-shrink-0">
+                        <span>🚀 1-CLICK TẠO VIDEO</span>
+                    </button>
                     </div>
                 </div>
-
+                <div class="grid gap-2 rounded-xl border border-[#ECECEE] bg-white/80 p-3 sm:grid-cols-[minmax(14rem,20rem)_1fr] sm:items-start">
+                    <label for="one-click-image-source" class="text-xs font-semibold text-[#1C1C1E]">Nguồn ảnh cho lượt này
+                        <select id="one-click-image-source" class="mt-1 block w-full rounded-lg border border-[#D9D9DE] bg-white px-3 py-2 text-xs">
+                            <option value="saved">Nguồn tạo ảnh đã lưu trong Cài đặt AI</option>
+                            <option value="source_photo">Ảnh gốc đã tải về từ bài viết</option>
+                        </select>
+                    </label>
+                    <div id="one-click-preflight" class="text-[11px] text-[#3C3C43]" role="status" aria-live="polite">
+                        <p id="one-click-preflight-status">Đang kiểm tra điều kiện của bài viết…</p>
+                        <ul id="one-click-preflight-results" class="mt-1 space-y-1"></ul>
+                    </div>
+                </div>
                 <div id="full-auto-progress" class="hidden p-3 rounded-xl bg-[#F2F2F7] border border-amber-500/50 text-xs space-y-1.5 animate-pulse">
                     <div class="flex items-center space-x-2 text-amber-700 font-bold" id="auto-progress-text">
                         <span>⏳ Đang khởi chạy quy trình tự động toàn diện...</span>
                     </div>
                 </div>
 
-                <!-- Video Preview & Result Container -->
-                <div id="video-result-container" class="{{ '' if latest_video else 'hidden' }} pt-2 border-t border-[#ECECEE] space-y-3">
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-                        <div class="bg-black/80 rounded-xl p-3 border border-[#ECECEE] flex flex-col items-center">
-                            <span class="text-[11px] font-semibold text-[#8A8A8E] mb-2">Video Hoàn Thiện Thành Phẩm</span>
-                            <div class="w-full max-w-[220px] aspect-[9/16] bg-black rounded-lg overflow-hidden border border-[#D9D9DE] shadow-2xl">
-                                <video id="video-preview-player" controls playsinline class="w-full h-full object-cover"
-                                    {% if latest_video %}src="/media/download?path={{ latest_video.file_path | urlencode }}"{% endif %}>
-                                    Trình duyệt không hỗ trợ xem video.
-                                </video>
-                            </div>
-                            <a id="btn-download-video" href="{{ '/media/download?path=' ~ (latest_video.file_path | urlencode) ~ '&download=1' if latest_video else '#' }}"
-                                class="mt-2.5 w-full max-w-[220px] text-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition">
-                                ⬇️ Tải Video Hoàn Chỉnh (.mp4)
-                            </a>
-                            <a href="/editor/video?post_id={{ post.id }}"
-                                class="mt-1.5 w-full max-w-[220px] text-center px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-600 text-white font-bold text-xs transition">
-                                ✂️ Chỉnh Sửa Trong Studio
-                            </a>
+                <!-- Step 1: Download Original Media -->
+                <div class="p-3.5 rounded-xl bg-[#F2F2F7] border border-[#ECECEE] space-y-2">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center space-x-2">
+                            <span class="h-5 w-5 rounded-full bg-blue-50 text-blue-700 border border-blue-700/60 flex items-center justify-center text-[10px] font-bold">1</span>
+                            <span class="text-xs font-bold text-[#1C1C1E]">Tải & Đồng Bộ Video/Ảnh Gốc Từ Trang Nguồn:</span>
                         </div>
+                        <button type="button" onclick="fetchOriginalMedia()" id="btn-fetch-media"
+                            class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-[11px] shadow transition flex items-center space-x-1.5">
+                            <span>⬇️ Tải Media Gốc Về Máy</span>
+                        </button>
+                    </div>
+                    <div class="text-[11px] text-[#8A8A8E] flex items-center space-x-1">
+                        <span class="text-[#AEAEB2]">Link nguồn:</span>
+                        <a href="{{ post.source_url if post.source_url and post.source_url.startswith('http') else '#' }}" target="_blank" rel="noopener" class="text-blue-700 hover:underline truncate max-w-md font-mono">
+                            {{ post.source_url or 'Không có URL ngoài' }}
+                        </a>
+                    </div>
+                    <div id="fetch-media-status" class="text-[11px] text-[#3C3C43] bg-white/70 p-2 rounded border border-[#ECECEE]">
+                        {% if post.has_media %}
+                        <span class="text-emerald-700">✓ Đã có {{ post.media_count }} tệp media đính kèm bài viết này.</span>
+                        {% else %}
+                        <span class="text-[#AEAEB2]">Chưa tải media gốc. Nhấn nút màu xanh bên trên để hệ thống tự quét và tải video/ảnh từ bài gốc.</span>
+                        {% endif %}
+                    </div>
+                </div>
 
-                        <div class="space-y-2.5 text-xs">
-                            <!-- CapCut Pack -->
-                            <div class="p-3.5 rounded-xl bg-white border border-[#ECECEE] shadow-sm">
-                                <h4 class="text-xs font-bold text-amber-700 mb-1 flex items-center space-x-1">
-                                    <span>✂️ Gói Dựng CapCut (.srt + voiceover + script):</span>
-                                </h4>
-                                <p class="text-[11px] text-[#3C3C43] mb-1 leading-relaxed">
-                                    Đã tạo sẵn file phụ đề <b>.srt</b> khớp từng câu, audio giọng đọc và kịch bản để kéo thả thẳng vào CapCut.
-                                </p>
-                                <div class="bg-[#F2F2F7] p-2 rounded text-[10px] font-mono text-[#8A8A8E] break-all" id="capcut-folder-text">
-                                    📁 Sẵn sàng tại: data/outputs/capcut_pack_post_{{ post.id }}
+                <!-- Step 2: Remix and Edit into New Video -->
+                <div class="p-3.5 rounded-xl bg-[#F2F2F7] border border-[#ECECEE] space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center space-x-2">
+                            <span class="h-5 w-5 rounded-full bg-rose-50 text-rose-700 border border-rose-700/60 flex items-center justify-center text-[10px] font-bold">2</span>
+                            <span class="text-xs font-bold text-[#1C1C1E]">Biên Tập & Remix Tạo Video Mới (FFmpeg + AI + Giọng Đọc):</span>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <a href="/editor/video?post_id={{ post.id }}"
+                                class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shadow transition flex items-center space-x-1.5">
+                                <span>🎛️ Xưởng Dựng Video (Studio)</span>
+                            </a>
+                            <button type="button" onclick="remixNewsVideo()" id="btn-remix-video"
+                                class="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-[11px] shadow transition flex items-center space-x-1.5">
+                                <span>⚡ 1-Click Remix Nhanh</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <p class="text-[11px] text-[#8A8A8E] leading-relaxed">
+                        Tự động crop khung dọc 9:16, tạo nền mờ (blur background), chèn tít đỏ Breaking News, ghép giọng đọc theo ngôn ngữ đã chọn ở ô phía trên (mặc định là giọng mặc định ở trang Giọng đọc) và chuẩn hóa âm thanh.
+                    </p>
+
+                    <!-- Preview Container -->
+                    {% if latest_video_unavailable %}
+                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">Tệp video đầu ra không còn tồn tại trên máy chủ. Hãy dựng lại video để xem hoặc tải tệp mới.</div>
+                    {% endif %}
+                    <div id="video-result-container" class="{{ '' if latest_video else 'hidden' }} pt-3 border-t border-[#ECECEE] space-y-3">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                            <div class="bg-black/60 rounded-xl p-3 border border-[#ECECEE] flex flex-col items-center">
+                                <span class="text-[11px] font-semibold text-[#8A8A8E] mb-2">Video Remix Mới (1080x1920 9:16)</span>
+                                <div class="w-full max-w-[220px] aspect-[9/16] bg-black rounded-lg overflow-hidden border border-[#D9D9DE] shadow-2xl">
+                                    <video id="video-preview-player" controls playsinline class="w-full h-full object-cover"
+                                        {% if latest_video %}src="/media/download?path={{ latest_video.file_path | urlencode }}"{% endif %}>
+                                        Trình duyệt của bạn không hỗ trợ thẻ video.
+                                    </video>
                                 </div>
-                                <button type="button" onclick="openCapCutFinder()" id="btn-open-capcut-finder"
-                                    class="mt-2 w-full px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-800 text-indigo-700 border border-indigo-700/60 font-semibold text-[11px] transition flex items-center justify-center space-x-1.5">
-                                    <span>📂 Mở Thư Mục CapCut Trong Finder / Explorer</span>
-                                </button>
+                                <a id="btn-download-video" href="{{ '/media/download?path=' ~ (latest_video.file_path | urlencode) ~ '&download=1' if latest_video else '#' }}"
+                                    class="mt-2.5 w-full max-w-[220px] text-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition">
+                                    ⬇️ Tải Video Hoàn Chỉnh (.mp4)
+                                </a>
+                                <a href="/editor/video?post_id={{ post.id }}"
+                                    class="mt-1.5 w-full max-w-[220px] text-center px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-600 text-white font-bold text-xs transition">
+                                    ✂️ Chỉnh Sửa Trong Studio
+                                </a>
                             </div>
 
-                            <div class="p-3 rounded-xl bg-white border border-[#ECECEE]">
-                                <h4 class="text-xs font-bold text-indigo-700 mb-1">📝 Kịch Bản Đọc & Tít:</h4>
-                                <div id="video-script-text" class="text-[11px] text-[#1C1C1E] bg-[#F2F2F7] p-2.5 rounded max-h-36 overflow-y-auto custom-scroll leading-relaxed font-sans">
-                                    {{ (post.edited_text if post.edited_text is defined else None) or (post.title if post.title is defined else None) or (post.resolved_text if post.resolved_text is defined else None) or (post.original_text if post.original_text is defined else None) or 'Chưa có kịch bản.' }}
+                            <div class="space-y-2.5 text-xs">
+                                {% if voice_audio_rel or voice_jobs %}
+                                <div class="p-3 rounded-xl bg-white border border-indigo-700/60 shadow-lg">
+                                    <div class="flex items-center justify-between mb-1.5">
+                                        <h4 class="text-xs font-bold text-indigo-700 flex items-center space-x-1.5">
+                                            <span>🎙️ Giọng Đọc Đã Tạo (Voiceover):</span>
+                                        </h4>
+                                        <a href="/voice?post_id={{ post.id }}" class="text-[11px] text-blue-700 hover:underline">Phòng Giọng Đọc ↗</a>
+                                    </div>
+                                    {% if voice_audio_rel %}
+                                    <audio controls class="w-full h-8 mb-1" src="/media/download?path={{ voice_audio_rel | urlencode }}"></audio>
+                                    {% elif voice_jobs %}
+                                    <audio controls class="w-full h-8 mb-1" src="/api/voice/jobs/{{ voice_jobs[0].id }}/audio"></audio>
+                                    <div class="text-[10px] text-[#8A8A8E]">Giọng: {{ voice_jobs[0].voice_label }} ({{ '%.1f' % (voice_jobs[0].duration_seconds or 0) }}s)</div>
+                                    {% endif %}
                                 </div>
-                                <div id="video-hashtags-text" class="text-[10px] text-cyan-700 font-mono mt-1"></div>
+                                {% endif %}
+                                <div class="p-3 rounded-xl bg-white border border-[#ECECEE]">
+                                    <h4 class="text-xs font-bold text-amber-700 mb-1 flex items-center space-x-1">
+                                        <span>✂️ Gói Dựng CapCut (.srt + voiceover + script):</span>
+                                    </h4>
+                                    <p class="text-[11px] text-[#3C3C43] mb-1">
+                                        Đã tạo sẵn file phụ đề <b>.srt</b> khớp từng câu, audio giọng đọc và kịch bản để kéo thả vào CapCut.
+                                    </p>
+                                    <div class="bg-[#F2F2F7] p-2 rounded text-[10px] font-mono text-[#8A8A8E] break-all" id="capcut-folder-text">
+                                        Đang tải thư mục...
+                                    </div>
+                                    <button type="button" onclick="openCapCutFinder()" id="btn-open-capcut-finder"
+                                        class="mt-2 w-full px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-800 text-indigo-700 border border-indigo-700/60 font-semibold text-[11px] transition flex items-center justify-center space-x-1.5">
+                                        <span>📂 Mở Thư Mục CapCut Trong Finder (Mac)</span>
+                                    </button>
+                                </div>
+
+                                <div class="p-3 rounded-xl bg-white border border-[#ECECEE]">
+                                    <h4 class="text-xs font-bold text-indigo-700 mb-1">📝 Kịch Bản Đọc & Tít:</h4>
+                                    <div id="video-script-text" class="text-[11px] text-[#1C1C1E] bg-[#F2F2F7] p-2.5 rounded max-h-32 overflow-y-auto custom-scroll leading-relaxed font-sans">
+                                    </div>
+                                    <div id="video-hashtags-text" class="text-[10px] text-cyan-700 font-mono mt-1"></div>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- 6. Xuất Bản Lên Kênh Telegram, Kênh YouTube, Fanpage -->
-                <div class="p-3.5 rounded-xl bg-white/90 border border-emerald-200 space-y-3 pt-4">
+                <!-- Step 3: Multi-Platform Publishing -->
+                <div class="p-3.5 rounded-xl bg-[#F2F2F7] border border-[#ECECEE] space-y-3">
                     <div class="flex items-center justify-between">
                         <div class="flex items-center space-x-2">
-                            <span class="h-5 w-5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-700/60 flex items-center justify-center text-[10px] font-bold">6</span>
-                            <span class="text-xs font-bold text-[#1C1C1E]">6. Xuất Bản Lên Kênh Telegram, Kênh YouTube, Fanpage</span>
+                            <span class="h-5 w-5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-700/60 flex items-center justify-center text-[10px] font-bold">3</span>
+                            <span class="text-xs font-bold text-[#1C1C1E]">Xuất bản: Telegram, YouTube, Facebook, TikTok, Douyin, Zalo</span>
                         </div>
                         <a href="/settings/ai-config" class="text-[11px] text-indigo-700 hover:underline">
                             + Thêm Kênh Đăng
@@ -700,26 +639,41 @@
                     </div>
 
                     <!-- Target Selection Checkboxes -->
+                    <p class="text-[11px] text-[#8A8A8E]">Chủ động chọn đích cho lần đăng này. Có cấu hình không đồng nghĩa kết nối đã được xác minh.</p>
+                    <div class="flex flex-wrap gap-2 text-xs">
+                        <select id="publish-target-group" class="border rounded-lg p-2"><option value="">Chọn nhóm kênh đã lưu…</option></select>
+                        <button type="button" id="publish-apply-group" class="border rounded-lg p-2">Áp dụng nhóm</button>
+                        <input id="publish-group-name" maxlength="80" placeholder="Tên nhóm cá nhân" class="border rounded-lg p-2">
+                        <button type="button" id="publish-save-group" class="border rounded-lg p-2">Lưu các kênh đã chọn thành nhóm</button>
+                    </div>
+                    <p id="publish-review-status" class="text-xs" role="status"></p>
                     <div class="space-y-2" id="publish-targets-container">
                         {% if publish_targets %}
                         <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                             {% for t in publish_targets %}
+                            {% set meta = publish_metadata[t.id] %}
                             <label class="p-2.5 rounded-xl bg-white border border-[#ECECEE] flex items-center space-x-2.5 cursor-pointer hover:border-[#D9D9DE] transition">
-                                <input type="checkbox" name="publish_target_cb" value="{{ t.id }}" checked
+                                <input type="checkbox" name="publish_target_cb" value="{{ t.id }}"
                                     class="rounded bg-[#F2F2F7] border-[#D9D9DE] text-emerald-600 focus:ring-emerald-500 h-4 w-4">
                                 <div class="truncate">
                                     <span class="text-xs font-bold text-[#1C1C1E] block truncate">
-                                        {% if t.platform == 'telegram' %}📢{% elif t.platform == 'youtube' %}🔴{% elif t.platform == 'facebook' %}🔵{% elif t.platform in ('tiktok', 'douyin') %}🎵{% elif t.platform == 'zalo' %}💬{% else %}🌐{% endif %}
+                                        {{ meta.icon }}
                                         {{ t.name }}
                                     </span>
                                     <span class="text-[10px] text-[#8A8A8E] font-mono">{{ t.target_id }}</span>
+                                    <span class="text-[10px] text-[#8A8A8E] block">{{ meta.display_name }} · {{ 'Tải thủ công' if meta.configured_mode == 'manual' else ('Qua API · cấu hình chưa xác minh' if meta.has_credentials else 'Chưa có thông tin cấp quyền · cần cấu hình') }}</span>
+                                    {% if t.platform == 'youtube' and meta.publish_mode == 'automatic' %}
+                                    <select aria-label="Quyền riêng tư YouTube {{ t.name }}" data-publish-privacy="{{ t.id }}" class="text-xs border rounded p-1 mt-1">
+                                        <option value="">Chọn quyền xem YouTube…</option><option value="private">Riêng tư</option><option value="unlisted">Không công khai</option><option value="public">Công khai</option>
+                                    </select>
+                                    {% endif %}
                                 </div>
                             </label>
                             {% endfor %}
                         </div>
                         {% else %}
                         <div class="p-3 rounded-xl bg-white border border-dashed border-[#ECECEE] text-[11px] text-[#8A8A8E] flex items-center justify-between">
-                            <span>Chưa cấu hình kênh xuất bản ngoại vi (Telegram / YouTube / Facebook).</span>
+                            <span>Chưa cấu hình kênh xuất bản. Hỗ trợ Telegram, YouTube, Facebook, TikTok, Douyin và Zalo.</span>
                             <a href="/settings/ai-config" class="px-2.5 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium hover:bg-indigo-800/50">
                                 Cài đặt kênh ngay
                             </a>
@@ -732,19 +686,18 @@
                         🔒 Chỉ đăng được sau khi bài ở trạng thái <b>Đã duyệt</b> hoặc <b>Hoàn thành</b> (Chủ biên / Admin duyệt).
                     </div>
                     {% endif %}
-
                     <!-- Action Button -->
                     <div class="flex items-center space-x-3 pt-1">
                         <button type="button" onclick="publishVideoToChannels()" id="btn-publish-channels" {{ '' if can_publish else 'disabled' }}
                             class="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-emerald-900/30 transition flex items-center space-x-2">
-                            <span>🚀 Đăng Video Lên Các Kênh Đã Chọn Ngay</span>
+                            <span>Xem lại video, nội dung và đích đăng</span>
                         </button>
                         <span id="publishing-spin" class="hidden items-center space-x-2 text-xs text-emerald-700 animate-pulse">
                             <svg class="animate-spin h-4 w-4 text-emerald-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
                             </svg>
-                            <span>Đang đẩy dữ liệu lên Telegram / YouTube / Facebook...</span>
+                            <span>Đang xử lý các kênh đã chọn...</span>
                         </span>
                     </div>
 
@@ -757,33 +710,50 @@
             <!-- Editor Form: Edited Text & Notes -->
             <div class="glass-panel p-5 rounded-2xl">
                 <div class="flex items-center justify-between gap-2 mb-3">
-                    <div class="flex items-center space-x-2">
-                        <h2 class="text-base font-semibold text-[#1C1C1E]">Nội Dung Biên Tập Cuối (Con người hoàn thiện)</h2>
-                        <span id="editor-save-status" class="text-[11px] text-emerald-600 font-medium"></span>
-                    </div>
+                    <h2 class="text-base font-semibold text-[#1C1C1E]">Nội Dung Biên Tập Cuối (Con người hoàn thiện)</h2>
                     {% if can_edit %}
                     <a href="/voice?post_id={{ post.id }}" class="flex-shrink-0 text-xs px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center space-x-1 shadow transition" title="Mở Phòng Giọng Đọc với nội dung tin này">
                         <span>🎙️ Tạo giọng đọc cho tin</span>
                     </a>
                     {% endif %}
                 </div>
-                <form action="/posts/{{ post.id }}/edit" method="POST" class="space-y-4">
+                <form id="editor-form" action="/posts/{{ post.id }}/edit{{ review_query }}" method="POST" class="space-y-4">
+                    <input type="hidden" name="expected_revision" value="{{ editorial_revision }}">
+                    <p id="editor-save-status" role="status" class="text-xs text-[#3C3C43]">Nội dung đang khớp bản đã lưu. Nháp tự lưu riêng; bấm Lưu để cập nhật bài.</p>
+                    <div id="editor-recovery" hidden class="p-3 rounded-lg bg-amber-50 text-xs">
+                        <p>Có bản nháp được giữ lại cho bài này.</p>
+                        <button type="button" id="editor-restore" class="underline mr-3">Khôi phục nháp</button>
+                        <button type="button" id="editor-discard" class="underline">Bỏ nháp</button>
+                    </div>
                     <div>
                         <label class="block text-xs font-semibold text-[#3C3C43] mb-1.5">Bản dịch / Nội dung hoàn chỉnh</label>
-                        <textarea id="editor-text" name="edited_text" rows="8" placeholder="Nhập bản dịch hoặc nội dung bài viết hoàn chỉnh tại đây..."
+                        <textarea id="editor-text" name="edited_text" rows="8" {{ 'readonly' if not can_edit else '' }} placeholder="Nhập bản dịch hoặc nội dung bài viết hoàn chỉnh tại đây..."
                             class="w-full p-3 rounded-xl bg-white border border-[#D9D9DE] text-sm text-[#1C1C1E] focus:outline-none focus:border-blue-500 custom-scroll leading-relaxed">{{ post.edited_text or '' }}</textarea>
                     </div>
 
                     <div>
                         <label class="block text-xs font-semibold text-[#3C3C43] mb-1.5">Ghi chú xác minh & Bản quyền</label>
-                        <input type="text" name="editorial_notes" value="{{ post.editorial_notes or '' }}" placeholder="Ví dụ: Đã đối chiếu với Reuters, bản quyền video thuộc AP..."
+                        <input type="text" name="editorial_notes" {{ 'readonly' if not can_edit else '' }} value="{{ post.editorial_notes or '' }}" placeholder="Ví dụ: Đã đối chiếu với Reuters, bản quyền video thuộc AP..."
                             class="w-full px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-xs text-[#1C1C1E] focus:outline-none focus:border-blue-500">
                     </div>
 
-                    {% if can_edit %}
+                    {% if (is_owner or can_assign) and post.workflow_status in ['claimed', 'verifying', 'editing', 'reviewing', 'approved'] %}
                     <button type="submit" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-500/20 transition">
                         Lưu Nội Dung Biên Tập
                     </button>
+                    <button type="button" id="editor-save-next" class="px-4 py-2 rounded-xl border text-xs">Lưu và mở bài kế tiếp</button>
+                    <span class="text-xs">Ctrl/Cmd + S: lưu bài</span>
+                    {% if narration_runs %}
+                    <div class="p-3 border rounded-lg text-xs">
+                        <label for="editor-narration-run">Nháp lời bình 1-click (không tự thay nội dung đã duyệt)</label>
+                        <select id="editor-narration-run" class="border rounded p-1">
+                            {% for run in narration_runs %}<option value="{{ run.id }}">{{ run.updated_at[:19] }} · {{ run.status }}</option>{% endfor %}
+                        </select>
+                        <button type="button" id="editor-preview-narration" class="underline">Xem thay đổi và áp dụng</button>
+                    </div>
+                    {% endif %}
+                    {% elif can_claim and post.workflow_display_status == 'new' %}
+                    <p class="text-[11px] text-[#8A8A8E]">Bấm <b>Nhận xử lý</b> để bắt đầu biên tập bài này.</p>
                     {% else %}
                     <p class="text-[11px] text-[#8A8A8E]">Chỉ người phụ trách bài hoặc Trưởng ban được sửa nội dung.</p>
                     {% endif %}
@@ -801,7 +771,7 @@
                             <span class="text-[#3C3C43] ml-1">{{ log.notes }}</span>
                         </div>
                         <span class="text-[11px] text-[#AEAEB2] flex-shrink-0 ml-2">
-                            {{ fmt_dt(log.created_at, '%H:%M %d/%m') }}
+                            {{ log.created_at.strftime('%H:%M %d/%m') }}
                         </span>
                     </div>
                     {% else %}
@@ -813,9 +783,67 @@
     </div>
 </div>
 
+<script id="editor-config" type="application/json">{{ {"postId": post.id, "userId": current_user.id, "revision": editorial_revision, "canEdit": can_edit, "workflowStatus": post.workflow_status}|tojson }}</script>
+<script src="/static/js/editorial_workspace.js?v=1" defer></script>
+<script src="/static/js/publication_review.js?v=1" defer></script>
 <script>
-let currentRemixVideoPath = {{ (latest_video.file_path if (latest_video is defined and latest_video) else '') | tojson }};
-let currentScriptData = {{ (latest_script if (latest_script is defined and latest_script) else None) | tojson }};
+let currentRemixVideoPath = {{ (latest_video.file_path if latest_video else '') | tojson }};
+let currentVideoId = {{ selected_video_id | tojson }};
+let currentScriptData = {{ latest_script | tojson }};
+
+window.inewNotice = function (value, options = {}) {
+    const panel = document.getElementById('post-action-error');
+    if (!panel) return;
+    const errorText = item => {
+        if (item instanceof Error) return item.message;
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+            if (Array.isArray(item)) return item.map(errorText).filter(Boolean).join(' · ');
+            for (const key of ['message', 'detail', 'error']) {
+                if (item[key] !== undefined) return errorText(item[key]);
+            }
+            try { return JSON.stringify(item); } catch (_) { return 'Đã xảy ra lỗi không xác định.'; }
+        }
+        return item == null ? 'Đã xảy ra lỗi không xác định.' : String(item);
+    };
+    const card = document.createElement('section');
+    card.className = 'p-3 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-sm';
+    card.setAttribute('role', 'alert');
+    const message = document.createElement('p');
+    message.textContent = errorText(value);
+    card.append(message);
+    const actions = document.createElement('div');
+    actions.className = 'mt-2 flex flex-wrap items-center gap-3 text-xs font-semibold';
+    if (options.actionHref && options.actionLabel && options.actionHref.startsWith('/') && !options.actionHref.startsWith('//')) {
+        const link = document.createElement('a');
+        link.href = options.actionHref;
+        link.textContent = options.actionLabel;
+        link.className = 'underline';
+        actions.append(link);
+    }
+    if (typeof options.onRetry === 'function') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = options.retryLabel || 'Thử lại';
+        retry.className = 'underline';
+        retry.addEventListener('click', async () => {
+            retry.disabled = true;
+            try { await options.onRetry(); card.remove(); if (!panel.children.length) panel.hidden = true; }
+            catch (error) { message.textContent = errorText(error); retry.disabled = false; }
+        });
+        actions.append(retry);
+    }
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button'; dismiss.textContent = 'Đóng'; dismiss.className = 'underline ml-auto';
+    dismiss.addEventListener('click', () => { card.remove(); if (!panel.children.length) panel.hidden = true; });
+    actions.append(dismiss);
+    if (actions.children.length) card.append(actions);
+    panel.append(card);
+    while (panel.children.length > 3) panel.firstElementChild.remove();
+    panel.hidden = false;
+    card.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+};
+const publishTargetsMetadata = {{ publish_metadata | tojson }};
 
 function esc(v) {
     return String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -854,28 +882,12 @@ async function callAiApi(action) {
         if (data.success) {
             resultText.value = data.result;
             resultBox.classList.remove('hidden');
-            try { localStorage.setItem('inew_ai_script_{{ post.id }}', data.result); } catch (_) {}
             if (document.getElementById('ai-history-box')?.open) loadAiHistory();
-
-            // Auto-populate 'editor-text' ("Bản dịch / Nội dung hoàn chỉnh") with clean voiceover script
-            if (['script', 'script_long', 'rewrite', 'translate', 'deep_dive_15min'].includes(action)) {
-                const editor = document.getElementById('editor-text');
-                if (editor) {
-                    const cleanVoice = extractVoiceoverOnly(data.result);
-                    if (cleanVoice && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
-                        editor.value = cleanVoice;
-                        editor.dataset.autoFilled = '1';
-                        editor.dispatchEvent(new Event('input', { bubbles: true }));
-                        editor.dispatchEvent(new Event('change', { bubbles: true }));
-                        saveEditorTextSilently(cleanVoice);
-                    }
-                }
-            }
         } else {
-            alert('AI: ' + data.error);
+            window.inewNotice('AI: ' + data.error, {actionLabel: 'Mở cài đặt AI', actionHref: '/settings/ai-config'});
         }
     } catch (e) {
-        alert('Lỗi kết nối AI: ' + e);
+        window.inewNotice('Lỗi kết nối AI: ' + e, {actionLabel: 'Mở cài đặt AI', actionHref: '/settings/ai-config'});
     } finally {
         loading.classList.add('hidden');
     }
@@ -883,9 +895,7 @@ async function callAiApi(action) {
 
 function showAiUsage(u) {
     const el = document.getElementById('ai-usage');
-    if (!el) return;
-    const used = (u && typeof u.used === 'number') ? u.used : 0;
-    el.textContent = `(Hôm nay bạn đã dùng ${used} lượt • Không giới hạn)`;
+    if (el) el.textContent = `(Hôm nay bạn đã dùng ${u.used}/${u.limit} lượt)`;
 }
 
 async function loadAiHistory() {
@@ -911,7 +921,6 @@ async function loadAiHistory() {
             btn.addEventListener('click', () => {
                 document.getElementById('ai-result-text').value = item.text;
                 document.getElementById('ai-result-box').classList.remove('hidden');
-                try { localStorage.setItem('inew_ai_script_{{ post.id }}', item.text); } catch (_) {}
             });
         });
     } catch (e) {
@@ -929,14 +938,14 @@ async function fetchArticle(btn) {
     status.textContent = 'Đang tải trang báo...';
     try {
         const data = await postJson('/api/posts/{{ post.id }}/fetch-article', {});
-        if (data.success) { location.reload(); return; }
+        if (data.success) { window.editorialWorkspace.reload(); return; }
         status.className = 'mt-1 text-xs text-amber-700';
         status.textContent = data.error || 'Không lấy được toàn văn.';
     } catch (e) {
         status.className = 'mt-1 text-xs text-rose-700';
         status.textContent = 'Lỗi kết nối máy chủ: ' + e;
     } finally {
-        btn.disabled = false;
+        btn.disabled = window.oneClickPreflightReady !== true;
     }
 }
 
@@ -993,182 +1002,16 @@ async function startMediaAi(itemId, action, btn) {
     }
 }
 
-async function saveEditorTextSilently(text) {
-    if (typeof text !== 'string') return;
-    try {
-        await postJson('/api/posts/{{ post.id }}/save-editor', {
-            edited_text: text
-        });
-        const statusEl = document.getElementById('editor-save-status');
-        if (statusEl) {
-            statusEl.textContent = '• Đã lưu tự động ' + (new Date()).toLocaleTimeString();
-            statusEl.classList.remove('opacity-0');
-        }
-    } catch (_) {}
-}
-
-function extractVoiceoverOnly(text) {
-    if (!text || !text.trim()) return '';
-    const raw = text.trim();
-
-    // Pattern 1: Section with explicit LỜI BÌNH KỊCH BẢN VOICE-OVER
-    if (/LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER/i.test(raw)) {
-        const m = raw.match(/#?\s*🎙️?\s*LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER[^\n]*\n([\s\S]*?)(?:\n\s*[-=]{3,}|\n\s*#|\Z)/i);
-        if (m && m[1]) {
-            const section = m[1].trim();
-            const lines = [];
-            for (let l of section.split('\n')) {
-                let line = l.trim();
-                if (!line) continue;
-                if (line.startsWith('(') && line.endsWith(')')) continue;
-                if (line.startsWith('[') && line.endsWith(']')) continue;
-                if (/^(?:#|===|---|\*\*\*)/.test(line)) continue;
-                lines.push(line);
-            }
-            const res = lines.join('\n\n').trim();
-            if (res.length > 20) return res;
-        }
-    }
-
-    // Pattern 2: Storyboard format with explicit LỜI BÌNH / VOICEOVER / LỜI THOẠI markers
-    const spokenMarkerRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🗣️|🎙️)?\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|VOICE[\-_]OVER|LỜI\s*THOẠI|THUYẾT\s*MINH|LỜI\s*DẪN)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
-    const ignoreMarkerRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🖼️|🎬|📷|🎵|🏷️|📌)?\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ|CẢNH\s*\d+|PHÂN\s*CẢNH\s*\d+|SCENE\s*\d+)\s*(?:\*{1,2}|_{1,2})?\s*:/i;
-    const timecodeHeaderRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:\[\s*\d+[\-–:]\d+\s*s?\s*\]|\(\s*\d+[\-–:]\d+\s*s?\s*\))\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA|CẢNH|\d+\s*CẢNH)?[^\n]*(?:\*{1,2}|_{1,2})?$/i;
-    const sceneTitleRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*(?:\*{1,2}|_{1,2})?$/i;
-
-    const hasExplicitSpoken = spokenMarkerRegex.test(raw) || /LỜI\s*BÌNH\s*:/i.test(raw);
-
-    if (hasExplicitSpoken) {
-        const spokenBlocks = [];
-        let currentSpoken = [];
-        let inSpokenBlock = false;
-
-        const lines = raw.split('\n');
-        for (let line of lines) {
-            let lineStr = line.trim();
-            if (!lineStr) continue;
-
-            const mSpoken = lineStr.match(spokenMarkerRegex);
-            if (mSpoken) {
-                if (currentSpoken.length > 0) {
-                    spokenBlocks.push(currentSpoken.join(' ').trim());
-                    currentSpoken = [];
-                }
-                inSpokenBlock = true;
-                let content = (mSpoken[1] || '').trim();
-                content = content.replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
-                if (content) currentSpoken.push(content);
-                continue;
-            }
-
-            if (ignoreMarkerRegex.test(lineStr) || timecodeHeaderRegex.test(lineStr) || sceneTitleRegex.test(lineStr)) {
-                if (currentSpoken.length > 0) {
-                    spokenBlocks.push(currentSpoken.join(' ').trim());
-                    currentSpoken = [];
-                }
-                inSpokenBlock = false;
-                continue;
-            }
-
-            if (/^(?:===|---|[-*•]{3,}|#+)/.test(lineStr)) {
-                if (currentSpoken.length > 0) {
-                    spokenBlocks.push(currentSpoken.join(' ').trim());
-                    currentSpoken = [];
-                }
-                inSpokenBlock = false;
-                continue;
-            }
-
-            if (inSpokenBlock) {
-                let cleanCont = lineStr.replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
-                currentSpoken.push(cleanCont);
-            }
-        }
-
-        if (currentSpoken.length > 0) {
-            spokenBlocks.push(currentSpoken.join(' ').trim());
-        }
-
-        if (spokenBlocks.length > 0) {
-            return spokenBlocks.join('\n\n');
-        }
-    }
-
-    return raw;
-}
-
-async function copyTextToEditorTarget(textToCopy, btn, successMessage) {
-    if (!textToCopy || !textToCopy.trim()) {
-        alert('Chưa có nội dung để chép!');
-        return;
-    }
-    const editor = document.getElementById('editor-text');
-    if (!editor) {
-        alert('Không tìm thấy ô biên tập!');
-        return;
-    }
-
-    if (editor.value.trim() !== '' && editor.value.trim() !== textToCopy.trim()) {
-        if (!confirm('Ô biên tập đã có nội dung. Bạn có muốn ghi đè bằng kịch bản giọng đọc này không?')) return;
-    }
-
-    editor.value = textToCopy;
-    editor.dataset.autoFilled = '1';
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    editor.dispatchEvent(new Event('change', { bubbles: true }));
-
-    // Automatically persist to backend
-    saveEditorTextSilently(textToCopy);
-
-    // Copy to OS clipboard
-    try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(textToCopy);
-        }
-    } catch (_) {}
-
-    // Button visual feedback
-    if (btn) {
-        const oldHtml = btn.innerHTML;
-        btn.innerHTML = `<span class="text-emerald-600 font-bold">✓ ${successMessage || 'Đã nạp kịch bản!'}</span>`;
-        setTimeout(() => { btn.innerHTML = oldHtml; }, 3000);
-    }
-
-    // Smooth scroll down to editor-text and highlight it
-    editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    editor.focus();
-    editor.classList.add('ring-2', 'ring-indigo-500', 'bg-indigo-50/40');
-    setTimeout(() => {
-        editor.classList.remove('ring-2', 'ring-indigo-500', 'bg-indigo-50/40');
-    }, 2500);
-}
-
-function copyAiToEditor(btn) {
-    const aiText = document.getElementById('ai-result-text')?.value || '';
-    if (!aiText.trim()) {
-        alert('Chưa có nội dung kịch bản để chép!');
-        return;
-    }
-    const cleanVoice = extractVoiceoverOnly(aiText);
-    copyTextToEditorTarget(cleanVoice, btn, 'Đã nạp kịch bản giọng đọc');
-}
-
-function copyAiVoiceoverOnly(btn) {
-    copyAiToEditor(btn);
-}
-
-function copyMediaAiToEditor(btn) {
-    const text = document.getElementById('media-ai-text')?.value || '';
-    if (!text.trim()) return;
+function copyMediaAiToEditor() {
+    const text = document.getElementById('media-ai-text').value;
     const editor = document.getElementById('editor-text');
     if (!editor) return;
-    const combined = editor.value.trim() ? editor.value + '\n\n' + text : text;
-    copyTextToEditorTarget(combined, btn, 'Đã chép vào bản biên tập');
+    editor.value = editor.value.trim() ? editor.value + '\n\n' + text : text;
+    editor.dispatchEvent(new Event('input', {bubbles: true}));
 }
 
 async function loadMediaAiHistory() {
     const list = document.getElementById('media-ai-history');
-    if (!list) return;
     list.innerHTML = '<p class="text-[#AEAEB2]">Đang tải...</p>';
     const res = await fetch('/api/posts/{{ post.id }}/ai-media-history');
     const data = await res.json();
@@ -1181,443 +1024,121 @@ async function loadMediaAiHistory() {
         </div>`).join('');
 }
 
-function updateScriptMinutesEstimate() {
-    const input = document.getElementById('ai-custom-minutes');
-    const preview = document.getElementById('custom-words-preview');
-    const mins = parseFloat(input?.value || '1');
-    const words = Math.max(1, Math.round(mins * 140));
-    if (preview) preview.textContent = words.toLocaleString('vi-VN');
-}
-
-function toggleCustomMinutes() {
-    const sel = document.getElementById('ai-script-length')?.value;
-    const wrap = document.getElementById('custom-minutes-wrap');
-    if (wrap) {
-        wrap.style.display = (sel === 'custom') ? 'block' : 'none';
+function copyAiToEditor() {
+    const aiText = document.getElementById('ai-result-text').value;
+    const editor = document.getElementById('editor-text');
+    if (editor.value.trim() !== '') {
+        if (!confirm('Ghi đè nội dung đang có trong ô biên tập?')) return;
     }
-    updateScriptMinutesEstimate();
+    editor.value = aiText;
+    editor.dispatchEvent(new Event('input', {bubbles: true}));
 }
 
-async function generateIntegratedAiScript() {
-    const btn = document.getElementById('btn-integrated-script');
-    const loading = document.getElementById('ai-loading');
-    const resultBox = document.getElementById('ai-result-box');
-    const resultText = document.getElementById('ai-result-text');
-
-    btn.disabled = true;
-    loading.classList.remove('hidden');
-    resultBox.classList.add('hidden');
-
-    const lang = document.getElementById('ai-lang')?.value || 'vi';
-    const scriptLen = document.getElementById('ai-script-length')?.value || 'shorts_60s';
-    const customMin = parseFloat(document.getElementById('ai-custom-minutes')?.value || '3.0');
-    const headlineStyle = document.getElementById('ai-headline-style')?.value || 'sensational';
-    const aspect = document.getElementById('ai-aspect-ratio')?.value || '9:16';
-
-    const lengthLabels = {
-        'shorts_60s': 'Shorts 60s (~140 từ)',
-        'youtube_3_5m': 'YouTube 3-5 phút (~650 từ)',
-        'podcast_10_15m': 'Podcast 10-15 phút (~1800 từ)',
-        'custom': `${customMin} phút (~${Math.round(customMin * 140)} từ)`
-    };
-    const headlineLabels = {
-        'sensational': 'Giật gân thu hút',
-        'serious': 'Thời sự nghiêm túc',
-        'curiosity': 'Kích thích tò mò',
-        'question': 'Dạng câu hỏi',
-        'seo': 'Chuẩn SEO'
-    };
-
+async function copyAiVoiceoverOnly() {
+    const source = document.getElementById('ai-result-text');
+    const editor = document.getElementById('editor-text');
+    const button = document.getElementById('copy-ai-voiceover');
+    if (!source || !editor || !source.value.trim()) { window.inewNotice('Chưa có kịch bản để tách lời bình.'); return; }
+    if (editor.value.trim() && !confirm('Ô biên tập đã có nội dung. Ghi đè bằng phần lời bình đã tách?')) return;
     try {
-        // Step 1: Attempt direct integrated_script API call
-        let data = await postJson('/api/ai-assist', {
-            post_id: {{ post.id }},
-            action: 'integrated_script',
-            language: lang,
-            script_length: scriptLen,
-            custom_minutes: customMin,
-            headline_style: headlineStyle,
-            aspect_ratio: aspect
-        });
-
-        if (data.usage) showAiUsage(data.usage);
-
-        // Step 2: Fallback for running frozen binary with strict action whitelist
-        if (!data.success && data.error && (data.error.includes('không hợp lệ') || data.error.includes('invalid'))) {
-            let targetAction = 'script';
-            if (scriptLen === 'youtube_3_5m' || (scriptLen === 'custom' && customMin > 2 && customMin <= 7)) {
-                targetAction = 'script_long';
-            } else if (scriptLen === 'podcast_10_15m' || (scriptLen === 'custom' && customMin > 7)) {
-                targetAction = 'rewrite';
-            }
-
-            let fallbackData = await postJson('/api/ai-assist', {
-                post_id: {{ post.id }},
-                action: targetAction
-            });
-
-            // If script_long hit rate limit or error, retry with standard 'script'
-            if (!fallbackData.success && targetAction !== 'script') {
-                fallbackData = await postJson('/api/ai-assist', {
-                    post_id: {{ post.id }},
-                    action: 'script'
-                });
-            }
-
-            if (fallbackData.success) {
-                if (fallbackData.usage) showAiUsage(fallbackData.usage);
-                const headerInfo = 
-`================================================================================
-🎬 KỊCH BẢN BIÊN TẬP TÍCH HỢP (THÁP NGƯỢC & 5W1H)
-• Khung hình: ${aspect} | Ngôn ngữ: ${lang.toUpperCase()}
-• Thời lượng: ${lengthLabels[scriptLen] || scriptLen} (~140 từ/phút)
-• Phong cách tiêu đề: ${headlineLabels[headlineStyle] || headlineStyle}
-================================================================================\n\n`;
-                resultText.value = headerInfo + fallbackData.result;
-                resultBox.classList.remove('hidden');
-                resultBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                try { localStorage.setItem('inew_ai_script_{{ post.id }}', resultText.value); } catch (_) {}
-                if (document.getElementById('ai-history-box')?.open) loadAiHistory();
-
-                const editor = document.getElementById('editor-text');
-                if (editor) {
-                    const cleanVoice = extractVoiceoverOnly(fallbackData.result);
-                    if (cleanVoice && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
-                        editor.value = cleanVoice;
-                        editor.dataset.autoFilled = '1';
-                        editor.dispatchEvent(new Event('input', { bubbles: true }));
-                        editor.dispatchEvent(new Event('change', { bubbles: true }));
-                        saveEditorTextSilently(cleanVoice);
-                    }
-                }
-                return;
-            } else {
-                data = fallbackData;
-            }
-        }
-
-        if (data.success) {
-            resultText.value = data.result;
-            resultBox.classList.remove('hidden');
-            resultBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            try { localStorage.setItem('inew_ai_script_{{ post.id }}', data.result); } catch (_) {}
-            if (document.getElementById('ai-history-box')?.open) loadAiHistory();
-
-            const editor = document.getElementById('editor-text');
-            if (editor) {
-                const cleanVoice = extractVoiceoverOnly(data.result);
-                if (cleanVoice && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
-                    editor.value = cleanVoice;
-                    editor.dataset.autoFilled = '1';
-                    editor.dispatchEvent(new Event('input', { bubbles: true }));
-                    editor.dispatchEvent(new Event('change', { bubbles: true }));
-                    saveEditorTextSilently(cleanVoice);
-                }
-            }
-        } else {
-            alert('AI: ' + (data.error || 'Có lỗi xảy ra khi xử lý kịch bản.'));
-        }
-    } catch (e) {
-        alert('Lỗi kết nối AI: ' + e);
-    } finally {
-        btn.disabled = false;
-        loading.classList.add('hidden');
-    }
+        const data = await postJson('/api/ai/extract-voiceover', {post_id: {{ post.id }}, script_text: source.value, save_to_post: false});
+        if (!data.success || !data.voiceover) throw new Error(data.error || data.detail || 'Không tách được lời bình');
+        editor.value = data.voiceover;
+        editor.dispatchEvent(new Event('input', {bubbles: true}));
+        if (button) { button.textContent = '✓ Đã chép lời bình'; setTimeout(() => { button.textContent = '🎙️ Chép riêng lời bình'; }, 2500); }
+    } catch (error) { window.inewNotice(error); }
 }
 
-let currentScenesList = [];
+function setMediaStatus(message, kind = 'info') {
+    const node = document.getElementById('web-image-status');
+    if (!node) return;
+    node.textContent = message;
+    node.className = 'text-xs ' + (kind === 'error' ? 'text-rose-700' : kind === 'ok' ? 'text-emerald-700' : 'text-cyan-700');
+}
+
+function appendWebImageCard(item) {
+    const grid = document.getElementById('web-image-results-grid');
+    if (!grid || !item || !item.image_url) return;
+    const card = document.createElement('div'); card.className = 'p-1.5 rounded-xl border border-[#ECECEE] bg-white space-y-1.5';
+    const image = document.createElement('img'); image.loading = 'lazy'; image.alt = item.title || 'Ảnh web'; image.className = 'w-full h-24 object-cover rounded-lg';
+    image.src = item.thumbnail_url || item.image_url;
+    const title = document.createElement('div'); title.className = 'text-[10px] text-[#3C3C43] truncate'; title.textContent = item.title || 'Ảnh web';
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'w-full py-1 rounded-lg bg-cyan-50 text-cyan-700 border border-cyan-200 text-[10px] font-semibold'; button.textContent = '⬇️ Gắn vào bài';
+    button.addEventListener('click', async () => {
+        button.disabled = true; button.textContent = '⏳ Đang tải...';
+        try {
+            const data = await postJson('/api/image-search/download', {image_url: item.image_url, post_id: {{ post.id }}, output_path: ''});
+            if (!data.success && !data.ok) throw new Error(data.error || data.detail || 'Không tải được ảnh');
+            button.textContent = '✓ Đã gắn'; button.className = 'w-full py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold';
+        } catch (error) { button.disabled = false; button.textContent = '⬇️ Gắn vào bài'; setMediaStatus(error.message, 'error'); }
+    });
+    card.append(image, title, button); grid.append(card);
+}
+
+async function searchWebImagesForPost() {
+    const input = document.getElementById('web-image-query'); const query = input?.value.trim();
+    const button = document.getElementById('btn-web-image-search'); const grid = document.getElementById('web-image-results-grid');
+    if (!query) { setMediaStatus('Hãy nhập từ khóa tìm ảnh.', 'error'); return; }
+    button.disabled = true; grid.replaceChildren(); setMediaStatus('Đang tìm ảnh từ nguồn đã chọn…');
+    try {
+        const data = await postJson('/api/image-search', {query, engines: ['bing', 'duckduckgo'], max_results: 16});
+        if (!data.results?.length) throw new Error(data.message || 'Chưa có ảnh khả dụng từ các nguồn đã chọn.');
+        for (const item of data.results) appendWebImageCard(item);
+        document.getElementById('web-image-count-badge').textContent = `${data.results.length} ảnh`;
+        const providerErrors = (data.engine_errors || []).map(error => `${error.engine}: ${error.code}`).join(' · ');
+        setMediaStatus(providerErrors ? `Đã có ảnh; nguồn chưa dùng được: ${providerErrors}` : `Đã nhận ${data.results.length} ảnh.`, providerErrors ? 'info' : 'ok');
+    } catch (error) { setMediaStatus(error.message, 'error'); }
+    finally { button.disabled = false; }
+}
+
+let authorScenes = [];
+function renderAuthorScenes(scenes) {
+    const list = document.getElementById('scene-tools-list'); list.replaceChildren();
+    for (const scene of scenes) {
+        const row = document.createElement('div'); row.className = 'p-2 rounded-lg border border-[#ECECEE] bg-white';
+        const heading = document.createElement('div'); heading.className = 'text-[11px] font-bold text-cyan-800'; heading.textContent = `Cảnh ${scene.scene_id || ''}`;
+        const spoken = document.createElement('textarea'); spoken.rows = 2; spoken.className = 'w-full mt-1 p-2 border rounded text-xs'; spoken.value = scene.spoken_text || '';
+        const prompt = document.createElement('textarea'); prompt.rows = 2; prompt.className = 'w-full mt-1 p-2 border rounded text-xs'; prompt.value = scene.ai_prompt || scene.scene_description || '';
+        const draw = document.createElement('button'); draw.type = 'button'; draw.className = 'mt-1 px-2 py-1 rounded bg-cyan-50 text-cyan-700 text-[10px]'; draw.textContent = '🎨 Tạo ảnh cảnh này';
+        draw.addEventListener('click', () => generateAuthorSceneImage({...scene, spoken_text: spoken.value, ai_prompt: prompt.value}, draw));
+        row.append(heading, spoken, prompt, draw); list.append(row);
+    }
+    list.classList.remove('hidden'); document.getElementById('btn-generate-all-scenes').disabled = !scenes.length;
+}
 
 async function analyzeScriptScenes() {
-    const btn = document.getElementById('btn-scene-breakdown');
-    const loading = document.getElementById('scene-loading');
-    const container = document.getElementById('scenes-container');
-    const list = document.getElementById('scenes-list');
-    const badge = document.getElementById('scene-count-badge');
-    const genAllBtn = document.getElementById('btn-generate-all-scenes');
-
-    const aiText = document.getElementById('ai-result-text')?.value || '';
-    const editorText = document.getElementById('editor-text')?.value || '';
-    // Ưu tiên nạp toàn văn kịch bản phân cảnh ở ô AI Result (nơi có chứa HÌNH ẢNH GỢI Ý đầy đủ)
-    let scriptText = '';
-    if (aiText.trim() && (aiText.includes('HÌNH ẢNH') || aiText.includes('CẢNH') || aiText.includes('LỜI BÌNH'))) {
-        scriptText = aiText.trim();
-    } else {
-        scriptText = editorText.trim() || aiText.trim();
-    }
-
-    if (!scriptText) {
-        alert('Vui lòng tạo kịch bản ở Mục 1 hoặc nhập nội dung biên tập trước khi phân tích cảnh!');
-        return;
-    }
-
-    btn.disabled = true;
-    loading.classList.remove('hidden');
-    container.classList.add('hidden');
-
-    const aspect = document.getElementById('ai-aspect-ratio')?.value || '9:16';
-
+    const status = document.getElementById('scene-tools-status'); status.className = 'text-xs text-cyan-700'; status.textContent = 'Đang phân tích kịch bản…';
+    const script = document.getElementById('ai-result-text')?.value || document.getElementById('editor-text')?.value || '';
     try {
-        let data = await postJson('/api/ai/script-scenes', {
-            post_id: {{ post.id }},
-            script_text: scriptText,
-            aspect_ratio: aspect
-        });
-
-        // Fallback: If backend returns 404 (frozen binary), parse scriptText into scenes client-side
-        if (!data.success && (data.error && (data.error.includes('Not Found') || data.error.includes('404') || data.error.includes('không')))) {
-            const lines = scriptText.split('\n');
-            let scenes = [];
-            let currentScene = null;
-            let sceneId = 1;
-
-            const sceneHeaderRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:\[\s*\d+[\-–:]\d+\s*s?\s*\]|\(\s*\d+[\-–:]\d+\s*s?\s*\)|\d+[\-–:]\d+\s*s?\s+|CẢNH\s*\d+|PHÂN\s*CẢNH\s*\d+|HOOK|KẾT|CTA|OUTRO|INTRO)/i;
-            const spokenRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🗣️|🎙️)?\s*(?:LỜI\s*BÌNH|VOICEOVER|LỜI\s*THOẠI)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
-            const visualRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🖼️|🎬|📷)?\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|PROMPT)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
-
-            for (let rawLine of lines) {
-                let line = rawLine.trim();
-                if (!line || line.startsWith('#') || line.startsWith('Dưới đây') || line.includes('KỊCH BẢN VIDEO')) continue;
-
-                const mHeader = line.match(sceneHeaderRegex);
-                const mSpoken = line.match(spokenRegex);
-                const mVisual = line.match(visualRegex);
-
-                if (mHeader) {
-                    if (currentScene && (currentScene.spoken_text || currentScene.scene_description)) {
-                        scenes.push(currentScene);
-                    }
-                    let cleanHeader = line.replace(/[\*\[\]\(\)]/g, '').trim();
-                    let timeMatch = line.match(/(\d+[\-–:]\d+\s*s?)/);
-                    let inlineSpoken = '';
-                    if (cleanHeader.includes(':')) {
-                        const parts = cleanHeader.split(':');
-                        const headerPrefix = parts[0].trim();
-                        const rest = parts.slice(1).join(':').trim();
-                        if (rest && !/^(?:CẢNH|HOOK|KẾT|CTA)/i.test(rest)) {
-                            inlineSpoken = rest;
-                            cleanHeader = headerPrefix;
-                        }
-                    }
-                    currentScene = {
-                        scene_id: sceneId++,
-                        timestamp_estimate: timeMatch ? timeMatch[1] : `00:${((sceneId - 2) * 12).toString().padStart(2, '0')}`,
-                        spoken_text: inlineSpoken,
-                        scene_description: '',
-                        ai_prompt: `High resolution news documentary photo, ultra-realistic, natural lighting, 8k: ${cleanHeader}`
-                    };
-                    continue;
-                }
-
-                if (mSpoken) {
-                    if (!currentScene) {
-                        currentScene = {
-                            scene_id: sceneId++,
-                            timestamp_estimate: `00:${((sceneId - 2) * 12).toString().padStart(2, '0')}`,
-                            spoken_text: '',
-                            scene_description: '',
-                            ai_prompt: ''
-                        };
-                    }
-                    let txt = (mSpoken[1] || '').replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
-                    currentScene.spoken_text = (currentScene.spoken_text + ' ' + txt).trim();
-                    continue;
-                }
-
-                if (mVisual) {
-                    if (!currentScene) {
-                        currentScene = {
-                            scene_id: sceneId++,
-                            timestamp_estimate: `00:${((sceneId - 2) * 12).toString().padStart(2, '0')}`,
-                            spoken_text: '',
-                            scene_description: '',
-                            ai_prompt: ''
-                        };
-                    }
-                    let vis = (mVisual[1] || '').replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
-                    currentScene.scene_description = vis;
-                    currentScene.ai_prompt = `High resolution news documentary photo, ultra-realistic, natural lighting, 8k: ${vis}`;
-                    continue;
-                }
-
-                if (currentScene) {
-                    if (currentScene.scene_description && !line.startsWith('*')) {
-                        currentScene.scene_description += ' ' + line;
-                    } else if (currentScene.spoken_text && !line.startsWith('*')) {
-                        currentScene.spoken_text += ' ' + line;
-                    }
-                }
-            }
-            if (currentScene && (currentScene.spoken_text || currentScene.scene_description)) {
-                scenes.push(currentScene);
-            }
-
-            for (let sc of scenes) {
-                if (!sc.scene_description && sc.spoken_text) {
-                    sc.scene_description = 'Minh họa: ' + sc.spoken_text.slice(0, 100);
-                    sc.ai_prompt = `High resolution news documentary photo, ultra-realistic, natural lighting, 8k: ${sc.spoken_text.slice(0, 120)}`;
-                }
-            }
-
-            if (scenes.length === 0) {
-                const paras = scriptText.split('\n\n').filter(p => p.trim());
-                scenes = paras.slice(0, 5).map((p, idx) => ({
-                    scene_id: idx + 1,
-                    timestamp_estimate: `00:${(idx * 15).toString().padStart(2, '0')}`,
-                    spoken_text: p.trim(),
-                    scene_description: 'Minh hoạ thời sự: ' + p.trim().slice(0, 100),
-                    ai_prompt: 'Editorial news photography: ' + p.trim().slice(0, 150)
-                }));
-            }
-
-            if (scenes.length > 0) {
-                data = { success: true, scenes: scenes };
-            }
-        }
-        if (data.success && data.scenes && data.scenes.length > 0) {
-            currentScenesList = data.scenes;
-            badge.textContent = `${currentScenesList.length} cảnh`;
-            list.innerHTML = currentScenesList.map(sc => `
-                <div class="p-3 rounded-xl bg-white border border-[#ECECEE] space-y-2 shadow-sm" id="scene-card-${sc.scene_id}">
-                    <div class="flex items-center justify-between text-[11px]">
-                        <span class="font-bold text-cyan-800">Cảnh ${esc(sc.scene_id)} (${esc(sc.timestamp_estimate || '00:00')})</span>
-                        <button type="button" onclick="generateSingleSceneImage(${sc.scene_id})" id="btn-draw-scene-${sc.scene_id}"
-                            class="px-2.5 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200 font-semibold text-[10px] transition">
-                            🎨 Vẽ ảnh cảnh này
-                        </button>
-                    </div>
-                    <div class="text-xs text-[#1C1C1E] italic bg-[#F2F2F7] p-2 rounded leading-relaxed">
-                        🗣️ "${esc(sc.spoken_text || '')}"
-                    </div>
-                    <div class="text-[11px] text-[#3C3C43]">
-                        <b>Mô tả cảnh:</b> ${esc(sc.scene_description || '')}
-                    </div>
-                    <div class="text-[10px] text-[#8A8A8E] font-mono truncate" title="${esc(sc.ai_prompt || '')}">
-                        🤖 Prompt: ${esc(sc.ai_prompt || '')}
-                    </div>
-                    <div id="scene-img-preview-${sc.scene_id}" class="hidden pt-1">
-                        <img src="" alt="" class="w-full h-36 object-cover rounded-lg border border-[#D9D9DE]">
-                    </div>
-                </div>
-            `).join('');
-            container.classList.remove('hidden');
-            genAllBtn.disabled = false;
-        } else {
-            alert('Không thể phân tích cảnh: ' + (data.error || 'AI không trả về danh sách cảnh.'));
-        }
-    } catch (e) {
-        alert('Lỗi phân tích cảnh: ' + e);
-    } finally {
-        btn.disabled = false;
-        loading.classList.add('hidden');
-    }
+        const data = await postJson('/api/ai/script-scenes', {post_id: {{ post.id }}, script_text: script, aspect_ratio: document.getElementById('ai-aspect-ratio')?.value || '9:16'});
+        if (!data.success || !Array.isArray(data.scenes)) throw new Error(data.error || data.detail || 'Không tạo được phân cảnh');
+        authorScenes = data.scenes; renderAuthorScenes(authorScenes); status.textContent = `Đã nhận ${authorScenes.length} phân cảnh.`;
+    } catch (error) { status.className = 'text-xs text-rose-700'; status.textContent = error.message; }
 }
 
-async function generateSingleSceneImage(sceneId) {
-    const sc = currentScenesList.find(s => s.scene_id === sceneId);
-    if (!sc) return;
-    const btn = document.getElementById(`btn-draw-scene-${sceneId}`);
-    const preview = document.getElementById(`scene-img-preview-${sceneId}`);
-    btn.disabled = true;
-    const oldText = btn.innerHTML;
-    btn.innerHTML = '⏳ Đang vẽ...';
-
-    const aspect = document.getElementById('ai-aspect-ratio')?.value || '9:16';
-    const prompt = sc.ai_prompt || sc.scene_description;
-
+async function generateAuthorSceneImage(scene, button) {
+    button.disabled = true; button.textContent = '⏳ Đang tạo…';
     try {
-        let data = await postJson('/api/ai/generate-scene-image', {
-            post_id: {{ post.id }},
-            scene_id: sceneId,
-            prompt: prompt,
-            aspect_ratio: aspect
-        });
-
-        // Fallback for running binary: if 404, call /api/studio/ai-image
-        if (!data.success && (data.error && (data.error.includes('Not Found') || data.error.includes('404')))) {
-            data = await postJson('/api/studio/ai-image', {
-                post_id: {{ post.id }},
-                prompt: prompt,
-                aspect: aspect
-            });
-            if (data.success && data.asset) {
-                const rel = data.asset.rel_path || data.asset.path || (typeof data.asset === 'string' ? data.asset : '');
-                data.image_url = '/media/download?path=' + encodeURIComponent(rel);
-            }
-        }
-
-        if (data.success && data.image_url) {
-            btn.innerHTML = '✓ Đã tạo ảnh';
-            btn.className = 'px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px]';
-            const img = preview.querySelector('img');
-            img.src = data.image_url;
-            preview.classList.remove('hidden');
-        } else {
-            alert('Lỗi vẽ ảnh: ' + (data.error || 'Không tạo được'));
-            btn.innerHTML = oldText;
-            btn.disabled = false;
-        }
-    } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
-        btn.innerHTML = oldText;
-        btn.disabled = false;
-    }
+        const data = await postJson('/api/ai/generate-scene-image', {post_id: {{ post.id }}, scene_id: Number(scene.scene_id), prompt: scene.ai_prompt || scene.scene_description || '', aspect_ratio: document.getElementById('ai-aspect-ratio')?.value || '9:16'});
+        if (!data.success) throw new Error(data.error || data.detail || 'Không tạo được ảnh cảnh');
+        button.textContent = '✓ Đã tạo';
+    } catch (error) { button.disabled = false; button.textContent = '🎨 Tạo ảnh cảnh này'; document.getElementById('scene-tools-status').textContent = error.message; }
 }
 
 async function generateAllSceneImages() {
-    if (!currentScenesList.length) {
-        alert('Chưa có danh sách phân cảnh. Hãy bấm Phân Tích Cảnh Kịch Bản trước!');
-        return;
-    }
-    const btn = document.getElementById('btn-generate-all-scenes');
-    btn.disabled = true;
-    const oldHtml = btn.innerHTML;
-    btn.innerHTML = '<span>⏳ Đang vẽ toàn bộ ảnh (có thể mất 1-2 phút)...</span>';
-
-    const aspect = document.getElementById('ai-aspect-ratio')?.value || '9:16';
-
+    const button = document.getElementById('btn-generate-all-scenes'); button.disabled = true; button.textContent = '⏳ Đang tạo…';
     try {
-        let data = await postJson('/api/ai/generate-all-scenes', {
-            post_id: {{ post.id }},
-            scenes: currentScenesList,
-            aspect_ratio: aspect
-        });
-
-        // Fallback for running binary: if 404, draw scenes sequentially
-        if (!data.success && (data.error && (data.error.includes('Not Found') || data.error.includes('404')))) {
-            let genCount = 0;
-            for (const sc of currentScenesList) {
-                await generateSingleSceneImage(sc.scene_id);
-                genCount++;
-            }
-            alert(`✓ Đã hoàn tất vẽ ${genCount} ảnh minh hoạ cho kịch bản!`);
-            return;
-        }
-
-        if (data.success && data.generated) {
-            for (const item of data.generated) {
-                const preview = document.getElementById(`scene-img-preview-${item.scene_id}`);
-                const b = document.getElementById(`btn-draw-scene-${item.scene_id}`);
-                if (preview && item.image_url) {
-                    const img = preview.querySelector('img');
-                    img.src = item.image_url;
-                    preview.classList.remove('hidden');
-                }
-                if (b) {
-                    b.innerHTML = '✓ Đã tạo ảnh';
-                    b.className = 'px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px]';
-                }
-            }
-            alert(`✓ Đã vẽ thành công ${data.count} ảnh cho kịch bản và tự động nạp vào tư liệu bài viết!`);
-        } else {
-            alert('Lỗi: ' + (data.error || 'Không thể tạo ảnh'));
-        }
-    } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = oldHtml;
-    }
+        const data = await postJson('/api/ai/generate-all-scenes', {post_id: {{ post.id }}, scenes: authorScenes, aspect_ratio: document.getElementById('ai-aspect-ratio')?.value || '9:16'});
+        if (!data.success) throw new Error(data.error || data.detail || 'Không tạo được ảnh cảnh');
+        document.getElementById('scene-tools-status').textContent = `Đã tạo ${data.count || 0} ảnh cảnh.`;
+    } catch (error) { document.getElementById('scene-tools-status').textContent = error.message; }
+    finally { button.disabled = !authorScenes.length; button.textContent = '🎨 Tạo tất cả ảnh cảnh'; }
 }
+
+document.getElementById('copy-ai-voiceover')?.addEventListener('click', copyAiVoiceoverOnly);
+document.getElementById('btn-web-image-search')?.addEventListener('click', searchWebImagesForPost);
+document.getElementById('btn-scene-breakdown')?.addEventListener('click', analyzeScriptScenes);
+document.getElementById('btn-generate-all-scenes')?.addEventListener('click', generateAllSceneImages);
 
 async function downloadFromSource(itemId, btn) {
     btn.disabled = true;
@@ -1625,134 +1146,45 @@ async function downloadFromSource(itemId, btn) {
     btn.innerHTML = '⏳ Đang tải...';
     try {
         const data = await postJson('/api/media/' + itemId + '/download-from-source', {});
-        if (data.success || data.ok) {
-            location.reload();
+        if (data.success) {
+            window.editorialWorkspace.reload();
         } else {
-            alert('Không tải được: ' + (data.error || 'Lỗi không xác định'));
+            window.inewNotice('Không tải được: ' + data.error, {actionLabel: 'Thử tải lại', onRetry: () => downloadFromSource(itemId, btn)});
         }
     } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
+        window.inewNotice('Lỗi kết nối máy chủ: ' + e, {actionLabel: 'Thử tải lại', onRetry: () => downloadFromSource(itemId, btn)});
     } finally {
         btn.disabled = false;
         btn.innerHTML = old;
     }
 }
 
-// Tìm kiếm & Bổ sung Ảnh Web
-async function searchWebImagesForPost() {
-    const qInput = document.getElementById('web-image-query');
-    const query = qInput ? qInput.value.trim() : '';
-    if (!query) {
-        alert('Vui lòng nhập từ khóa tìm kiếm ảnh!');
-        return;
-    }
-    const btn = document.getElementById('btn-web-image-search');
-    const loading = document.getElementById('web-image-loading');
-    const container = document.getElementById('web-image-results-container');
-    const grid = document.getElementById('web-image-results-grid');
-    const badge = document.getElementById('web-image-count-badge');
-
-    btn.disabled = true;
-    loading.classList.remove('hidden');
-    container.classList.add('hidden');
-
-    try {
-        const data = await postJson('/api/image-search', {
-            query: query,
-            engines: ['bing', 'duckduckgo'],
-            max_results: 16
-        });
-        if ((data.success || data.ok) && data.results && data.results.length > 0) {
-            badge.innerText = `${data.results.length} ảnh`;
-            grid.innerHTML = data.results.map((img, idx) => `
-                <div class="glass-panel p-1.5 rounded-xl border border-[#ECECEE] flex flex-col justify-between space-y-1.5 bg-white">
-                    <div class="w-full h-24 rounded-lg overflow-hidden bg-black/5 flex items-center justify-center">
-                        <img src="${esc(img.thumbnail_url || img.image_url)}" alt="${esc(img.title || '')}" loading="lazy" class="w-full h-full object-cover">
-                    </div>
-                    <div class="text-[10px] text-[#3C3C43] truncate font-medium" title="${esc(img.title || '')}">${esc(img.title || 'Ảnh web')}</div>
-                    <button type="button" onclick="downloadWebImageToPost('${esc(img.image_url)}', this)"
-                        class="w-full py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200 text-[10px] font-semibold transition flex items-center justify-center space-x-1">
-                        <span>⬇️ Gán vào bài</span>
-                    </button>
-                </div>
-            `).join('');
-            container.classList.remove('hidden');
-        } else {
-            alert('Không tìm thấy ảnh nào hoặc máy chủ tìm kiếm không phản hồi.');
-        }
-    } catch (e) {
-        alert('Lỗi tìm kiếm ảnh: ' + e);
-    } finally {
-        btn.disabled = false;
-        loading.classList.add('hidden');
-    }
-}
-
-async function downloadWebImageToPost(imgUrl, btn) {
-    btn.disabled = true;
-    const oldText = btn.innerHTML;
-    btn.innerHTML = '<span>⏳ Đang tải...</span>';
-    try {
-        const data = await postJson('/api/image-search/download', {
-            image_url: imgUrl,
-            output_path: '',
-            post_id: {{ post.id }}
-        });
-        if (data.success || data.ok) {
-            btn.innerHTML = '<span>✓ Đã gắn</span>';
-            btn.className = 'w-full py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold';
-            setTimeout(() => { location.reload(); }, 800);
-        } else {
-            alert('Không tải được ảnh: ' + (data.error || data.detail || 'Lỗi không xác định'));
-            btn.innerHTML = oldText;
-            btn.disabled = false;
-        }
-    } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
-        btn.innerHTML = oldText;
-        btn.disabled = false;
-    }
-}
-
 // 1. Tải media gốc từ bài viết
-async function fetchOriginalMedia(triggerBtn) {
-    const btn = triggerBtn || document.getElementById('btn-fetch-media');
+async function fetchOriginalMedia() {
+    const btn = document.getElementById('btn-fetch-media');
     const statusBox = document.getElementById('fetch-media-status');
 
-    if (btn) {
-        btn.disabled = true;
-        btn.dataset.oldHtml = btn.innerHTML;
-        btn.innerHTML = '<span>⏳ Đang tải media gốc...</span>';
-    }
-    if (statusBox) {
-        statusBox.innerHTML = '<span class="text-blue-700 animate-pulse">⏳ Đang phân tích link nguồn và tải video/ảnh về máy chủ...</span>';
-    }
+    btn.disabled = true;
+    const originalBtnHtml = btn.innerHTML;
+    btn.innerHTML = '<span>⏳ Đang tải media gốc...</span>';
+    statusBox.innerHTML = '<span class="text-blue-700 animate-pulse">⏳ Đang phân tích link nguồn và tải video/ảnh về máy chủ...</span>';
 
     try {
         const data = await postJson('/api/fetch-original-media', { post_id: {{ post.id }} });
         if (data.success && data.media_count > 0) {
-            if (statusBox) {
-                const filesListHtml = data.files.map(f => `<li class="font-mono text-[10px] truncate"><a class="text-blue-700 hover:underline" href="${mediaUrl(f, true)}">⬇️ ${esc(f)}</a></li>`).join('');
-                statusBox.innerHTML = `
-                    <div class="text-emerald-700 font-bold mb-1">✓ Đã tải thành công ${esc(data.media_count)} tệp media gốc!</div>
-                    <ul class="space-y-0.5 mt-1 max-h-24 overflow-y-auto custom-scroll">${filesListHtml}</ul>
-                `;
-            }
-            alert(`✓ Đã tải thành công ${data.media_count} tệp media gốc!`);
-            location.reload();
+            const filesListHtml = data.files.map(f => `<li class="font-mono text-[10px] truncate"><a class="text-blue-700 hover:underline" href="${mediaUrl(f, true)}">⬇️ ${esc(f)}</a></li>`).join('');
+            statusBox.innerHTML = `
+                <div class="text-emerald-700 font-bold mb-1">✓ Đã tải thành công ${esc(data.media_count)} tệp media gốc!</div>
+                <ul class="space-y-0.5 mt-1 max-h-24 overflow-y-auto custom-scroll">${filesListHtml}</ul>
+            `;
         } else {
-            const msg = data.message || data.error || 'Không tìm thấy video/ảnh nào từ URL này hoặc trang chặn tải.';
-            if (statusBox) statusBox.innerHTML = `<span class="text-amber-700">⚠️ ${esc(msg)}</span>`;
-            alert('⚠️ ' + msg);
+            statusBox.innerHTML = `<span class="text-amber-700">⚠️ ${esc(data.message || data.error || 'Không tìm thấy video/ảnh nào từ URL này hoặc trang chặn tải.')}</span>`;
         }
     } catch (e) {
-        if (statusBox) statusBox.innerHTML = `<span class="text-rose-700">✗ Lỗi tải media: ${esc(e)}</span>`;
-        alert('✗ Lỗi tải media: ' + e);
+        statusBox.innerHTML = `<span class="text-rose-700">✗ Lỗi tải media: ${esc(e)}</span>`;
     } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = btn.dataset.oldHtml || '⬇️ Tải từ nguồn về server';
-        }
+        btn.disabled = false;
+        btn.innerHTML = originalBtnHtml;
     }
 }
 
@@ -1765,6 +1197,7 @@ function showVideoResult(data) {
     const tagsBox = document.getElementById('video-hashtags-text');
 
     currentRemixVideoPath = data.video_path;
+    currentVideoId = data.video_id || null;
     currentScriptData = data.script || {};
 
     player.src = mediaUrl(data.video_path, false);
@@ -1783,19 +1216,6 @@ function showVideoResult(data) {
     `;
     tagsBox.innerText = s.hashtags || '#tintuc #thoisu #iNew';
 
-    // Auto-populate 'editor-text' ("Bản dịch / Nội dung hoàn chỉnh") with clean voiceover if empty
-    const editor = document.getElementById('editor-text');
-    if (editor && (!editor.value.trim() || editor.dataset.autoFilled === '1')) {
-        const vText = s.voiceover || '';
-        if (vText) {
-            editor.value = vText;
-            editor.dataset.autoFilled = '1';
-            editor.dispatchEvent(new Event('input', { bubbles: true }));
-            editor.dispatchEvent(new Event('change', { bubbles: true }));
-            saveEditorTextSilently(vText);
-        }
-    }
-
     container.classList.remove('hidden');
     player.load();
     container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1803,38 +1223,57 @@ function showVideoResult(data) {
 
 // 2. Dựng video 9:16
 async function remixNewsVideo() {
-    const btn = document.getElementById('btn-remix-video') || document.getElementById('btn-full-auto');
-    if (btn) {
-        btn.disabled = true;
-        btn.classList.add('opacity-50', 'cursor-not-allowed');
-    }
-    const originalBtnHtml = btn ? btn.innerHTML : '';
-    if (btn) btn.innerHTML = '<span>⚙️ Đang dựng video 9:16 + lồng tiếng AI...</span>';
-    const lang = document.getElementById('video-lang')?.value || document.getElementById('ai-lang')?.value || 'vi';
+    const btn = document.getElementById('btn-remix-video');
+    btn.disabled = true;
+    btn.classList.add('opacity-50', 'cursor-not-allowed');
+    const originalBtnHtml = btn.innerHTML;
+    btn.innerHTML = '<span>⚙️ Đang dựng video 9:16 + lồng tiếng AI...</span>';
 
     try {
-        const data = await postJson('/api/remix-video', { post_id: {{ post.id }}, language: lang });
+        const data = await postJson('/api/remix-video', { post_id: {{ post.id }}, language: document.getElementById('ai-lang').value });
         if (data.success) {
             showVideoResult(data);
         } else {
-            alert('Lỗi dựng video: ' + (data.error || 'Không xác định'));
+            window.inewNotice('Lỗi dựng video: ' + (data.error || 'Không xác định'), {actionLabel: 'Thử dựng lại', onRetry: remixNewsVideo});
         }
     } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
+        window.inewNotice('Lỗi kết nối máy chủ: ' + e, {actionLabel: 'Thử dựng lại', onRetry: remixNewsVideo});
     } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.classList.remove('opacity-50', 'cursor-not-allowed');
-            btn.innerHTML = originalBtnHtml;
-        }
+        btn.disabled = false;
+        btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        btn.innerHTML = originalBtnHtml;
     }
 }
 
-function renderPublishResults(results) {
+let latestPublishResults = [];
+function renderPublishResults(results, merge = false) {
+    if (merge) {
+        for (const result of (results || [])) {
+            const index = latestPublishResults.findIndex(previous =>
+                (result.log_id != null && previous.log_id === result.log_id) ||
+                (result.target_id != null && previous.target_id === result.target_id));
+            if (index >= 0) latestPublishResults[index] = {...latestPublishResults[index], ...result};
+            else latestPublishResults.push(result);
+        }
+    } else {
+        latestPublishResults = [...(results || [])];
+    }
     let html = '<div class="font-bold text-[#1C1C1E] mb-1.5 border-b border-[#ECECEE] pb-1"><span>Kết quả đăng kênh:</span></div><div class="space-y-1.5">';
-    for (const r of (results || [])) {
+    for (const r of latestPublishResults) {
         const name = esc(r.name || r.target_id || 'Kênh');
-        if (r.success) {
+        if (['manual_ready', 'processing', 'checking', 'pending', 'uploading'].includes(r.status)) {
+            const manual = r.status === 'manual_ready';
+            const packageUrl = String(r.package_url || '');
+            const uploadUrl = safeUrl(r.upload_url || '');
+            html += `<div class="p-2 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                <b>${manual ? '📦 Chờ đăng thủ công' : '⏳ Đang xử lý trên nền tảng'} · ${name}</b>
+                <p class="text-[11px]">${esc(r.message || '')}</p>
+                ${manual && /^\/api\/posts\/\d+\/publish-package\/\d+\?video_id=\d+$/.test(packageUrl) ? `<a class="underline mr-3" href="${esc(packageUrl)}">Tải video và nội dung (.zip)</a>` : ''}
+                ${manual && uploadUrl ? `<a class="underline" href="${uploadUrl}" target="_blank" rel="noopener">Mở trang đăng ${esc(r.platform)}</a>` : ''}
+                ${!manual && r.log_id ? `<button type="button" class="underline" onclick="refreshPublishStatus(${Number(r.log_id)})">Kiểm tra trạng thái</button>` : ''}
+                ${!manual && uploadUrl ? `<a class="underline ml-3" href="${uploadUrl}" target="_blank" rel="noopener">Mở trang quản lý ${esc(r.platform)}</a>` : ''}
+            </div>`;
+        } else if (r.success && r.status === 'success') {
             const url = safeUrl(r.url);
             html += `
                 <div class="p-2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-between">
@@ -1861,48 +1300,69 @@ function renderPublishResults(results) {
 }
 
 // 3. Đăng video lên các kênh (chỉ khi bài đã được duyệt)
-async function publishVideoToChannels() {
-    const checkedBoxes = Array.from(document.querySelectorAll('input[name="publish_target_cb"]:checked'));
-    if (checkedBoxes.length === 0) {
-        alert('Vui lòng chọn ít nhất một kênh xuất bản (Telegram / YouTube / Facebook).');
-        return;
-    }
-    if (!currentRemixVideoPath) {
-        alert('Chưa có video. Hãy dựng video trước (bước 2).');
-        return;
-    }
-    if (!confirm('Xác nhận đăng video này lên ' + checkedBoxes.length + ' kênh?')) return;
+async function collectTikTokOptions(target) {
+    const response = await fetch(`/api/publish-targets/${target.id}/creator-info`);
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.detail || 'Chưa lấy được thông tin TikTok.');
+    const creator = data.creator;
+    const initialCaption = [currentScriptData?.hook_title, currentScriptData?.voiceover, currentScriptData?.hashtags].filter(Boolean).join('\n\n').slice(0, 2200);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'rounded-2xl p-5 max-w-xl w-full bg-white text-[#1C1C1E]';
+    dialog.innerHTML = `<form class="space-y-3">
+        <h3 class="font-bold">Xác nhận video TikTok · ${esc(creator.creator_nickname || creator.creator_username)}</h3>
+        <p class="text-xs">Kênh ${esc(target.name)} · thời lượng tối đa: ${esc(creator.max_video_post_duration_sec)} giây. Video phải do bạn sở hữu quyền sử dụng.</p>
+        <video controls class="w-full max-h-48" src="${esc(mediaUrl(currentRemixVideoPath, false))}"></video>
+        <label class="block text-xs">Tiêu đề / chú thích<textarea name="title" required maxlength="2200" class="w-full border rounded p-2">${esc(initialCaption)}</textarea></label>
+        <label class="block text-xs">Ai được xem video? <select name="privacy" required class="w-full border rounded p-2"><option value="" selected disabled>Hãy tự chọn quyền riêng tư</option>${(creator.privacy_level_options || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></label>
+        ${[['comment', 'Bình luận'], ['duet', 'Duet'], ['stitch', 'Stitch']].map(([key, label]) => `<label class="inline-block text-xs mr-3"><input type="checkbox" name="${key}" ${creator[key + '_disabled'] ? 'disabled' : ''}> Cho phép ${label}${creator[key + '_disabled'] ? ' (tài khoản đã tắt)' : ''}</label>`).join('')}
+        <label class="block text-xs"><input type="checkbox" name="commercial"> Video quảng bá bản thân, thương hiệu, sản phẩm hoặc dịch vụ</label>
+        <div class="text-xs pl-3"><label class="block"><input type="checkbox" name="own_brand"> Thương hiệu của tôi — gắn nhãn nội dung quảng bá</label><label class="block"><input type="checkbox" name="other_brand"> Thương hiệu khác — gắn nhãn hợp tác trả phí (không được chọn SELF_ONLY)</label></div>
+        <label class="block text-xs"><input type="checkbox" name="aigc"> Nội dung có sử dụng AI</label>
+        <label class="block text-xs"><input type="checkbox" name="consent" required> Tôi đồng ý đăng video này và xác nhận quyền sử dụng nội dung, âm nhạc theo <a class="underline" target="_blank" rel="noopener" href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en">Music Usage Confirmation</a> của TikTok. Nội dung thương mại cần tuân thủ chính sách branded content.</label>
+        <p role="alert" class="text-xs text-rose-700"></p>
+        <div class="flex gap-3"><button type="submit" class="rounded bg-indigo-600 text-white px-4 py-2">Xác nhận video này</button><button type="button" data-cancel class="border rounded px-4 py-2">Hủy</button></div>
+    </form>`;
+    document.body.appendChild(dialog);
+    return await new Promise(resolve => {
+        let settled = false;
+        const finish = value => { if (!settled) { settled = true; dialog.close(); dialog.remove(); resolve(value); } };
+        dialog.querySelector('[data-cancel]').onclick = () => finish(null);
+        dialog.addEventListener('cancel', event => { event.preventDefault(); finish(null); });
+        dialog.querySelector('form').onsubmit = event => {
+            event.preventDefault();
+            const form = event.target;
+            const commercial = form.elements.commercial.checked;
+            const own = form.elements.own_brand.checked;
+            const other = form.elements.other_brand.checked;
+            if ((commercial && !own && !other) || (!commercial && (own || other))) {
+                form.querySelector('[role=alert]').textContent = 'Hãy chọn loại quảng bá tương ứng hoặc bỏ các lựa chọn thương hiệu.';
+                return;
+            }
+            if (other && form.elements.privacy.value === 'SELF_ONLY') {
+                form.querySelector('[role=alert]').textContent = 'Nội dung hợp tác trả phí không được đặt SELF_ONLY.';
+                return;
+            }
+            finish({consent: true, consent_confirmed: true, title: form.elements.title.value, privacy_level: form.elements.privacy.value,
+                disable_comment: !form.elements.comment.checked, disable_duet: !form.elements.duet.checked,
+                disable_stitch: !form.elements.stitch.checked, brand_organic_toggle: own,
+                brand_content_toggle: other, is_aigc: form.elements.aigc.checked});
+        };
+        dialog.showModal();
+    });
+}
 
-    const targetIds = checkedBoxes.map(cb => parseInt(cb.value)).filter(id => !isNaN(id));
-    const btn = document.getElementById('btn-publish-channels');
-    const spin = document.getElementById('publishing-spin');
-    document.getElementById('publish-results-box').classList.add('hidden');
-
-    btn.disabled = true;
-    btn.classList.add('opacity-50', 'cursor-not-allowed');
-    spin.classList.remove('hidden');
-    spin.classList.add('flex');
-
+async function refreshPublishStatus(logId) {
     try {
-        const data = await postJson('/api/publish-video', {
-            post_id: {{ post.id }},
-            target_ids: targetIds,
-            video_path: currentRemixVideoPath,
-            script: currentScriptData || {}
-        });
-        if (data.success || data.ok) {
-            renderPublishResults(data.results);
-        } else {
-            alert('Lỗi xuất bản: ' + (data.error || 'Có lỗi xảy ra'));
-        }
-    } catch (e) {
-        alert('Lỗi kết nối máy chủ: ' + e);
-    } finally {
-        btn.disabled = false;
-        btn.classList.remove('opacity-50', 'cursor-not-allowed');
-        spin.classList.add('hidden');
-        spin.classList.remove('flex');
-    }
+        const data = await postJson(`/api/publish-logs/${Number(logId)}/status`, {});
+        renderPublishResults([data.result], true);
+    } catch (error) { window.inewNotice('Chưa kiểm tra được trạng thái: ' + error.message,
+        {actionLabel: 'Kiểm tra lại', onRetry: () => refreshPublishStatus(Number(logId))}); }
+}
+
+async function publishVideoToChannels() {
+    await window.publicationReview.open({postId: {{ post.id }}, videoId: currentVideoId,
+        videoPath: currentRemixVideoPath, script: currentScriptData || {}, targets: publishTargetsMetadata,
+        collectTikTokOptions, renderResults: renderPublishResults});
 }
 
 // 4. Mở thư mục CapCut trong Finder (chỉ khi server chạy trên Mac)
@@ -1912,233 +1372,44 @@ async function openCapCutFinder() {
     btn.innerHTML = '<span>⏳ Đang mở Finder...</span>';
     try {
         const data = await postJson('/api/open-in-finder', { post_id: {{ post.id }} });
-        if (data.success || data.ok) {
+        if (data.success) {
             btn.innerHTML = '<span>✓ Đã mở thư mục CapCut trên Finder</span>';
             setTimeout(() => { btn.innerHTML = oldText; }, 3000);
         } else {
-            alert('Lỗi mở Finder: ' + (data.error || 'Thư mục chưa được tạo.'));
+            window.inewNotice('Lỗi mở Finder: ' + (data.error || 'Thư mục chưa được tạo.'));
             btn.innerHTML = oldText;
         }
     } catch (e) {
-        alert('Lỗi: ' + e);
+        window.inewNotice('Lỗi: ' + e);
         btn.innerHTML = oldText;
     }
 }
 
-// 5. 1-CLICK TẠO VIDEO: QUY TRÌNH DỰNG VIDEO TỰ ĐỘNG ĐA PHÂN CẢNH TIẾN TRÌNH TRỰC QUAN (5 BƯỚC)
+// 1-Click uses the same saved Copilot preferences and the actual Video Studio.
+async function callIntegratedScript() {
+    const loading = document.getElementById('ai-loading');
+    loading.classList.remove('hidden');
+    try {
+        const opts = await window.savedCopilotOptions();
+        const data = await window.oneClickRequest('/api/ai-assist', { post_id: {{ post.id }}, action: 'integrated_script', ...opts });
+        if (!data.result || /^(Chưa cấu hình|Lỗi kết nối|Không thể kết nối)/i.test(data.result)) throw new Error(data.result || 'Không có kịch bản');
+        document.getElementById('ai-result-text').value = data.result;
+        document.getElementById('ai-result-box').classList.remove('hidden');
+    } catch (error) { window.inewNotice(error, {actionLabel: 'Mở cài đặt AI', actionHref: '/settings/ai-config'}); }
+    finally { loading.classList.add('hidden'); }
+}
 async function runFullAutoPipeline() {
     const btn = document.getElementById('btn-full-auto');
-    const progBox = document.getElementById('full-auto-progress');
-    const progText = document.getElementById('auto-progress-text');
-
     btn.disabled = true;
-    btn.classList.add('opacity-50', 'cursor-not-allowed');
-    progBox.classList.remove('hidden');
-    progBox.classList.add('animate-pulse');
-    progText.className = 'flex items-center space-x-2 text-amber-700 font-bold';
-
-    const lang = document.getElementById('ai-lang')?.value || 'vi';
-    const scriptLen = document.getElementById('ai-script-length')?.value || 'shorts_60s';
-    const customMin = parseFloat(document.getElementById('ai-custom-minutes')?.value || '1.0');
-    const headlineStyle = document.getElementById('ai-headline-style')?.value || 'sensational';
-    const aspect = document.getElementById('ai-aspect-ratio')?.value || '9:16';
-
-    const updateStatus = (msg) => {
-        if (progText) {
-            progText.innerHTML = `<span>${msg}</span>`;
-        }
-    };
-
-    try {
-        // =========================================================================
-        // BƯỚC 1: TỰ ĐỘNG VIẾT KỊCH BẢN TÍCH HỢP 5W1H & THÁP NGƯỢC
-        // =========================================================================
-        updateStatus('⏳ [1/5] AI đang viết kịch bản tích hợp chuẩn 5W1H & Tháp Ngược...');
-        const resultBox = document.getElementById('ai-result-box');
-        const resultText = document.getElementById('ai-result-text');
-
-        let rawScript = resultText?.value?.trim() || '';
-        // Nếu ô kịch bản chưa có hoặc quá ngắn, sinh kịch bản mới qua API
-        if (!rawScript || rawScript.length < 50) {
-            const scriptRes = await postJson('/api/ai-assist', {
-                post_id: {{ post.id }},
-                action: 'integrated_script',
-                language: lang,
-                script_length: scriptLen,
-                custom_minutes: customMin,
-                headline_style: headlineStyle,
-                aspect_ratio: aspect
-            });
-
-            if (scriptRes.success && scriptRes.result) {
-                rawScript = scriptRes.result;
-            } else {
-                // Fallback action nếu API từ chối action integrated_script
-                const fallbackRes = await postJson('/api/ai-assist', {
-                    post_id: {{ post.id }},
-                    action: 'script'
-                });
-                if (fallbackRes.success && fallbackRes.result) {
-                    rawScript = fallbackRes.result;
-                }
-            }
-        }
-
-        if (resultText && rawScript) {
-            resultText.value = rawScript;
-            try { localStorage.setItem('inew_ai_script_{{ post.id }}', rawScript); } catch (_) {}
-        }
-        if (resultBox) {
-            resultBox.classList.remove('hidden');
-        }
-
-        // =========================================================================
-        // BƯỚC 2: TÁCH LỜI BÌNH SẠCH (VOICEOVER) & LƯU VÀO BẢN DỊCH HOÀN CHỈNH
-        // =========================================================================
-        updateStatus('🎙️ [2/5] Đang trích xuất lời bình sạch và lưu vào Bản dịch hoàn chỉnh...');
-        let cleanVoiceover = '';
-        try {
-            const voRes = await postJson('/api/ai/extract-voiceover', {
-                post_id: {{ post.id }},
-                script_text: rawScript,
-                save_to_post: true
-            });
-            if (voRes.success && voRes.voiceover) {
-                cleanVoiceover = voRes.voiceover;
-            }
-        } catch (_) {}
-
-        if (!cleanVoiceover) {
-            cleanVoiceover = extractVoiceoverOnly(rawScript) || rawScript;
-        }
-
-        const editor = document.getElementById('editor-text');
-        if (editor && cleanVoiceover) {
-            editor.value = cleanVoiceover;
-            editor.dispatchEvent(new Event('input', { bubbles: true }));
-            editor.dispatchEvent(new Event('change', { bubbles: true }));
-            saveEditorTextSilently(cleanVoiceover);
-        }
-
-        // =========================================================================
-        // BƯỚC 3: CUỘN MỤC 2 & PHÂN TÍCH PHÂN CẢNH TRỰC QUAN (SCENE BREAKDOWN)
-        // =========================================================================
-        updateStatus('🖼️ [3/5] Đang phân tích kịch bản thành các phân cảnh trực quan theo HÌNH ẢNH GỢI Ý...');
-        const section2 = document.getElementById('section-2-container') || document.getElementById('scenes-container') || document.querySelector('.glass-panel:nth-of-type(2)');
-        if (section2) {
-            section2.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-
-        // Chạy phân tích phân cảnh
-        await analyzeScriptScenes();
-        await new Promise(r => setTimeout(r, 600));
-
-        // =========================================================================
-        // BƯỚC 4: TỰ ĐỘNG TẠO ẢNH CHO TOÀN BỘ PHÂN CẢNH (AI IMAGE GENERATION)
-        // =========================================================================
-        updateStatus('🎨 [4/5] Đang tự động vẽ ảnh cho toàn bộ phân cảnh qua Engine AI...');
-        let generatedImages = [];
-        if (currentScenesList && currentScenesList.length > 0) {
-            try {
-                const imgRes = await postJson('/api/ai/generate-all-scenes', {
-                    post_id: {{ post.id }},
-                    scenes: currentScenesList,
-                    aspect_ratio: aspect
-                });
-
-                if (imgRes.success && imgRes.generated) {
-                    for (const item of imgRes.generated) {
-                        const preview = document.getElementById(`scene-img-preview-${item.scene_id}`);
-                        const b = document.getElementById(`btn-draw-scene-${item.scene_id}`);
-                        if (preview && item.image_url) {
-                            const img = preview.querySelector('img');
-                            if (img) img.src = item.image_url;
-                            preview.classList.remove('hidden');
-                        }
-                        if (b) {
-                            b.innerHTML = '✓ Đã tạo ảnh';
-                            b.className = 'px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px]';
-                        }
-                        if (item.file_path) {
-                            generatedImages.push(item.file_path);
-                            // Cập nhật đường dẫn file vào đối tượng cảnh hiện tại
-                            const targetSc = currentScenesList.find(s => s.scene_id === item.scene_id);
-                            if (targetSc) targetSc.file_path = item.file_path;
-                        }
-                    }
-                }
-            } catch (imgErr) {
-                console.warn('Lỗi vẽ ảnh hàng loạt, tiếp tục quy trình render video:', imgErr);
-            }
-        }
-
-        // =========================================================================
-        // BƯỚC 5: GHÉP VIDEO ĐA PHÂN CẢNH VỚI CHUYỂN ĐỘNG KEN BURNS & LỒNG TIẾNG
-        // =========================================================================
-        updateStatus(`⚙️ [5/5] FFmpeg đang ghép các phân cảnh với chuyển động Ken Burns & lồng tiếng (${aspect})...`);
-        const section3 = document.getElementById('section-3-container') || document.getElementById('video-result-container');
-        if (section3) {
-            section3.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
-
-        const renderRes = await postJson('/api/ai/render-scene-video', {
-            post_id: {{ post.id }},
-            scenes: currentScenesList,
-            scene_images: generatedImages,
-            language: lang,
-            aspect_ratio: aspect,
-            script_text: cleanVoiceover,
-            hook_title: document.getElementById('post-title')?.value || ''
-        });
-
-        if (renderRes.success) {
-            showVideoResult(renderRes);
-            progBox.classList.remove('animate-pulse');
-            progText.className = 'flex items-center space-x-2 text-emerald-700 font-bold';
-            progText.innerHTML = `<span>✓ Hoàn thành 100%! Video chuyển động Ken Burns đa phân cảnh đã sẵn sàng.</span>`;
-        } else {
-            // Fallback sang endpoint tổng hợp nếu render-scene-video báo lỗi
-            updateStatus('⚙️ [5/5] Đang hoàn thiện video dự phòng qua Pipeline...');
-            const fallbackPipeline = await postJson('/api/full-auto-pipeline', {
-                post_id: {{ post.id }},
-                language: lang,
-                script_length: scriptLen,
-                custom_minutes: customMin,
-                headline_style: headlineStyle,
-                aspect_ratio: aspect
-            });
-            if (fallbackPipeline.success) {
-                showVideoResult(fallbackPipeline);
-                progBox.classList.remove('animate-pulse');
-                progText.className = 'flex items-center space-x-2 text-emerald-700 font-bold';
-                progText.innerHTML = `<span>✓ Hoàn thành! Video đã tạo thành công và lưu vào hệ thống.</span>`;
-            } else {
-                alert('Lỗi quy trình: ' + (renderRes.error || fallbackPipeline.error || 'Không thể tạo video'));
-                progBox.classList.add('hidden');
-            }
-        }
-    } catch (e) {
-        alert('Lỗi trong quá trình thực thi: ' + e);
-        progBox.classList.add('hidden');
-    } finally {
+    try { await window.startOneClick({{ post.id }}); }
+    catch (error) {
+        const box = document.getElementById('full-auto-progress');
+        box.classList.remove('hidden');
+        document.getElementById('auto-progress-text').textContent = error.message;
         btn.disabled = false;
-        btn.classList.remove('opacity-50', 'cursor-not-allowed');
     }
 }
-
-// Auto-restore cached AI script on page load / refresh if not already rendered by server
-document.addEventListener('DOMContentLoaded', function() {
-    const resultBox = document.getElementById('ai-result-box');
-    const resultText = document.getElementById('ai-result-text');
-    if (resultText && !resultText.value.trim()) {
-        try {
-            const cached = localStorage.getItem('inew_ai_script_{{ post.id }}');
-            if (cached && cached.trim()) {
-                resultText.value = cached;
-                if (resultBox) resultBox.classList.remove('hidden');
-            }
-        } catch (_) {}
-    }
-});
 </script>
+<script>window.oneClickPostId = {{ post.id }};</script>
+<script src="/static/js/one_click.js?v=20261209-preflight"></script>
 {% endblock %}

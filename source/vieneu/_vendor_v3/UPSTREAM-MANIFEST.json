@@ -1,0 +1,129 @@
+{
+  "repository": "https://github.com/pnnbao97/VieNeu-TTS",
+  "commit": "e5013a1cadc2c754e292edc89bc7da0abfb42c96",
+  "version": "3.8.7",
+  "scope": "CPU v3 Turbo only; model weights are external public cache artifacts",
+  "files": [
+    {
+      "upstream_path": "src/vieneu/base.py",
+      "path": "base.py",
+      "upstream_sha256": "d7794f602036d4aa0483d7dce9b9239a1f4ccf0d1a04f66915d5e84967c0e6af",
+      "restored_sha256": "19d53d77fdc75f5cce869f0259610fb5ca7b12b90c7b5b6b03fd28f75c8cea82",
+      "adaptations": [
+        "Scope helper imports to private namespace"
+      ]
+    },
+    {
+      "upstream_path": "src/vieneu/v3turbo.py",
+      "path": "v3turbo.py",
+      "upstream_sha256": "fb20c0607d28034129d2301f1179ae448972b442f97852d2c2ce710f873bf5ca",
+      "restored_sha256": "93adbe48f315f7fdf653402c4dce380ee3f031261f86524afe6b1d298bfa163d",
+      "adaptations": [
+        "Scope helper imports to private namespace",
+        "Forward explicit local codec_dir to original CPU engine"
+      ]
+    },
+    {
+      "upstream_path": "src/vieneu/utils.py",
+      "path": "utils.py",
+      "upstream_sha256": "f8b120aa825874de43a7467e08b414b676a415fad46d84d49f37541e69e8f1f3",
+      "restored_sha256": "f8b120aa825874de43a7467e08b414b676a415fad46d84d49f37541e69e8f1f3",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/assets/voices_v3_turbo.json",
+      "path": "assets/voices_v3_turbo.json",
+      "upstream_sha256": "16c4fb501f6ce07a3a39f6a85cc745c76879c163f1470b7ef579ffac2cef8832",
+      "restored_sha256": "16c4fb501f6ce07a3a39f6a85cc745c76879c163f1470b7ef579ffac2cef8832",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/onnx_runtime_lite.py",
+      "path": "_v3_turbo_engine/onnx_runtime_lite.py",
+      "upstream_sha256": "585bbab47cd025756ce3dd4957c6866c57e70cd9575283931844cfc5b0f2b69d",
+      "restored_sha256": "04e4d67267dec50847cf9125aa85bc82f5679a90271f457599cc4cfc8482efd3",
+      "adaptations": [
+        "Scope helper imports to private namespace"
+      ]
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/rep_history.py",
+      "path": "_v3_turbo_engine/rep_history.py",
+      "upstream_sha256": "2cfc52f9a860fb53450e5b3b364fa5955fba03acf558195c423b476535104a2b",
+      "restored_sha256": "2cfc52f9a860fb53450e5b3b364fa5955fba03acf558195c423b476535104a2b",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/onnx_denoiser.py",
+      "path": "_v3_turbo_engine/onnx_denoiser.py",
+      "upstream_sha256": "a0923ad09075a1285e09133f65401251cac39915b710c24357c9d9e721b1ffe3",
+      "restored_sha256": "a0923ad09075a1285e09133f65401251cac39915b710c24357c9d9e721b1ffe3",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/capture_lock.py",
+      "path": "_v3_turbo_engine/capture_lock.py",
+      "upstream_sha256": "80fd6e15ecd9d962ff04d90821f112506431afe734ae394f060d7955168b579b",
+      "restored_sha256": "80fd6e15ecd9d962ff04d90821f112506431afe734ae394f060d7955168b579b",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/speaker/__init__.py",
+      "path": "_v3_turbo_engine/speaker/__init__.py",
+      "upstream_sha256": "4d17dca1f7ff5594579adaf6b15da2fc27c843d2850095373f23f9388c7cb8f1",
+      "restored_sha256": "4d17dca1f7ff5594579adaf6b15da2fc27c843d2850095373f23f9388c7cb8f1",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/speaker/audio_utils.py",
+      "path": "_v3_turbo_engine/speaker/audio_utils.py",
+      "upstream_sha256": "4c8c550d233b13cc33313626f7e758b205dd9527baadcb8bb4efd1668d308613",
+      "restored_sha256": "4c8c550d233b13cc33313626f7e758b205dd9527baadcb8bb4efd1668d308613",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/speaker/fbank.py",
+      "path": "_v3_turbo_engine/speaker/fbank.py",
+      "upstream_sha256": "855d7fe52f141277e4ce257dfb1a28069154c40543fb1208aecc17270bacd1bb",
+      "restored_sha256": "855d7fe52f141277e4ce257dfb1a28069154c40543fb1208aecc17270bacd1bb",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu/_v3_turbo_engine/speaker/onnx_extractor.py",
+      "path": "_v3_turbo_engine/speaker/onnx_extractor.py",
+      "upstream_sha256": "52461aef99cc7f2c144b4cc40905ecb8bcd9dc756debedcbce47d99dea261146",
+      "restored_sha256": "52461aef99cc7f2c144b4cc40905ecb8bcd9dc756debedcbce47d99dea261146",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu_utils/core_utils.py",
+      "path": "_helpers/core_utils.py",
+      "upstream_sha256": "45de17dfa7a47945beb9e327670a1d4872871ee78d397cbe90029b3b40d69cdb",
+      "restored_sha256": "45de17dfa7a47945beb9e327670a1d4872871ee78d397cbe90029b3b40d69cdb",
+      "adaptations": []
+    },
+    {
+      "upstream_path": "src/vieneu_utils/phonemize_text.py",
+      "path": "_helpers/phonemize_text.py",
+      "upstream_sha256": "aa47c7b4c0211ef65da04e0bdbfb8cd5f8fc706f5c3f2e3ed76008b9c4285970",
+      "restored_sha256": "46bb7282224a3dd582ae33c55842673cd28f4a85e796513c198ea77bc558ab21",
+      "adaptations": [
+        "Scope helper imports to private namespace",
+        "Bridge installed real native-backed G2P API result shape"
+      ]
+    },
+    {
+      "upstream_path": "LICENSE",
+      "path": "LICENSE",
+      "upstream_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "restored_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "adaptations": []
+    }
+  ],
+  "local_adapter_files": [
+    "__init__.py",
+    "_v3_turbo_engine/__init__.py",
+    "_helpers/__init__.py",
+    "_helpers/_g2p_compat.py"
+  ]
+}

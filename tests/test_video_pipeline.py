@@ -9,42 +9,27 @@ import unittest
 import subprocess
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
-from starlette.testclient import TestClient
 from PIL import Image
-from sqlalchemy.orm import joinedload
 
 ROOT_DIR = Path(r"d:\iNew")
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.main import app
+from app.config import settings
 from app.services.video_producer import assemble_flow_video
 from app.services.proc import FFPROBE_BIN
-from app.database import SessionLocal
-from app.models import User
-from app.web.auth import get_current_user, require_editor, require_admin
+from tests.test_harness import IsolatedDatabaseHarness, MockOfflineTTS, create_test_client
 
 class TestVideoPipeline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        def mock_user():
-            db = SessionLocal()
-            try:
-                u = db.query(User).options(joinedload(User.role)).filter_by(id=1).first()
-                if u and u.role:
-                    _ = u.role.slug
-                return u
-            finally:
-                db.close()
-
-        app.dependency_overrides[get_current_user] = mock_user
-        app.dependency_overrides[require_editor] = mock_user
-        app.dependency_overrides[require_admin] = mock_user
-        cls.client = TestClient(app, raise_server_exceptions=True)
+        cls.harness = IsolatedDatabaseHarness()
+        cls.client = create_test_client(cls.harness, as_user_id=1)
 
     @classmethod
     def tearDownClass(cls):
-        app.dependency_overrides.clear()
+        cls.client.close()
+        cls.harness.teardown()
         try:
             from app.database import engine
             engine.dispose()
@@ -97,24 +82,25 @@ class TestVideoPipeline(unittest.TestCase):
     def test_e2e_video_assembly_with_real_ffmpeg(self):
         """Thử nghiệm thực tế dựng video hoàn chỉnh qua FFmpeg và kiểm định streams qua FFPROBE"""
         # 1. Chuẩn bị ảnh mẫu 1080x1920 hợp lệ
-        sample_dir = ROOT_DIR / "data" / "outputs" / "image_studio"
+        sample_dir = settings.outputs_dir / "image_studio"
         sample_dir.mkdir(parents=True, exist_ok=True)
         sample_img_path = sample_dir / "test_pipeline_e2e.png"
 
         img = Image.new("RGB", (1080, 1920), color=(15, 23, 42))
         img.save(sample_img_path)
 
-        # 2. Gọi endpoint create-video với ảnh thật và post mẫu 5646
-        resp = self.client.post("/api/image-studio/create-video", json={
-            "images": [str(sample_img_path)],
-            "title": "Kiểm Tra Pipeline Dựng Video Đa Nguồn",
-            "script_text": "Hệ thống iNew tự động dựng video từ ảnh minh họa phối hợp cùng audio giọng đọc và tít tiêu đề chuẩn mực.",
-            "voice": "edge:vi-VN-HoaiMyNeural",
-            "aspect_ratio": "9:16",
-            "post_id": 5646,
-            "engine": "flow",
-            "model": "GEM_PIX_2"
-        })
+        # Exercise real image validation, audio encoding and FFmpeg assembly
+        # against the isolated database and configured data root.
+        with MockOfflineTTS(duration=5):
+            resp = self.client.post("/api/image-studio/create-video", json={
+                "image_paths": [str(sample_img_path)],
+                "title": "Kiểm Tra Pipeline Dựng Video Đa Nguồn",
+                "script_text": "Hệ thống iNew tự động dựng video từ ảnh minh họa phối hợp cùng audio giọng đọc và tít tiêu đề chuẩn mực.",
+                "voice": "edge:vi-VN-HoaiMyNeural",
+                "aspect_ratio": "9:16",
+                "engine": "flow",
+                "model": "GEM_PIX_2"
+            })
         self.assertEqual(resp.status_code, 200, f"Dựng video thất bại: {resp.text}")
         data = resp.json()
         self.assertTrue(data.get("ok") and data.get("success"), f"Video pipeline failed: {data}")

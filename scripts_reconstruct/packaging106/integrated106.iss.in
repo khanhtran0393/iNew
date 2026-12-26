@@ -1,0 +1,44 @@
+; Clean payload only. No user data, credentials, licensing state or developer runtime.
+[Setup]
+AppId={{8B0E6F2A-4C1D-4E7B-9A55-1F3C2D7E9A10}
+AppName=iNew
+AppVersion=1.0.6
+AppVerName=iNew 1.0.6 (@BUILD_ID@)
+AppPublisher=iNew
+VersionInfoVersion=1.0.6.0
+VersionInfoProductVersion=1.0.6.0
+VersionInfoDescription=iNew integrated setup @BUILD_ID@
+DefaultDirName={autopf}\iNew
+DefaultGroupName=iNew
+UsePreviousAppDir=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=@OUTPUT@
+OutputBaseFilename=iNew-Setup-@BUILD_ID@
+UninstallDisplayIcon={app}\iNew.exe
+SetupIconFile=@PACKAGE@\iNew.ico
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=classic
+LicenseFile=@LICENSE_SOURCE@
+DisableProgramGroupPage=yes
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+@LANGUAGE@
+
+[Tasks]
+Name: "desktopicon"; Description: "Tạo biểu tượng ngoài màn hình"; Flags: unchecked
+Name: "autostart"; Description: "Khởi động iNew khi đăng nhập Windows"; Flags: unchecked
+
+[Files]
+Source: "@PACKAGE@\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\iNew"; Filename: "{app}\iNew.exe"; WorkingDir: "{app}"
+Name: "{group}\Gỡ cài đặt iNew"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\iNew"; Filename: "{app}\iNew.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{commonstartup}\iNew"; Filename: "{app}\iNew.exe"; WorkingDir: "{app}"; Tasks: autostart
+
+; No Run, InstallDelete or UninstallDelete section. Building and installing never launch the application.

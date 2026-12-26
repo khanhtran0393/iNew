@@ -24,6 +24,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 from PIL import Image
 
 E2E_DIR = Path(__file__).resolve().parent
@@ -40,7 +41,7 @@ from e2e_harness import (  # noqa: E402
     assert_valid_srt,
     assert_valid_video,
     copy_sample_photos,
-    find_forbidden_pyc,
+    find_forbidden_media,
     run_isolated_json,
     scan_cleanroom_symmetry,
 )
@@ -76,8 +77,9 @@ def _seed_post_sqlite(
             """
             INSERT INTO raw_posts (
                 source_url, title, original_text, edited_text, article_text,
-                status, workflow_status, is_source_edited, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                status, workflow_status, is_source_edited, fetched_at, has_media,
+                media_count, is_source_deleted, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, ?)
             """,
             (
                 source_url,
@@ -87,6 +89,7 @@ def _seed_post_sqlite(
                 article_text or None,
                 status,
                 workflow_status,
+                now_str,
                 now_str,
                 now_str,
             ),
@@ -114,8 +117,8 @@ def _attach_media_sqlite(
         cur.execute(
             """
             INSERT INTO media_items (
-                raw_post_id, media_type, file_path, file_size_bytes, origin, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                raw_post_id, media_type, file_path, file_size, origin, sort_order, created_at
+            ) VALUES (?, ?, ?, ?, ?, 0, ?)
             """,
             (post_id, media_type, file_path, fsize, origin, now_str),
         )
@@ -139,10 +142,10 @@ def _ensure_publish_target_sqlite(db_path: Path, platform: str) -> int:
         now_str = time.strftime("%Y-%m-%d %H:%M:%S")
         cur.execute(
             """
-            INSERT INTO publish_targets (platform, name, target_id, is_active, created_at)
-            VALUES (?, ?, ?, 1, ?)
+            INSERT INTO publish_targets (platform, name, target_id, extra_config, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, '{"publish_mode":"manual"}', 1, ?, ?)
             """,
-            (platform, f"Scenario {platform.title()}", f"scenario_{platform}", now_str),
+            (platform, f"Scenario {platform.title()}", f"scenario_{platform}", now_str, now_str),
         )
         tid = int(cur.lastrowid)
         conn.commit()
@@ -387,30 +390,128 @@ asyncio.run(run())
         with IsolatedServer(copy_db=False, startup_timeout=40.0) as srv:
             http = srv.login_admin(srv.client(timeout=150.0))
             try:
-                search_resp = http.post(
-                    "/api/image-search",
-                    json={"query": "Ho Chi Minh City skyline Vietnam", "engines": ["bing", "duckduckgo"], "max_results": 12},
-                    timeout=45.0,
-                )
-                self.assertEqual(search_resp.status_code, 200, search_resp.text)
-                results = search_resp.json().get("results") or []
-                self.assertGreater(len(results), 0)
-
                 img_path = None
-                for cand in results[:6]:
-                    url = cand.get("image_url")
-                    if not url:
+                search_diagnostics = []
+                download_diagnostics = []
+                seen_urls = set()
+                download_attempt_count = 0
+                queries = (
+                    "Ho Chi Minh City skyline Vietnam",
+                    "Saigon skyline Vietnam photo",
+                    "Ho Chi Minh City landmarks travel photography",
+                )
+                for query in queries:
+                    try:
+                        search_resp = http.post(
+                            "/api/image-search",
+                            json={
+                                "query": query,
+                                "engines": ["bing", "duckduckgo"],
+                                "max_results": 30,
+                            },
+                            timeout=45.0,
+                        )
+                    except Exception as exc:
+                        search_diagnostics.append({"query": query, "request_error": repr(exc)[:300]})
                         continue
-                    dl = http.post("/api/image-search/download", json={"image_url": url}, timeout=30.0)
-                    if dl.status_code == 200 and dl.json().get("ok"):
-                        p = Path(dl.json()["file_path"])
-                        try:
-                            assert_valid_image(p, min_bytes=500)
-                            img_path = p
-                            break
-                        except AssertionError:
+
+                    if search_resp.status_code != 200:
+                        search_diagnostics.append({
+                            "query": query,
+                            "status": search_resp.status_code,
+                            "response": search_resp.text[:500],
+                        })
+                        continue
+
+                    try:
+                        search_data = search_resp.json()
+                    except ValueError as exc:
+                        search_diagnostics.append({
+                            "query": query,
+                            "status": search_resp.status_code,
+                            "json_error": str(exc)[:240],
+                            "response": search_resp.text[:500],
+                        })
+                        continue
+                    if not isinstance(search_data, dict):
+                        search_diagnostics.append({
+                            "query": query,
+                            "status": search_resp.status_code,
+                            "response_type": type(search_data).__name__,
+                        })
+                        continue
+                    results = search_data.get("results") or []
+                    search_diagnostics.append({
+                        "query": query,
+                        "result_count": len(results),
+                        "engine_errors": search_data.get("engine_errors") or [],
+                    })
+
+                    for cand in results:
+                        if not isinstance(cand, dict):
                             continue
-                self.assertIsNotNone(img_path, "No downloadable valid image from live search")
+                        url = cand.get("image_url")
+                        if not isinstance(url, str) or not url or url in seen_urls:
+                            continue
+                        seen_urls.add(url)
+                        download_attempt_count += 1
+                        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+                        candidate_rel = f"outputs/s3_live_search_candidates/{digest}.jpg"
+                        candidate_path = srv.data_dir / candidate_rel
+                        try:
+                            host = urlsplit(url).netloc[:120] or "(no host)"
+                        except ValueError:
+                            host = "(invalid URL)"
+                        try:
+                            dl = http.post(
+                                "/api/image-search/download",
+                                json={"image_url": url, "output_path": candidate_rel},
+                                timeout=20.0,
+                            )
+                            detail = {
+                                "host": host,
+                                "status": dl.status_code,
+                                "response": dl.text[:240],
+                            }
+                            if dl.status_code == 200 and dl.json().get("ok"):
+                                candidate_path = Path(dl.json()["file_path"])
+                                try:
+                                    assert_valid_image(candidate_path, min_bytes=500)
+                                    img_path = candidate_path
+                                    download_diagnostics.append({**detail, "valid_image": True})
+                                    break
+                                except AssertionError as exc:
+                                    detail["validation_error"] = str(exc)[:240]
+                            download_diagnostics.append(detail)
+                        except Exception as exc:
+                            download_diagnostics.append({
+                                "host": host,
+                                "request_error": repr(exc)[:300],
+                            })
+                        finally:
+                            # Failed downloads stay inside this server's isolated
+                            # data root; remove only the exact candidate file this
+                            # test asked the endpoint to write.
+                            if img_path is None and candidate_path.is_file():
+                                candidate_path.unlink(missing_ok=True)
+
+                        if img_path or download_attempt_count >= 24:
+                            break
+                    if img_path or download_attempt_count >= 24:
+                        break
+
+                self.assertIsNotNone(
+                    img_path,
+                    "Live image search found no downloadable valid image. Diagnostics: "
+                    + json.dumps(
+                        {
+                            "searches": search_diagnostics,
+                            "download_attempts": download_diagnostics,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                )
 
                 prev_resp = http.post(
                     "/api/voice/preview",
@@ -678,21 +779,47 @@ asyncio.run(run())
                 self.assertEqual(ff.returncode, 0, ff.stderr)
                 assert_valid_video(pub_mp4, require_audio=True, min_duration=0.3, check_non_silent=True)
 
+                conn = sqlite3.connect(str(srv.db_path))
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO generated_videos (
+                            raw_post_id, hook_title, file_path, duration_seconds,
+                            voice_used, status, mode, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 'ready', 'manual', datetime('now'), datetime('now'))
+                        """,
+                        (post_id, "AI Nông Nghiệp Công Nghệ Cao", "outputs/s5_pub_video.mp4", 1.0,
+                         "edge:vi-VN-HoaiMyNeural"),
+                    )
+                    video_id = int(cur.lastrowid)
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                post_resp = http.get(f"/api/posts/{post_id}")
+                self.assertEqual(post_resp.status_code, 200, post_resp.text)
+                publish_payload = {
+                    "post_id": post_id,
+                    "video_id": video_id,
+                    "video_rel_path": "outputs/s5_pub_video.mp4",
+                    "target_ids": [yt_id, tt_id],
+                    "script_data": {"hook_title": "AI Nông Nghiệp Công Nghệ Cao"},
+                    "editorial_revision": post_resp.json()["post"]["revision"],
+                }
+                review_resp = http.post("/api/publish-video/preflight", json=publish_payload)
+                self.assertEqual(review_resp.status_code, 200, review_resp.text)
+                publish_payload["review_token"] = review_resp.json()["review_token"]
+
                 pub = http.post(
                     "/api/publish-video",
-                    json={
-                        "post_id": post_id,
-                        "video_rel_path": "outputs/s5_pub_video.mp4",
-                        "target_ids": [yt_id, tt_id],
-                        "script_data": {"hook_title": "AI Nông Nghiệp Công Nghệ Cao"},
-                    },
+                    json=publish_payload,
                 )
                 self.assertEqual(pub.status_code, 200, pub.text)
                 pub_data = pub.json()
                 self.assertTrue(pub_data.get("ok"))
                 self.assertEqual(len(pub_data["results"]), 2)
                 for res in pub_data["results"]:
-                    self.assertTrue(res["ok"])
+                    self.assertFalse(res["ok"])
                     self.assertEqual(res["status"], "manual_ready")
 
                 conn = sqlite3.connect(str(srv.db_path))
@@ -726,8 +853,9 @@ asyncio.run(run())
         """
         Scenario 6: Full Clean-Room Entrypoint, Unified Data Root & Hygiene Verification
         Launch IsolatedServer(entrypoint="main") -> verify /health/live, /health/ready,
-        INEW_PORT / INEW_DATA_DIR unification -> verify scan_cleanroom_symmetry(),
-        find_forbidden_pyc() == [], and 0 mock/dummy files in data/outputs/ or D:\\AK_News_Data\\.
+        INEW_PORT / INEW_DATA_DIR unification -> verify scan_cleanroom_symmetry() and
+        no mock/dummy media in this isolated app data root. The CLI runner checks
+        first-party bytecode once after the complete suite.
         """
         with IsolatedServer(copy_db=False, entrypoint="main", startup_timeout=40.0) as srv:
             http = srv.login_admin(srv.client(timeout=30.0))
@@ -739,6 +867,7 @@ asyncio.run(run())
                 ready = http.get("/health/ready")
                 self.assertEqual(ready.status_code, 200)
                 self.assertEqual(ready.json().get("status"), "ready")
+                self.assertEqual(ready.json().get("database"), "ok")
 
                 self.assertNotEqual(srv.port, 8000)
                 self.assertTrue(srv.db_path.is_file())
@@ -749,6 +878,13 @@ asyncio.run(run())
                 with zipfile.ZipFile(io.BytesIO(diag.content)) as zf:
                     diag_json = json.loads(zf.read("diagnostics.json").decode("utf-8"))
                 self.assertEqual(Path(diag_json["data_dir"]).resolve(), srv.data_dir.resolve())
+                bad_files = find_forbidden_media(srv.data_dir)
+                self.assertEqual(
+                    bad_files,
+                    [],
+                    "Forbidden mock/dummy or empty media files in isolated data root:\n"
+                    + "\n".join(str(path) for path in bad_files[:30]),
+                )
             finally:
                 http.close()
 
@@ -756,31 +892,8 @@ asyncio.run(run())
         self.assertEqual(sym["missing"], [], f"Missing in source/app: {sym['missing']}")
         self.assertEqual(sym["extra"], [], f"Extra in source/app: {sym['extra']}")
         self.assertEqual(sym["mismatched"], [], f"SHA-256 mismatch: {sym['mismatched']}")
-        self.assertEqual(find_forbidden_pyc(REPO_ROOT), [])
-
-        # Audit data/outputs/ and D:\AK_News_Data\ for mock/dummy artifacts or 0-byte media files
-        forbidden_tokens = ("mock", "dummy", "empty_synth", "fallback_lavfi")
-        media_exts = {".mp4", ".mp3", ".png", ".jpg", ".jpeg", ".wav"}
-        bad_files: list[str] = []
-
-        for scan_root in (REPO_ROOT / "data" / "outputs", Path("D:/AK_News_Data")):
-            if not scan_root.is_dir():
-                continue
-            for f in scan_root.rglob("*"):
-                if not f.is_file():
-                    continue
-                lower_name = f.name.lower()
-                if any(tok in lower_name for tok in forbidden_tokens):
-                    bad_files.append(f"mock/dummy filename: {f}")
-                elif f.suffix.lower() in media_exts and f.stat().st_size == 0:
-                    bad_files.append(f"0-byte media file: {f}")
-
-        self.assertEqual(
-            bad_files,
-            [],
-            "Forbidden mock/dummy or 0-byte media files found on disk:\n" + "\n".join(bad_files[:30]),
-        )
-
+        # Repository-wide first-party bytecode hygiene is checked once by the
+        # dedicated CLI runner after all E2E cases have finished.
 
 if __name__ == "__main__":
     unittest.main()

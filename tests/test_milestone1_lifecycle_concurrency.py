@@ -233,48 +233,52 @@ class TestMilestone1LifecycleConcurrency(unittest.IsolatedAsyncioTestCase):
 
     def test_5_maintenance_ghost_records_cleanup(self):
         """F3: Xác minh run_maintenance_once dọn dẹp sạch ghost DB records của MediaItem và GeneratedVideo"""
-        db = self.TestSessionLocal()
-        now = datetime.now(timezone.utc)
+        managed_data_root = Path(self.temp_dir) / "managed_data"
+        output_dir = managed_data_root / "outputs"
+        output_dir.mkdir(parents=True)
+        temp_file = output_dir / "test_old_media.jpg"
+        temp_file.write_bytes(b"test media owned by the temporary data root")
 
-        post = RawPost(title="Post test maintenance", status="new", workflow_status=WorkflowStatus.COMPLETED.value)
-        db.add(post)
-        db.commit()
+        # Exercise the cleanup ownership rule using a root owned by this test.
+        with patch.object(maintenance_service.settings, "DATA_ROOT_PATH", managed_data_root):
+            db = self.TestSessionLocal()
+            now = datetime.now(timezone.utc)
+            post = RawPost(title="Post test maintenance", status="new", workflow_status=WorkflowStatus.COMPLETED.value)
+            db.add(post)
+            db.commit()
 
-        temp_file = Path(self.temp_dir) / "test_old_media.jpg"
-        temp_file.write_bytes(b"dummy image content")
-
-        old_media = MediaItem(
-            raw_post_id=post.id,
-            file_path=str(temp_file),
-            created_at=now - timedelta(days=45)
-        )
-        ghost_media = MediaItem(
-            raw_post_id=post.id,
-            file_path=str(Path(self.temp_dir) / "non_existent_ghost.jpg"),
-            created_at=now - timedelta(days=45)
-        )
-        old_video = GeneratedVideo(
-            raw_post_id=post.id,
-            title="Old Video",
-            output_path=str(Path(self.temp_dir) / "non_existent_video.mp4"),
-            created_at=now - timedelta(days=20)
-        )
-        db.add_all([old_media, ghost_media, old_video])
-        db.commit()
-        media_id, ghost_id, video_id = old_media.id, ghost_media.id, old_video.id
-        db.close()
-
-        res = maintenance_service.run_maintenance_once(media_days=30, video_days=14)
-        self.assertNotIn("error", res)
-
-        db = self.TestSessionLocal()
-        try:
-            self.assertIsNone(db.query(MediaItem).filter_by(id=media_id).first(), "old_media DB record chưa bị xóa!")
-            self.assertIsNone(db.query(MediaItem).filter_by(id=ghost_id).first(), "ghost_media DB record chưa bị xóa!")
-            self.assertIsNone(db.query(GeneratedVideo).filter_by(id=video_id).first(), "old_video DB record chưa bị xóa!")
-            self.assertFalse(temp_file.exists(), "Tệp media vật lý cũ chưa bị xóa khỏi ổ đĩa!")
-        finally:
+            old_media = MediaItem(
+                raw_post_id=post.id,
+                file_path=str(temp_file),
+                created_at=now - timedelta(days=45)
+            )
+            ghost_media = MediaItem(
+                raw_post_id=post.id,
+                file_path=str(output_dir / "non_existent_ghost.jpg"),
+                created_at=now - timedelta(days=45)
+            )
+            old_video = GeneratedVideo(
+                raw_post_id=post.id,
+                title="Old Video",
+                output_path=str(output_dir / "non_existent_video.mp4"),
+                created_at=now - timedelta(days=20)
+            )
+            db.add_all([old_media, ghost_media, old_video])
+            db.commit()
+            media_id, ghost_id, video_id = old_media.id, ghost_media.id, old_video.id
             db.close()
+
+            res = maintenance_service.run_maintenance_once(media_days=30, video_days=14)
+            self.assertNotIn("error", res)
+
+            db = self.TestSessionLocal()
+            try:
+                self.assertIsNone(db.query(MediaItem).filter_by(id=media_id).first(), "old_media DB record chưa bị xóa!")
+                self.assertIsNone(db.query(MediaItem).filter_by(id=ghost_id).first(), "ghost_media DB record chưa bị xóa!")
+                self.assertIsNone(db.query(GeneratedVideo).filter_by(id=video_id).first(), "old_video DB record chưa bị xóa!")
+                self.assertFalse(temp_file.exists(), "Tệp media tạm đã hết hạn vẫn còn trên đĩa!")
+            finally:
+                db.close()
 
         print("  [✓] Test 5 (F3): run_maintenance_once dọn sạch ghost DB records và file hết hạn.")
 
@@ -301,6 +305,7 @@ class TestMilestone1LifecycleConcurrency(unittest.IsolatedAsyncioTestCase):
                  patch("app.services.backup_service.settings") as mock_settings:
 
                 mock_settings.backup_dir = bkp_path / "backup"
+                mock_settings.BACKUP_KEEP_DAYS = 7
                 mock_src = MagicMock()
                 mock_dst = MagicMock()
                 mock_connect.side_effect = [mock_src, mock_dst]

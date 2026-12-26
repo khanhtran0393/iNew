@@ -2,10 +2,11 @@
 
 {% block title %}Phòng Giọng Đọc — iNew{% endblock %}
 
-{% macro voice_options(selected) -%}
-    {% set vieneu = voices | selectattr('engine', 'equalto', 'vieneu') | list %}
-    {% set clones = voices | selectattr('engine', 'equalto', 'clone') | list %}
-    {% set edge = voices | selectattr('engine', 'equalto', 'edge') | list %}
+{% macro voice_options(selected, option_voices=none) -%}
+    {% set voice_items = option_voices or voices %}
+    {% set vieneu = voice_items | selectattr('engine', 'equalto', 'vieneu') | list %}
+    {% set clones = voice_items | selectattr('engine', 'equalto', 'clone') | list %}
+    {% set edge = voice_items | selectattr('engine', 'equalto', 'edge') | list %}
     {% if clones %}
     <optgroup label="🧬 Giọng nhân bản">
         {% for v in clones %}<option value="{{ v.key }}" {{ 'selected' if v.key == selected else '' }}>{{ v.label }}</option>{% endfor %}
@@ -19,7 +20,7 @@
     {% for l in video_languages() %}
     {% set items = edge | selectattr('lang', 'equalto', l.code) | list %}
     {% if items %}
-    <optgroup label="☁️ Edge · {{ l.name }} (cần Internet)">
+    <optgroup label="☁️ Edge · {{ l.label }} (cần Internet)">
         {% for v in items %}<option value="{{ v.key }}" {{ 'selected' if v.key == selected else '' }}>{{ v.label }}</option>{% endfor %}
     </optgroup>
     {% endif %}
@@ -61,13 +62,7 @@
             <div>
                 <div class="flex items-center justify-between mb-1.5">
                     <label for="tts-text" class="text-sm font-semibold text-[#1C1C1E]">Văn bản cần đọc</label>
-                    <div class="flex items-center space-x-3">
-                        <button type="button" onclick="cleanStoryboardInTts(this)" class="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center space-x-1 transition" title="Tự động lọc bỏ số giây (0-5s), tên phân cảnh (CẢNH 1), mô tả hình ảnh gợi ý, SFX/BGM và hashtag để lấy đúng lời bình đọc thoại">
-                            <span>🧹 Lọc sạch kịch bản phân cảnh</span>
-                        </button>
-                        <span class="text-[#D9D9DE]">|</span>
-                        <button type="button" onclick="setText('')" class="text-xs text-[#8A8A8E] hover:text-[#1C1C1E]">Xoá trắng</button>
-                    </div>
+                    <button type="button" onclick="setText('')" class="text-xs text-[#8A8A8E] hover:text-[#1C1C1E]">Xoá trắng</button>
                 </div>
                 <textarea id="tts-text" rows="11" maxlength="{{ max_chars }}" class="w-full px-3 py-2.5 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E] text-sm leading-relaxed focus:border-blue-500 focus:outline-none custom-scroll" placeholder="Dán hoặc gõ nội dung bản tin. Dấu chấm và dấu phẩy giúp giọng ngắt nghỉ tự nhiên hơn.">{{ prefill }}</textarea>
                 <div class="flex justify-between text-[11px] text-[#AEAEB2] mt-1">
@@ -88,12 +83,12 @@
                     <input id="tts-speed" type="range" min="0.7" max="1.5" step="0.05" value="1" oninput="document.getElementById('speed-val').textContent = Number(this.value).toFixed(2) + '×'" class="w-full accent-blue-500">
                 </div>
                 <div id="expr-box">
-                    <label class="text-xs font-semibold text-[#3C3C43]">Độ biểu cảm: <span id="expr-val">0.80</span></label>
-                    <input id="tts-expr" type="range" min="0.4" max="1.0" step="0.05" value="0.8" oninput="document.getElementById('expr-val').textContent = Number(this.value).toFixed(2)" class="w-full accent-blue-500">
-                    <p class="text-[10px] text-[#AEAEB2]">Thấp: đều, chắc. Cao: tự nhiên, nhiều ngữ điệu.</p>
+                    <label for="tts-expr" class="text-xs font-semibold text-[#3C3C43]">Mức biến thiên cách đọc: <span id="expr-val">0.80</span></label>
+                    <input id="tts-expr" type="range" min="0.4" max="1.0" step="0.05" value="0.8" disabled oninput="document.getElementById('expr-val').textContent = Number(this.value).toFixed(2)" aria-describedby="expr-note" class="w-full accent-blue-500 opacity-40 cursor-not-allowed">
+                    <p id="expr-note" class="text-[10px] text-[#AEAEB2]">Áp dụng cho giọng VieNeu và giọng nhân bản.</p>
                 </div>
                 <div class="flex items-end gap-2">
-                    <button id="tts-preview-btn" type="button" onclick="previewTts()" title="Nghe thử vài giây đầu với giọng, tốc độ và độ biểu cảm đang chọn. Không lưu vào lịch sử." class="shrink-0 px-3 py-2.5 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] disabled:opacity-50 text-[#1C1C1E] font-semibold text-sm whitespace-nowrap">▶ Nghe thử</button>
+                    <button id="tts-preview-btn" type="button" onclick="previewTts()" title="Nghe thử vài giây đầu với giọng và tốc độ đang chọn. Khi chưa nhập văn bản, dùng đoạn đọc mẫu. Không lưu vào lịch sử." class="shrink-0 px-3 py-2.5 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] disabled:opacity-50 text-[#1C1C1E] font-semibold text-sm whitespace-nowrap">▶ Nghe thử</button>
                     <button id="tts-go" type="button" onclick="startTts()" class="flex-1 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-sm shadow-lg shadow-blue-600/20 whitespace-nowrap">🔊 Tạo giọng đọc</button>
                 </div>
             </div>
@@ -109,7 +104,7 @@
                 <p class="text-xs text-[#8A8A8E]">Giọng dùng khi hệ thống dựng video 9:16 (bấm tay và tự động). Giọng nhân bản phải được chia sẻ cho cả tòa soạn mới chọn được.</p>
                 <p class="text-xs text-[#8A8A8E]">🌐 Ngôn ngữ của giọng này cũng là ngôn ngữ mặc định của video: chọn giọng tiếng Anh thì video tự động sẽ có lời bình tiếng Anh. Từng video vẫn đổi được ngôn ngữ ở Xưởng Video hoặc ô chọn cạnh nút 1-Click.</p>
                 <select id="default-voice" class="w-full px-3 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E] text-sm">
-                    {{ voice_options(default_voice) }}
+                    {{ voice_options(default_voice, default_video_voices) }}
                 </select>
                 <button type="button" onclick="saveDefaultVoice()" class="w-full px-3 py-2 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] text-[#1C1C1E] text-sm font-semibold">Lưu giọng mặc định</button>
                 <p id="default-msg" class="text-xs hidden"></p>
@@ -231,9 +226,9 @@
                     <span class="text-[10px] px-2 py-0.5 rounded border {{ 'bg-emerald-50 text-emerald-700 border-emerald-200' if p.is_shared else 'bg-[#EFEFF4] text-[#3C3C43] border-[#D9D9DE]' }}">{{ 'Cả tòa soạn' if p.is_shared else 'Riêng' }}</span>
                 </div>
                 <audio controls preload="none" class="w-full h-9" src="/api/voice/profiles/{{ p.id }}/sample"></audio>
-                <div class="text-[10px] text-[#AEAEB2]">Tạo bởi {{ p.created_by.full_name if p.created_by else '—' }} · {{ p.created_at.strftime('%d/%m/%Y') }} · Đồng ý: {{ p.consent_note | truncate(90) }}</div>
+                <div class="text-[10px] text-[#AEAEB2]">Tạo bởi {{ creator_names.get(p.created_by_id, '—') }} · {{ (p.created_at or '')[:10] }} · Đồng ý: {{ (p.consent_note or '') | truncate(90) }}</div>
                 <div class="flex flex-wrap gap-2 text-xs">
-                    <a href="/voice?tab=studio&voice=clone:{{ p.id }}" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold">Dùng giọng này</a>
+                    <a href="/voice?tab=studio&voice=profile:{{ p.id }}" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold">Dùng giọng này</a>
                     {% if is_lead %}
                     <button type="button" onclick="shareProfile({{ p.id }}, {{ 'false' if p.is_shared else 'true' }})" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] text-[#1C1C1E]">{{ 'Thôi chia sẻ' if p.is_shared else 'Chia sẻ cả tòa soạn' }}</button>
                     {% endif %}
@@ -289,15 +284,32 @@
 
 <script>
 const MAX_CHARS = {{ max_chars }};
+const VOICE_VARIATION_SUPPORTED = {{ voice_variation_supported | default(false) | tojson }};
 const REF_MAX = {{ ref_max }};
 let engine = {{ engine | tojson }};
 
-async function postJson(url, body) {
-    const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
-    let data = {};
-    try { data = await response.json(); } catch (e) {}
-    if (!response.ok && !data.error) data.error = data.detail || ('HTTP ' + response.status);
-    return data;
+function responseError(data, status) {
+    const detail = data.error || data.detail;
+    if (Array.isArray(detail)) return detail.map(item => item.msg || String(item)).join('; ');
+    return typeof detail === 'string' ? detail : 'Không thực hiện được yêu cầu (HTTP ' + status + ').';
+}
+
+async function requestJson(url, options) {
+    try {
+        const response = await fetch(url, options);
+        let data;
+        try { data = await response.json(); } catch (e) {
+            return {error: 'Không đọc được phản hồi. Hãy kiểm tra phiên đăng nhập và thử lại.', httpStatus: response.status};
+        }
+        if (!response.ok) return {error: responseError(data, response.status), httpStatus: response.status};
+        return data;
+    } catch (e) {
+        return {error: 'Mất kết nối với iNew. Kiểm tra ứng dụng còn chạy rồi thử lại.', httpStatus: 0};
+    }
+}
+
+function postJson(url, body) {
+    return requestJson(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
 }
 
 function esc(s) {
@@ -311,7 +323,7 @@ function renderEngine() {
     const retry = document.getElementById('engine-retry');
     const progress = document.getElementById('engine-progress');
     retry.className = 'hidden px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] text-[#1C1C1E] font-semibold';
-    retry.textContent = engine.downloaded ? 'Nạp lại' : 'Thử tải lại';
+    retry.textContent = engine.downloaded ? 'Nạp lại' : 'Kiểm tra lại';
     progress.classList.add('hidden');
     let cls, label, text;
     if (!engine.installed) {
@@ -322,24 +334,16 @@ function renderEngine() {
         text = 'Bản ' + engine.mode + ', chạy ngay trên máy này' + (engine.load_seconds ? ' (nạp trong ' + engine.load_seconds + ' s)' : '') + '.';
     } else if (engine.loading) {
         cls = 'bg-amber-50 text-amber-700 border-amber-200'; label = 'Đang nạp…';
-        const downloading = !engine.downloaded && engine.download_mb != null && engine.download_mb < engine.download_total_mb * 0.98;
-        if (downloading) {
-            label = 'Đang tải…';
-            text = 'Đang tải mô hình giọng VieNeu về máy: ' + engine.download_mb + ' / ~' + engine.download_total_mb + ' MB. Chỉ tải một lần. Trong lúc chờ vẫn dùng được giọng Edge.';
-            progress.classList.remove('hidden');
-            document.getElementById('engine-progress-bar').style.width = Math.min(100, Math.round(engine.download_mb * 100 / engine.download_total_mb)) + '%';
-        } else {
-            text = 'Đang nạp mô hình giọng VieNeu, giọng VieNeu sẽ hiện ra khi nạp xong.';
-        }
+        text = 'Đang kiểm tra và nạp mô hình giọng VieNeu, giọng VieNeu sẽ hiện ra khi nạp xong. Trong lúc chờ vẫn dùng được giọng Edge.';
     } else if (engine.error) {
         cls = 'bg-red-50 text-red-700 border-red-200'; label = 'Lỗi';
-        text = (engine.downloaded ? '' : 'Tải mô hình chưa xong (kiểm tra kết nối mạng rồi bấm Thử tải lại, phần đã tải được giữ lại). ') + engine.error;
+        text = (engine.downloaded ? '' : 'Bản cài đang thiếu mô hình giọng VieNeu. Cài lại gói iNew đầy đủ rồi bấm Kiểm tra lại. ') + engine.error;
         retry.classList.remove('hidden');
     } else if (!engine.downloaded) {
-        cls = 'bg-blue-50 text-blue-700 border-blue-200'; label = 'Chưa tải';
-        text = 'Máy này chưa có mô hình giọng VieNeu (~' + engine.download_total_mb + ' MB). Bấm Tải về để tải một lần, sau đó dùng được giọng VieNeu và nhân bản giọng. Hiện đang dùng giọng Edge.';
+        cls = 'bg-amber-50 text-amber-700 border-amber-200'; label = 'Thiếu mô hình';
+        text = 'Bản cài đang thiếu mô hình giọng VieNeu. Cài lại gói iNew đầy đủ rồi bấm Kiểm tra lại. Trong lúc chờ vẫn dùng được giọng Edge.';
         retry.className = 'px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold shadow-sm shadow-blue-600/25';
-        retry.textContent = '⬇ Tải về (~' + engine.download_total_mb + ' MB)';
+        retry.textContent = 'Kiểm tra lại';
     } else {
         cls = 'bg-[#EFEFF4] text-[#3C3C43] border-[#D9D9DE]'; label = 'Chưa nạp';
         text = 'Mô hình được nạp khi cần.'; retry.classList.remove('hidden');
@@ -350,36 +354,48 @@ function renderEngine() {
     if (!engine.ffmpeg) detail.textContent += ' ' + (engine.ffmpeg_error || 'Thiếu ffmpeg: chưa xuất được MP3. Hãy cài lại iNew.');
 }
 
+let enginePollTimer = null;
 async function pollEngine() {
+    clearTimeout(enginePollTimer);
     if (!engine.installed || engine.loaded || (!engine.loading && (engine.error || !engine.downloaded))) return;
-    const res = await fetch('/api/voice/status');
-    if (res.ok) {
-        const data = await res.json();
+    const data = await requestJson('/api/voice/status');
+    if (data.engine) {
         const wasLoaded = engine.loaded;
         engine = data.engine;
         renderEngine();
-        if (!wasLoaded && engine.loaded) refreshVoiceLists(data.voices);
+        if (!wasLoaded && engine.loaded) refreshVoiceLists(data.voices, data.default_video_voices || data.voices);
+    } else {
+        document.getElementById('engine-detail').textContent = data.error || 'Chưa đọc được trạng thái engine; đang thử lại…';
+        if ([401, 403].includes(data.httpStatus)) return;
     }
-    setTimeout(pollEngine, 3000);
+    if (!engine.loaded) enginePollTimer = setTimeout(pollEngine, 3000);
 }
 
 async function retryEngine() {
-    const res = await fetch('/api/voice/engine/load', {method: 'POST'});
-    if (res.ok) { engine = await res.json(); renderEngine(); setTimeout(pollEngine, 2000); }
+    const btn = document.getElementById('engine-retry');
+    btn.disabled = true;
+    const data = await postJson('/api/voice/engine/load');
+    btn.disabled = false;
+    if (!data.engine) { document.getElementById('engine-detail').textContent = data.error; return; }
+    engine = data.engine;
+    renderEngine();
+    clearTimeout(enginePollTimer);
+    enginePollTimer = setTimeout(pollEngine, 2000);
 }
 
 const VIDEO_LANGS = {{ video_languages() | tojson }};
 
-function refreshVoiceLists(voices) {
+function refreshVoiceLists(voices, defaultVideoVoices) {
     const groups = [
         ['clone', null, '🧬 Giọng nhân bản'],
         ['vieneu', null, '🎙️ VieNeu: chạy trên máy, không cần Internet'],
-        ...VIDEO_LANGS.map(l => ['edge', l.code, '☁️ Edge · ' + l.name + ' (cần Internet)']),
+        ...VIDEO_LANGS.map(l => ['edge', l.code, '☁️ Edge · ' + l.label + ' (cần Internet)']),
     ];
     document.querySelectorAll('#tts-voice, #default-voice').forEach(sel => {
+        const choices = sel.id === 'default-voice' ? defaultVideoVoices : voices;
         const current = sel.value;
         sel.innerHTML = groups.map(([engineName, lang, label]) => {
-            const items = voices.filter(v => v.engine === engineName && (!lang || v.lang === lang));
+            const items = choices.filter(v => v.engine === engineName && (!lang || v.lang === lang));
             if (!items.length) return '';
             return '<optgroup label="' + esc(label) + '">' + items.map(v => '<option value="' + esc(v.key) + '">' + esc(v.label) + '</option>').join('') + '</optgroup>';
         }).join('');
@@ -389,119 +405,6 @@ function refreshVoiceLists(voices) {
 }
 
 // ---------------------------------------------------------------- studio
-function extractCleanVoiceover(text) {
-    if (!text || !text.trim()) return '';
-    const raw = text.trim();
-
-    // Pattern 1: Section with explicit LỜI BÌNH KỊCH BẢN VOICE-OVER
-    if (/LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER/i.test(raw)) {
-        const m = raw.match(/#?\s*🎙️?\s*LỜI\s*BÌNH\s*KỊCH\s*BẢN\s*VOICE[\-_]OVER[^\n]*\n([\s\S]*?)(?:\n\s*[-=]{3,}|\n\s*#|\Z)/i);
-        if (m && m[1]) {
-            const section = m[1].trim();
-            const lines = [];
-            for (let l of section.split('\n')) {
-                let line = l.trim();
-                if (!line) continue;
-                if (line.startsWith('(') && line.endsWith(')')) continue;
-                if (line.startsWith('[') && line.endsWith(']')) continue;
-                if (/^(?:#|===|---|\*\*\*)/.test(line)) continue;
-                lines.push(line);
-            }
-            const res = lines.join('\n\n').trim();
-            if (res.length > 20) return res;
-        }
-    }
-
-    // Pattern 2: Storyboard format with explicit LỜI BÌNH / VOICEOVER / LỜI THOẠI markers
-    const spokenMarkerRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🗣️|🎙️)?\s*(?:\[?\d+[\-–:]\d+\s*s?\]?\s*)?(?:LỜI\s*BÌNH|VOICEOVER|VOICE[\-_]OVER|LỜI\s*THOẠI|THUYẾT\s*MINH|LỜI\s*DẪN)\s*(?:\*{1,2}|_{1,2})?\s*:\s*(.*)$/i;
-    const ignoreMarkerRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:🖼️|🎬|📷|🎵|🏷️|📌)?\s*(?:HÌNH\s*ẢNH(?:\s*GỢI\s*Ý)?|MÔ\s*TẢ(?:\s*HÌNH\s*ẢNH)?|VISUAL|B-ROLL|CAMERA|PROMPT(?:\s*ẢNH)?|ÂM\s*THANH|SFX|BGM|NHẠC\s*NỀN|HASHTAGS?|NOTE|GHI\s*CHÚ|TIÊU\s*ĐỀ|5\s*GỢI\s*Ý|5W1H|SA-PÔ|CẢNH\s*\d+|PHÂN\s*CẢNH\s*\d+|SCENE\s*\d+)\s*(?:\*{1,2}|_{1,2})?\s*:/i;
-    const timecodeHeaderRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:\[\s*\d+[\-–:]\d+\s*s?\s*\]|\(\s*\d+[\-–:]\d+\s*s?\s*\))\s*(?:HOOK|THÂN\s*BÀI|KẾT|CTA|CẢNH|\d+\s*CẢNH)?[^\n]*(?:\*{1,2}|_{1,2})?$/i;
-    const sceneTitleRegex = /^(?:[\*\-\•]\s*)?(?:\*{1,2}|_{1,2})?\s*(?:CẢNH|PHÂN\s*CẢNH|SCENE|PHẦN)\s*\d+.*(?:\*{1,2}|_{1,2})?$/i;
-
-    const hasExplicitSpoken = spokenMarkerRegex.test(raw) || /LỜI\s*BÌNH\s*:/i.test(raw);
-
-    if (hasExplicitSpoken) {
-        const spokenBlocks = [];
-        let currentSpoken = [];
-        let inSpokenBlock = false;
-
-        const lines = raw.split('\n');
-        for (let line of lines) {
-            let lineStr = line.trim();
-            if (!lineStr) continue;
-
-            const mSpoken = lineStr.match(spokenMarkerRegex);
-            if (mSpoken) {
-                if (currentSpoken.length > 0) {
-                    spokenBlocks.push(currentSpoken.join(' ').trim());
-                    currentSpoken = [];
-                }
-                inSpokenBlock = true;
-                let content = (mSpoken[1] || '').trim();
-                content = content.replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
-                if (content) currentSpoken.push(content);
-                continue;
-            }
-
-            if (ignoreMarkerRegex.test(lineStr) || timecodeHeaderRegex.test(lineStr) || sceneTitleRegex.test(lineStr)) {
-                if (currentSpoken.length > 0) {
-                    spokenBlocks.push(currentSpoken.join(' ').trim());
-                    currentSpoken = [];
-                }
-                inSpokenBlock = false;
-                continue;
-            }
-
-            if (/^(?:===|---|[-*•]{3,}|#+)/.test(lineStr)) {
-                if (currentSpoken.length > 0) {
-                    spokenBlocks.push(currentSpoken.join(' ').trim());
-                    currentSpoken = [];
-                }
-                inSpokenBlock = false;
-                continue;
-            }
-
-            if (inSpokenBlock) {
-                let cleanCont = lineStr.replace(/^(\*{1,2}|_{1,2})/, '').replace(/(\*{1,2}|_{1,2})$/, '').trim();
-                currentSpoken.push(cleanCont);
-            }
-        }
-
-        if (currentSpoken.length > 0) {
-            spokenBlocks.push(currentSpoken.join(' ').trim());
-        }
-
-        if (spokenBlocks.length > 0) {
-            return spokenBlocks.join('\n\n');
-        }
-    }
-
-    return raw;
-}
-
-function cleanStoryboardInTts(btn) {
-    const area = document.getElementById('tts-text');
-    if (!area || !area.value.trim()) return;
-    const cleaned = extractCleanVoiceover(area.value);
-    area.value = cleaned;
-    updateCount();
-    if (btn) {
-        const oldHtml = btn.innerHTML;
-        btn.innerHTML = '<span class="text-emerald-600 font-bold">✓ Đã lọc xong!</span>';
-        setTimeout(() => { btn.innerHTML = oldHtml; }, 2500);
-    }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-    const area = document.getElementById('tts-text');
-    if (area && area.value.trim()) {
-        const val = area.value;
-        if (val.includes('CẢNH') || val.includes('HÌNH ẢNH GỢI Ý') || val.includes('LỜI BÌNH:') || val.includes('#')) {
-            cleanStoryboardInTts();
-        }
-    }
-});
-
 function setText(t) {
     const area = document.getElementById('tts-text');
     if (!area) return;
@@ -519,9 +422,17 @@ function updateCount() {
 }
 
 function onVoiceChange() {
-    const sel = document.getElementById('tts-voice');
-    if (!sel) return;
-    document.getElementById('expr-box').classList.toggle('opacity-40', sel.value.startsWith('edge:'));
+    const slider = document.getElementById('tts-expr');
+    const voice = document.getElementById('tts-voice');
+    if (!slider || !voice) return;
+    const supported = VOICE_VARIATION_SUPPORTED && /^(vieneu|profile|clone):/.test(voice.value);
+    slider.disabled = !supported;
+    slider.classList.toggle('opacity-40', !supported);
+    slider.classList.toggle('cursor-not-allowed', !supported);
+    document.getElementById('expr-note').textContent = !VOICE_VARIATION_SUPPORTED
+        ? 'Điều chỉnh này có sau khi mở lại iNew để nạp bản sửa giọng đọc.'
+        : supported ? 'Thay đổi cách VieNeu chọn âm khi đọc. Cùng văn bản có thể được đọc khác nhau giữa các lần.'
+        : 'Giọng Edge không hỗ trợ điều chỉnh này.';
 }
 
 function audioBlock(job) {
@@ -543,6 +454,7 @@ function stateBadge(job) {
         running: ['bg-amber-50 text-amber-700 border-amber-200', 'Đang tạo…'],
         done: ['bg-emerald-50 text-emerald-700 border-emerald-200', 'Xong'],
         failed: ['bg-red-50 text-red-700 border-red-200', 'Lỗi'],
+        interrupted: ['bg-amber-50 text-amber-700 border-amber-200', 'Đã gián đoạn'],
         cancelled: ['bg-[#EFEFF4] text-[#8A8A8E] border-[#D9D9DE]', 'Đã hủy'],
     };
     let [cls, label] = map[job.status] || map.queued;
@@ -554,6 +466,7 @@ function stateBadge(job) {
 const jobCache = {};
 
 function renderHistoryItem(el, job) {
+    el.querySelector('.poll-error')?.remove();
     jobCache[job.id] = job;
     el.dataset.status = job.status;
     el.querySelector('.job-state').innerHTML = stateBadge(job);
@@ -561,7 +474,9 @@ function renderHistoryItem(el, job) {
     if (job.status === 'done' && job.output_path) box.innerHTML = audioBlock(job);
     else if (job.status === 'done') box.innerHTML = '<p class="text-xs text-[#AEAEB2]">Tệp âm thanh đã được dọn sau ' + {{ retention_days }} + ' ngày. Bấm "Dùng lại văn bản" để tạo lại.</p>' +
         '<button type="button" onclick="reuseText(' + job.id + ')" class="mt-1 px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] text-[#1C1C1E] text-xs">Dùng lại văn bản</button>';
-    else if (job.status === 'failed') box.innerHTML = '<p class="text-xs text-red-700">' + esc(job.error || 'Không tạo được.') + '</p>';
+    else if (job.status === 'failed' || job.status === 'interrupted') box.innerHTML = '<p class="text-xs text-red-700">' + esc(job.error || (job.status === 'interrupted' ? 'Lượt tạo giọng đã gián đoạn. Dùng lại văn bản để tạo lượt mới.' : 'Không tạo được.')) + '</p>' +
+        '<div class="flex gap-2 mt-2 text-xs"><button type="button" onclick="reuseText(' + job.id + ')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE]">Dùng lại văn bản</button>' +
+        '<button type="button" onclick="deleteJob(' + job.id + ')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE]">Xoá</button></div>';
     else if (job.status === 'cancelled') box.innerHTML = '<div class="flex flex-wrap items-center gap-2 text-xs"><span class="text-[#8A8A8E]">Đã hủy.</span>' +
         '<button type="button" onclick="reuseText(' + job.id + ')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] text-[#1C1C1E]">Dùng lại văn bản</button>' +
         '<button type="button" onclick="deleteJob(' + job.id + ')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-red-50 hover:text-red-700 text-[#3C3C43]">Xoá</button></div>';
@@ -613,16 +528,34 @@ function fmtSecs(s) {
 async function cancelJob(jobId, btn) {
     if (btn) { btn.dataset.busy = '1'; btn.disabled = true; btn.textContent = 'Đang hủy…'; }
     const data = await postJson('/api/voice/jobs/' + jobId + '/cancel');
-    if (data.error && btn) { btn.textContent = data.error; }
+    if (data.error) {
+        if (btn) { delete btn.dataset.busy; btn.disabled = false; btn.textContent = '✕ Hủy'; }
+        alert(data.error);
+        return;
+    }
     document.querySelectorAll('.history-item[data-job="' + jobId + '"] .live-cancel').forEach(b => { b.dataset.busy = '1'; b.disabled = true; b.textContent = 'Đang hủy…'; });
 }
 
-async function pollJob(jobId, onUpdate) {
-    const res = await fetch('/api/voice/jobs/' + jobId);
-    if (!res.ok) return;
-    const job = await res.json();
+async function pollJob(jobId, onUpdate, onError) {
+    const data = await requestJson('/api/voice/jobs/' + jobId);
+    if (data.error) {
+        if (onError) onError(data.error);
+        if (![401, 403, 404].includes(data.httpStatus)) setTimeout(() => pollJob(jobId, onUpdate, onError), 3000);
+        return;
+    }
+    const job = data.job || data;
+    if (!job.id || !job.status) {
+        if (onError) onError('Phản hồi trạng thái giọng đọc không hợp lệ.');
+        return;
+    }
     onUpdate(job);
-    if (job.status === 'queued' || job.status === 'running') setTimeout(() => pollJob(jobId, onUpdate), 1000);
+    if (job.status === 'queued' || job.status === 'running') setTimeout(() => pollJob(jobId, onUpdate, onError), 1000);
+}
+
+function showPollError(card, message) {
+    let note = card.querySelector('.poll-error');
+    if (!note) { note = document.createElement('p'); note.className = 'poll-error text-xs text-amber-700 mt-2'; card.append(note); }
+    note.textContent = message;
 }
 
 function historyCard(job) {
@@ -639,10 +572,13 @@ let ttsTicker = null, ttsCurrent = 0;  // the box under the button follows only 
 
 // Live status right under the button: what is happening now, how far along, and a cancel button
 function showTtsProgress(result, job, label, startedAt) {
-    if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') {
+    if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'interrupted') {
         clearInterval(ttsTicker);
         if (job.status === 'done') result.innerHTML = '<p class="text-emerald-700 mb-2">✓ Xong: ' + esc(job.voice_label || label) + '</p>' + audioBlock(job);
         else if (job.status === 'cancelled') result.innerHTML = '<p class="text-[#8A8A8E]">Đã hủy lượt tạo giọng – ' + esc(label) + '.</p>';
+        else if (job.status === 'interrupted') result.innerHTML = '<p class="text-amber-700">Đã gián đoạn: ' + esc(job.error || 'Tiến trình đã dừng; bạn có thể dùng lại văn bản để tạo lượt mới.') + '</p>' +
+            '<div class="flex gap-2 mt-2 text-xs"><button type="button" onclick="reuseText(' + job.id + ')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE]">Dùng lại văn bản</button>' +
+            '<button type="button" onclick="deleteJob(' + job.id + ')" class="px-3 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE]">Xoá</button></div>';
         else result.innerHTML = '<p class="text-red-700">✕ ' + esc(job.error || 'Không tạo được.') + '</p>';
         return;
     }
@@ -690,13 +626,14 @@ async function startTts() {
     }
     const list = document.getElementById('history');
     document.getElementById('history-empty')?.remove();
-    const card = historyCard({id: data.job_id, voice_label: label, text: text, status: 'queued'});
+    const pendingJob = data.job || {id: data.job_id, voice_key: document.getElementById('tts-voice').value, voice_label: label, text: text, status: 'queued'};
+    const card = historyCard(pendingJob);
     list.prepend(card);
-    renderHistoryItem(card, {id: data.job_id, status: 'queued'});
+    renderHistoryItem(card, pendingJob);
     pollJob(data.job_id, job => {
         renderHistoryItem(card, job);
         if (mine === ttsCurrent) showTtsProgress(result, job, label, startedAt);
-    });
+    }, message => showPollError(card, message));
 }
 
 // ---------------------------------------------------------------- preview: a few seconds, not saved
@@ -709,7 +646,7 @@ async function previewTts() {
     btn.disabled = true;
     btn.textContent = '… Đang tạo';
     box.classList.remove('hidden');
-    box.innerHTML = '<p class="text-xs text-[#8A8A8E]">Đang tạo vài giây đầu với giọng <b>' + esc(voice.selectedOptions[0].textContent.trim()) + '</b> và tốc độ, độ biểu cảm đang chọn…</p>';
+    box.innerHTML = '<p class="text-xs text-[#8A8A8E]">Đang tạo vài giây đầu với giọng <b>' + esc(voice.selectedOptions[0].textContent.trim()) + '</b> và tốc độ đang chọn…</p>';
     try {
         const res = await fetch('/api/voice/preview', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
             voice_key: voice.value,
@@ -720,7 +657,7 @@ async function previewTts() {
         if (!res.ok) {
             let data = {};
             try { data = await res.json(); } catch (e) {}
-            box.innerHTML = '<p class="text-xs text-red-700">' + esc(data.error || ('Không tạo được đoạn nghe thử (HTTP ' + res.status + ').')) + '</p>';
+            box.innerHTML = '<p class="text-xs text-red-700">' + esc(responseError(data, res.status)) + '</p>';
             return;
         }
         const snippet = decodeURIComponent(res.headers.get('X-Preview-Text') || '');
@@ -729,7 +666,7 @@ async function previewTts() {
         box.innerHTML = '<div class="flex items-center justify-between gap-2 mb-1"><p class="text-xs text-[#8A8A8E] min-w-0 truncate">▶ Nghe thử: <span class="italic">“' + esc(snippet) + '”</span></p>' +
             '<button type="button" onclick="closePreview()" class="shrink-0 text-xs text-[#8A8A8E] hover:text-[#1C1C1E]">Đóng</button></div>' +
             '<audio controls autoplay class="w-full h-10" src="' + previewUrl + '"></audio>' +
-            '<p class="text-[11px] text-[#AEAEB2] mt-1">Ưng thì bấm <b>Tạo giọng đọc</b> để đọc cả bài. Chưa ưng thì đổi giọng, tốc độ hoặc độ biểu cảm rồi nghe thử lại.</p>';
+            '<p class="text-[11px] text-[#AEAEB2] mt-1">Ưng thì bấm <b>Tạo giọng đọc</b> để đọc cả bài. Chưa ưng thì đổi giọng hoặc tốc độ rồi nghe thử lại.</p>';
     } catch (e) {
         box.innerHTML = '<p class="text-xs text-red-700">Không gửi được yêu cầu. Kiểm tra iNew còn chạy rồi thử lại.</p>';
     } finally {
@@ -743,6 +680,7 @@ function closePreview() {
     box.querySelector('audio')?.pause();
     box.classList.add('hidden');
     box.innerHTML = '';
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
 }
 
 function reuseText(jobId) {
@@ -751,6 +689,15 @@ function reuseText(jobId) {
     setText(job.text);
     const sel = document.getElementById('tts-voice');
     if ([...sel.options].some(o => o.value === job.voice_key)) sel.value = job.voice_key;
+    const speed = document.getElementById('tts-speed');
+    const savedSpeed = Number(job.speed ?? 1);
+    speed.value = Math.max(Number(speed.min), Math.min(Number(speed.max), Number.isFinite(savedSpeed) ? savedSpeed : 1));
+    document.getElementById('speed-val').textContent = Number(speed.value).toFixed(2) + '×';
+    const expr = document.getElementById('tts-expr');
+    const savedExpr = Number(job.expressiveness ?? 0.8);
+    expr.value = Math.max(Number(expr.min), Math.min(Number(expr.max), Number.isFinite(savedExpr) ? savedExpr : 0.8));
+    document.getElementById('expr-val').textContent = Number(expr.value).toFixed(2);
+    onVoiceChange();
     window.scrollTo({top: 0, behavior: 'smooth'});
 }
 
@@ -811,38 +758,46 @@ async function testProfile(id, name) {
     if (data.error) { box.innerHTML = '<span class="text-red-700">' + esc(data.error) + '</span>'; return; }
     box.innerHTML = '<span class="text-amber-700">Đang tạo giọng thử… (job #' + data.job_id + ')</span>';
     const jobId = data.job_id;
-    async function poll() {
-        const res = await fetch('/api/voice/jobs/' + jobId);
-        if (!res.ok) { box.innerHTML = '<span class="text-red-700">Không lấy được trạng thái.</span>'; return; }
-        const job = await res.json();
+    pollJob(jobId, job => {
         if (job.status === 'done' && job.output_path) {
             box.innerHTML = '<audio controls preload="auto" class="w-full h-9 mt-1" src="/api/voice/jobs/' + jobId + '/audio"></audio>' +
                 '<p class="text-emerald-700 mt-1">✓ Giọng thử của ' + esc(name) + ' · ' + (job.duration_seconds || '?') + ' s</p>';
         } else if (job.status === 'failed') {
             box.innerHTML = '<span class="text-red-700">' + esc(job.error || 'Không tạo được giọng thử.') + '</span>';
+        } else if (job.status === 'cancelled') {
+            box.innerHTML = '<span class="text-[#8A8A8E]">Đã hủy lượt tạo giọng thử.</span>';
+        } else if (job.status === 'done') {
+            box.innerHTML = '<span class="text-[#8A8A8E]">Tệp giọng thử không còn trên máy. Bấm nghe thử để tạo lại.</span>';
         } else {
-            setTimeout(poll, 2000);
+            box.innerHTML = '<span class="text-amber-700">' + esc(job.progress?.stage || 'Đang tạo giọng thử…') + '</span>';
         }
-    }
-    setTimeout(poll, 1500);
+    }, message => { box.innerHTML = '<span class="text-red-700">' + esc(message) + '</span>'; });
 }
 
 // ---------------------------------------------------------------- cloning
-let recorder = null, recordedBlob = null, recordStart = 0, recordTick = null, chosenFile = null;
+let recorder = null, recordedBlob = null, recordStart = 0, recordTick = null, chosenFile = null, clonePreviewUrl = null, recordingBusy = false;
 
 function setPreview(blob) {
     const audio = document.getElementById('clone-preview');
-    audio.src = URL.createObjectURL(blob);
+    audio.pause();
+    if (clonePreviewUrl) URL.revokeObjectURL(clonePreviewUrl);
+    clonePreviewUrl = URL.createObjectURL(blob);
+    audio.src = clonePreviewUrl;
     audio.classList.remove('hidden');
 }
 
 async function toggleRecord() {
     const btn = document.getElementById('rec-btn');
     const note = document.getElementById('rec-note');
+    if (recordingBusy) return;
+    recordingBusy = true;
+    btn.disabled = true;
     if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
     if (!navigator.mediaDevices || !window.MediaRecorder) {
         note.textContent = 'Trình duyệt chỉ cho ghi âm khi mở iNew bằng địa chỉ localhost hoặc https. Hãy dùng nút "Tải tệp lên" với file ghi âm từ điện thoại.';
         note.classList.remove('hidden');
+        recordingBusy = false;
+        btn.disabled = false;
         return;
     }
     let stream;
@@ -851,31 +806,56 @@ async function toggleRecord() {
     } catch (e) {
         note.textContent = 'Không mở được micro: ' + e.message;
         note.classList.remove('hidden');
+        recordingBusy = false;
+        btn.disabled = false;
         return;
     }
     note.classList.add('hidden');
     const chunks = [];
-    recorder = new MediaRecorder(stream);
-    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-    recorder.onstop = () => {
+    let activeRecorder;
+    try {
+        activeRecorder = new MediaRecorder(stream);
+        activeRecorder.start();
+    } catch (e) {
+        stream.getTracks().forEach(t => t.stop());
+        note.textContent = 'Không bắt đầu được ghi âm: ' + e.message;
+        note.classList.remove('hidden');
+        recordingBusy = false;
+        btn.disabled = false;
+        return;
+    }
+    recorder = activeRecorder;
+    document.getElementById('clone-file').disabled = true;
+    document.getElementById('clone-go').disabled = true;
+    activeRecorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    activeRecorder.onstop = () => {
         stream.getTracks().forEach(t => t.stop());
         clearInterval(recordTick);
-        recordedBlob = new Blob(chunks, {type: recorder.mimeType || 'audio/webm'});
+        recordedBlob = new Blob(chunks, {type: activeRecorder.mimeType || 'audio/webm'});
         chosenFile = null;
         document.getElementById('clone-file').value = '';
+        document.getElementById('clone-file').disabled = false;
+        document.getElementById('clone-go').disabled = false;
         setPreview(recordedBlob);
         btn.textContent = '⏺ Ghi lại';
         btn.className = 'px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-semibold';
+        recordingBusy = false;
+        btn.disabled = false;
     };
-    recorder.start();
     recordStart = Date.now();
     recordTick = setInterval(() => {
         const s = (Date.now() - recordStart) / 1000;
         document.getElementById('rec-timer').textContent = s.toFixed(1) + ' s';
-        if (s >= REF_MAX + 3) recorder.stop();
+        if (s >= Math.max(0.5, REF_MAX - 0.5) && activeRecorder.state === 'recording') {
+            recordingBusy = true;
+            btn.disabled = true;
+            activeRecorder.stop();
+        }
     }, 100);
     btn.textContent = '⏹ Dừng';
     btn.className = 'px-4 py-2 rounded-xl bg-[#E5E5EA] hover:bg-[#D9D9DE] text-[#1C1C1E] text-sm font-semibold animate-pulse';
+    recordingBusy = false;
+    btn.disabled = false;
 }
 
 function onFilePicked(input) {
@@ -890,18 +870,21 @@ async function submitClone(event) {
     event.preventDefault();
     const msg = document.getElementById('clone-msg');
     const btn = document.getElementById('clone-go');
+    if (recorder?.state === 'recording') { msg.className = 'text-xs text-red-700'; msg.textContent = 'Hãy dừng ghi âm trước khi tạo giọng.'; return; }
     if (!recordedBlob && !chosenFile) { msg.className = 'text-xs text-red-700'; msg.textContent = 'Hãy ghi âm hoặc tải lên mẫu giọng.'; return; }
     const form = new FormData(event.target);
     if (chosenFile) form.append('audio', chosenFile, chosenFile.name);
     else form.append('audio', recordedBlob, 'ghiam.' + ((recordedBlob.type.split('/')[1] || 'webm').split(';')[0]));
     btn.disabled = true;
+    document.getElementById('rec-btn').disabled = true;
+    document.getElementById('clone-file').disabled = true;
     msg.className = 'text-xs text-[#3C3C43]';
     msg.textContent = 'Đang xử lý mẫu giọng…';
-    const res = await fetch('/api/voice/profiles', {method: 'POST', body: form});
-    let data = {};
-    try { data = await res.json(); } catch (e) {}
+    const data = await requestJson('/api/voice/profiles', {method: 'POST', body: form});
     btn.disabled = false;
-    if (!res.ok) { msg.className = 'text-xs text-red-700'; msg.textContent = data.error || data.detail || ('HTTP ' + res.status); return; }
+    document.getElementById('rec-btn').disabled = false;
+    document.getElementById('clone-file').disabled = false;
+    if (data.error) { msg.className = 'text-xs text-red-700'; msg.textContent = data.error; return; }
     msg.className = 'text-xs text-emerald-700';
     msg.textContent = '✓ Đã tạo giọng (mẫu ' + data.reference_seconds + ' s). Đang chuyển sang tạo giọng đọc…';
     setTimeout(() => { location.href = '/voice?tab=studio&voice=' + encodeURIComponent(data.voice_key); }, 800);
@@ -934,7 +917,7 @@ if (area) {
     document.querySelectorAll('.history-item').forEach(el => {
         const job = JSON.parse(el.querySelector('.job-json').textContent);
         renderHistoryItem(el, job);
-        if (job.status === 'queued' || job.status === 'running') pollJob(job.id, j => renderHistoryItem(el, j));
+        if (job.status === 'queued' || job.status === 'running') pollJob(job.id, j => renderHistoryItem(el, j), message => showPollError(el, message));
     });
 }
 </script>

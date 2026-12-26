@@ -14,6 +14,9 @@
 {% set r = resources %}
 {% set l = latency %}
 <div class="space-y-5">
+    {% if check_running %}
+    <script>setTimeout(function () { window.location.reload(); }, 5000);</script>
+    {% endif %}
     <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
             <h1 class="text-2xl font-bold tracking-tight text-[#1C1C1E]">Hiệu Năng Thu Thập</h1>
@@ -42,16 +45,16 @@
     </div>
 
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-        {{ stat('Kênh đang theo dõi', (r.channels if r.samples else '—') ~ ' / ' ~ target_channels, 'kênh Telegram đã kết nối', (r.channels or 0) >= target_channels if r.samples else None) }}
-        {{ stat('Thời gian chạy', running_hours ~ ' / ' ~ target_hours ~ ' giờ', 'kết nối ' ~ (r.uptime_percent if r.samples else '—') ~ '% thời gian', running_hours >= target_hours) }}
+        {{ stat('Kênh đang theo dõi', r.channels ~ ' / ' ~ target_channels, 'kênh Telegram được bật trong cấu hình', (r.channels or 0) >= target_channels) }}
+        {{ stat('Thời gian chạy', running_hours ~ ' / ' ~ target_hours ~ ' giờ', 'có mẫu đo trong ' ~ (r.uptime_percent if r.samples else '—') ~ '% thời gian', running_hours >= target_hours) }}
         {{ stat('Độ trễ trung vị', (l.p50 ~ ' giây') if l.p50 is not none else '—', 'p90 ' ~ (l.p90 if l.p90 is not none else '—') ~ 's · p99 ' ~ (l.p99 if l.p99 is not none else '—') ~ 's', (l.p50 < target_latency) if l.p50 is not none else None) }}
-        {{ stat('Tin đến dưới ' ~ target_latency|int ~ 's', (l.under_target_percent ~ '%') if l.under_target_percent is not none else '—', l.live_count ~ ' tin nhận trực tiếp · Telegram giao ' ~ (l.delivery_p50 if l.delivery_p50 is not none else '—') ~ 's, iNew xử lý ' ~ (l.processing_p50 if l.processing_p50 is not none else '—') ~ 's') }}
+        {{ stat('Tin đến dưới ' ~ target_latency|int ~ 's', (l.under_target_percent ~ '%') if l.under_target_percent is not none else '—', l.live_count ~ ' tin được ghi nhận là nhận trực tiếp') }}
     </div>
 
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-        {% set c = completeness %}
+        {% set c = completeness if completeness and completeness.expected is not none else none %}
         {% set left = (c.unrecovered or 0) if c else 0 %}
-        {{ stat('Bỏ sót cuối cùng', (left ~ ' tin') if c else 'chưa đo', ('trước khi lấy bù: ' ~ c.missing ~ ' / ' ~ c.expected ~ ' tin (' ~ c.miss_percent ~ '%), ' ~ c.channels ~ ' kênh · ' ~ c.checked_at[11:16] ~ ' UTC') if c else 'tự kiểm tra 2 giờ/lần', (left == 0) if c else None) }}
+        {{ stat('Tin chưa thu thập', (left ~ ' tin') if c else 'chưa đo', (c.missing ~ ' / ' ~ c.expected ~ ' tin, ' ~ c.channels ~ ' kênh · ' ~ c.checked_at[11:16] ~ ' UTC' ~ (' · chưa đủ kênh' if c.status != 'complete' else '')) if c else 'đối chiếu 24 giờ khi tài khoản Telegram đã kết nối', (left == 0) if c and c.expected > 0 and c.status == 'complete' else None) }}
         {{ stat('Phải lấy bù', (l.recovered_by_catchup_percent ~ '%') if l.recovered_by_catchup_percent is not none else '—', l.catchup_count ~ ' tin lấy qua quét bù sau mất kết nối') }}
         {{ stat('CPU tiến trình', (r.cpu.avg ~ '%') if r.samples else '—', ('cao nhất ' ~ r.cpu.max ~ '%') if r.samples else '') }}
         {{ stat('RAM tiến trình', (r.rss.avg|round|int ~ ' MB') if r.samples else '—', ('cao nhất ' ~ r.rss.max|round|int ~ ' MB') if r.samples else '') }}
@@ -64,19 +67,27 @@
         {{ stat('Tin mới / giờ', r.posts_per_hour if r.samples else '—', 'mọi nguồn (Telegram + RSS)') }}
     </div>
 
-    {% if completeness_history %}
-    {% set hist_expected = completeness_history|sum(attribute='expected') %}
-    {% set hist_missing = completeness_history|sum(attribute='missing') %}
+    {% if completeness and completeness.error %}
+    <div class="glass-panel p-4 rounded-2xl text-xs text-amber-700" role="status">
+        {{ completeness.error }}
+        {% for error in completeness.errors or [] %}<div class="mt-1">{{ error.title }}: {{ error.error }}</div>{% endfor %}
+    </div>
+    {% endif %}
+
+    {% set measured_history = completeness_history|selectattr('expected', 'number')|list %}
+    {% if measured_history %}
+    {% set hist_expected = measured_history|sum(attribute='expected') %}
+    {% set hist_missing = measured_history|sum(attribute='missing') %}
     <div class="glass-panel p-4 rounded-2xl text-xs text-[#3C3C43]">
         <span class="font-semibold text-[#1C1C1E]">Từ lúc bắt đầu đo:</span>
-        {{ completeness_history|length }} lần kiểm tra bỏ sót (2 giờ/lần), phát hiện {{ hist_missing }} tin sót trên tổng {{ hist_expected }} lượt đối chiếu, tất cả đã được lấy bù.
-        Lần gần nhất: {{ completeness_history[-1].missing }} tin sót.
+        {{ measured_history|length }} lần đối chiếu, ghi nhận {{ hist_missing }} tin chưa thu thập trên tổng {{ hist_expected }} lượt tin được kiểm tra.
+        Lần gần nhất: {{ measured_history[-1].missing }} tin chưa thu thập.
     </div>
     {% endif %}
 
     {% if completeness and completeness.missing %}
     <div class="glass-panel p-4 rounded-2xl text-xs">
-        <div class="font-semibold text-amber-700 mb-2">Lần kiểm tra gần nhất phát hiện tin bị sót (đã tự lấy bù):</div>
+        <div class="font-semibold text-amber-700 mb-2">Lần đối chiếu gần nhất ghi nhận tin chưa thu thập:</div>
         <ul class="space-y-1 text-[#3C3C43]">
             {% for ch in completeness.per_channel if ch.missing %}
             <li>{{ ch.title }}: thiếu {{ ch.missing }}/{{ ch.expected }} tin (mã {{ ch.missing_ids|join(', ') }})</li>
@@ -94,6 +105,7 @@
                         <th class="py-2 px-3">Kênh</th>
                         <th class="py-2 px-3 text-right">Trực tiếp</th>
                         <th class="py-2 px-3 text-right">Lấy bù</th>
+                        <th class="py-2 px-3 text-right">Chưa rõ cách nhận</th>
                         <th class="py-2 px-3 text-right">Trễ trung vị</th>
                     </tr>
                 </thead>
@@ -103,11 +115,12 @@
                         <td class="py-2 px-3 text-[#1C1C1E]">{{ row.source.title }}{% if row.source.error_count %} <span class="text-red-700">({{ row.source.error_count }} lỗi)</span>{% endif %}</td>
                         <td class="py-2 px-3 text-right text-[#3C3C43]">{{ row.live }}</td>
                         <td class="py-2 px-3 text-right {{ 'text-amber-700' if row.catchup else 'text-[#AEAEB2]' }}">{{ row.catchup }}</td>
+                        <td class="py-2 px-3 text-right text-[#AEAEB2]">{{ row.unknown }}</td>
                         <td class="py-2 px-3 text-right {{ 'text-emerald-700' if row.p50 is not none and row.p50 < target_latency else 'text-[#3C3C43]' }}">{{ (row.p50 ~ 's') if row.p50 is not none else '—' }}</td>
                     </tr>
                     {% endfor %}
                     {% for s in silent_sources %}
-                    <tr><td class="py-2 px-3 text-[#AEAEB2]">{{ s.title }}</td><td colspan="3" class="py-2 px-3 text-right text-[#AEAEB2]">chưa có tin trong khoảng này</td></tr>
+                    <tr><td class="py-2 px-3 text-[#AEAEB2]">{{ s.title }}</td><td colspan="4" class="py-2 px-3 text-right text-[#AEAEB2]">chưa có tin trong khoảng này</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -123,7 +136,7 @@
                         <th class="py-2 px-3 text-right">RAM đỉnh</th>
                         <th class="py-2 px-3 text-right">IOPS</th>
                         <th class="py-2 px-3 text-right">Tổng tin</th>
-                        <th class="py-2 px-3 text-right">Kết nối</th>
+                        <th class="py-2 px-3 text-right">Có mẫu đo</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-[#E5E5EA]/60">
@@ -146,7 +159,8 @@
 
     <p class="text-xs text-[#AEAEB2]">
         Độ trễ = lúc tin vào hệ thống trừ giờ đăng trên Telegram. "Lấy bù" là tin không đến trực tiếp mà được quét lại sau khi mất kết nối.
-        "Bỏ sót" là so sánh toàn bộ tin 24 giờ qua của từng kênh với kho tin; tin sót được tự lấy bù ngay. IOPS đo cho toàn ổ đĩa của máy.
+        Đối chiếu dùng lịch sử Telegram 24 giờ qua khi tài khoản đã kết nối, tối đa 5.000 tin/kênh/lượt; kênh chưa kiểm tra đủ được báo rõ.
+        IOPS đo cho toàn ổ đĩa. Tỷ lệ có mẫu đo phản ánh việc lưu số liệu, không xác nhận kết nối Telegram.
     </p>
 </div>
 {% endblock %}

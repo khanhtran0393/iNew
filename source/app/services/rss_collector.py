@@ -3,9 +3,12 @@ import logging
 from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 import httpx
+from sqlalchemy import func, update
 from app.database import SessionLocal
 from app.models import SourceChannel, RawPost, RawPostStatus, WorkflowStatus
 from app.services.deduplication import check_deduplication, compute_text_hash
+from app.services.source_retry import source_scan_due
+from app.services.source_scan_lock import try_acquire_source_scan
 
 logger = logging.getLogger("inew.rss")
 
@@ -18,10 +21,16 @@ def clean_html(raw_html: str) -> str:
     return clean.strip()
 
 
-def parse_feed_items(xml_content: str):
+def _parse_feed_items(xml_content: str, *, strict: bool = False):
     items = []
     try:
         root = ET.fromstring(xml_content)
+        if strict:
+            kind = root.tag.rsplit("}", 1)[-1].lower()
+            if kind not in ("rss", "feed", "rdf"):
+                raise ValueError("Response is not an RSS or Atom feed")
+            if kind == "rss" and root.find("channel") is None:
+                raise ValueError("RSS response has no channel")
         # 1. Handle RSS 2.0 (<item>)
         for item in root.findall(".//item"):
             title = item.findtext("title") or ""
@@ -68,12 +77,38 @@ def parse_feed_items(xml_content: str):
                         "pub_date": pub_date
                     })
     except Exception as e:
+        if strict:
+            raise
         logger.error(f"Error parsing RSS XML: {e}")
     return items
 
 
+def parse_feed_items(xml_content: str):
+    """Keep the public parser's empty-list failure contract for existing callers."""
+    return _parse_feed_items(xml_content)
+
+
+def _record_rss_scan(db, source_id: int, attempted_at: datetime, succeeded: bool) -> None:
+    db.execute(update(SourceChannel).where(SourceChannel.id == source_id).values(
+        last_fetched_at=attempted_at,
+        error_count=0 if succeeded else func.coalesce(SourceChannel.error_count, 0) + 1,
+    ))
+
+
+def _record_rss_failure(source_id: int, attempted_at: datetime) -> None:
+    try:
+        with SessionLocal() as db:
+            _record_rss_scan(db, source_id, attempted_at, False)
+            db.commit()
+    except Exception:
+        # Never turn an unrecorded scan failure into an ingestion success.
+        logger.exception("Could not persist RSS scan failure for source #%s", source_id)
+
+
 def fetch_and_ingest_rss(source: SourceChannel) -> int:
+    attempted_at = datetime.now(timezone.utc).replace(tzinfo=None)
     if not source.rss_url:
+        _record_rss_failure(source.id, attempted_at)
         return 0
     new_count = 0
     try:
@@ -81,10 +116,14 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
             resp = client.get(source.rss_url)
             if resp.status_code != 200:
                 logger.warning(f"Failed to fetch RSS {source.title}: HTTP {resp.status_code}")
+                _record_rss_failure(source.id, attempted_at)
                 return 0
-            items = parse_feed_items(resp.text)
+            # A valid empty feed is a completed scan. Malformed XML or a plain
+            # HTML article must be recorded as failure instead of empty success.
+            items = _parse_feed_items(resp.text, strict=True)
     except Exception as e:
         logger.error(f"Error fetching RSS {source.rss_url}: {e}")
+        _record_rss_failure(source.id, attempted_at)
         return 0
 
     db = SessionLocal()
@@ -110,12 +149,13 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
                 original_text=text_content,
                 text_hash=h,
                 status=RawPostStatus.NEW.value,
-                workflow_status=WorkflowStatus.CLAIMED.value,
+                workflow_status=WorkflowStatus.NEW.value,
                 created_at=datetime.now(timezone.utc)
             )
             db.add(post)
             new_posts.append(post)
             new_count += 1
+        _record_rss_scan(db, source.id, attempted_at, True)
         db.commit()
         for p in new_posts:
             try:
@@ -125,17 +165,29 @@ def fetch_and_ingest_rss(source: SourceChannel) -> int:
                 logger.debug(f"Could not queue outbox notification for post #{p.id}: {e_notif}")
     except Exception as e:
         db.rollback()
+        new_count = 0
         logger.error(f"Error ingesting RSS items for {source.title}: {e}")
+        _record_rss_failure(source.id, attempted_at)
     finally:
         db.close()
     return new_count
 
 
-def sync_all_rss_sources() -> int:
+def sync_all_rss_sources(source_id: int | None = None, *, due_only: bool = False,
+                         interval_seconds: int = 300) -> int:
     sources = []
     db = SessionLocal()
     try:
-        sources = db.query(SourceChannel).filter_by(source_type="rss", is_active=True).all()
+        query = db.query(SourceChannel).filter_by(source_type="rss", is_active=True, is_deleted=False)
+        if source_id is not None:
+            query = query.filter(SourceChannel.id == source_id)
+        sources = query.all()
+        if due_only:
+            sources = [source for source in sources if source_scan_due(
+                last_fetched_at=source.last_fetched_at,
+                error_count=source.error_count,
+                interval_seconds=interval_seconds,
+            )]
         db.expunge_all()
     except Exception as e:
         db.rollback()
@@ -146,7 +198,14 @@ def sync_all_rss_sources() -> int:
 
     total_new = 0
     for s in sources:
-        total_new += fetch_and_ingest_rss(s)
+        scan_lock = try_acquire_source_scan("rss", s.id)
+        if scan_lock is None:
+            logger.info("RSS source #%s scan skipped; another scan is already running", s.id)
+            continue
+        try:
+            total_new += fetch_and_ingest_rss(s)
+        finally:
+            scan_lock.release()
     return total_new
 
 

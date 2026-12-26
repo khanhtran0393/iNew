@@ -7,6 +7,7 @@ from typing import Optional, Tuple, List, Dict, Any
 
 import httpx
 from bs4 import BeautifulSoup
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -21,6 +22,7 @@ MAX_TEXT_CHARS = 50000
 MAX_HTML_BYTES = 15 * 1024 * 1024  # 15 MB
 LOOKBACK_DAYS = 7
 RETRY_MARK_KEY = "article_fetcher_last_retry"
+RETRY_INTERVAL_MINUTES = 60
 CONCURRENCY = 8
 BATCH = 25
 
@@ -304,19 +306,37 @@ async def fetch_for_post(post_id: int, client: Optional[httpx.AsyncClient] = Non
 
 
 def _pending_ids(db: Session, limit: int = BATCH) -> List[int]:
-    rows = (
+    if limit <= 0:
+        return []
+    now = datetime.now(timezone.utc)
+    eligible = (
         db.query(RawPost.id)
         .join(SourceChannel, RawPost.source_id == SourceChannel.id)
         .filter(
             SourceChannel.source_type.in_(["rss", "web"]),
-            RawPost.article_status.is_(None),
-            RawPost.source_url.isnot(None)
+            SourceChannel.is_active.is_(True),
+            SourceChannel.is_deleted.is_(False),
+            RawPost.deleted_at.is_(None),
+            RawPost.source_url.isnot(None),
+            RawPost.source_url != "",
         )
+    )
+    # Reserve part of each batch for recent failures, so an ongoing stream of
+    # new articles cannot leave a temporary timeout permanently unrecoverable.
+    retries = eligible.filter(
+        RawPost.article_status == "failed",
+        RawPost.created_at >= now - timedelta(days=LOOKBACK_DAYS),
+        or_(RawPost.article_fetched_at.is_(None),
+            RawPost.article_fetched_at <= now - timedelta(minutes=RETRY_INTERVAL_MINUTES)),
+    ).order_by(RawPost.article_fetched_at.asc(), RawPost.id.asc()).limit(limit).all()
+    retry_slots = min(len(retries), max(1, limit // 5))
+    rows = (
+        eligible.filter(RawPost.article_status.is_(None))
         .order_by(RawPost.created_at.desc())
-        .limit(limit)
+        .limit(limit - retry_slots)
         .all()
     )
-    return [r[0] for r in rows]
+    return [r[0] for r in rows] + [r[0] for r in retries[:limit - len(rows)]]
 
 
 async def article_worker_loop(interval_seconds: int = 45):

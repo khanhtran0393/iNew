@@ -9,16 +9,21 @@ Usage:
 """
 import os
 import sys
+from pathlib import Path
 
 # Clean-Room: Zero bytecode generation
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+_REPO_ROOT_FOR_CACHE = Path(__file__).resolve().parent.parent
+os.environ.setdefault(
+    "PYTHONPYCACHEPREFIX",
+    str((_REPO_ROOT_FOR_CACHE / ".tmp_test" / "e2e-pycache").resolve()),
+)
 
 import argparse
 import fnmatch
 import time
 import unittest
-from pathlib import Path
 
 E2E_DIR = Path(__file__).resolve().parent
 REPO_ROOT = E2E_DIR.parent.parent
@@ -27,7 +32,11 @@ for p in (str(E2E_DIR), str(REPO_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from e2e_harness import find_forbidden_pyc  # noqa: E402
+from e2e_harness import (  # noqa: E402
+    find_forbidden_pyc,
+    isolated_media_hygiene_failures,
+    purge_first_party_bytecode,
+)
 
 TIER_FILES = {
     "1": "test_tier1_features.py",
@@ -98,12 +107,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.pattern:
         suite = _filter_suite(suite, args.pattern)
 
+    purged_pyc = purge_first_party_bytecode(REPO_ROOT)
+    print(f"[clean-room] Purged {len(purged_pyc)} pre-existing first-party .pyc files before E2E execution.")
+
     start = time.monotonic()
     runner = unittest.TextTestRunner(verbosity=2 if args.verbose else 1)
     result = runner.run(suite)
     elapsed = time.monotonic() - start
 
     forbidden_pyc = find_forbidden_pyc(REPO_ROOT)
+    forbidden_media = isolated_media_hygiene_failures()
 
     print("\n" + "=" * 70)
     print(f"E2E Summary (tier={args.tier}, pattern={args.pattern or '*'})")
@@ -113,9 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Skipped   : {len(result.skipped)}")
     print(f"  Duration  : {elapsed:.2f}s")
     print(f"  .pyc found: {len(forbidden_pyc)}")
+    print(f"  isolated mock/dummy/empty media found: {len(forbidden_media)}")
     if forbidden_pyc:
         for p in forbidden_pyc[:20]:
             print(f"    [FORBIDDEN PYC] {p}")
+    for p in forbidden_media[:20]:
+        print(f"    [FORBIDDEN ISOLATED MEDIA] {p}")
     print("=" * 70)
 
     if result.testsRun == 0:
@@ -125,6 +141,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if forbidden_pyc:
         print("[ERROR] Clean-room violation: forbidden .pyc files detected.", file=sys.stderr)
+        return 1
+    if forbidden_media:
+        print("[ERROR] Isolated-data hygiene violation: mock/dummy or empty media detected.", file=sys.stderr)
         return 1
     return 0
 

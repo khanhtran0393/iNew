@@ -10,6 +10,7 @@ from app.database import SessionLocal
 from app.models import SourceChannel, Topic, TopicSource
 from app.services.licensing import channels_remaining
 from app.services.source_admin import restore_if_deleted
+from app.services.telegram_sources import parse_telegram_channel_identifier, telegram_source_identifier
 
 logger = logging.getLogger("ak_news.bulk_import")
 
@@ -41,47 +42,11 @@ class BulkImportResult:
 
 def looks_like_feed_url(url: str) -> bool:
     parsed = urlparse(url)
-    target = (parsed.path + " " + parsed.query).lower()
-    return bool(re.search(r"(\.rss|\.xml|\.atom)$|/rss(/|$)|/feed(/|$)|/feeds?/|rss\.", target))
-
-
-def parse_telegram_channel_identifier(raw_input: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    """Returns (clean_url, username, channel_id)"""
-    line = raw_input.strip().rstrip("/")
-    if not line:
-        return None, None, None
-
-    # Clean leading @
-    if line.startswith("@"):
-        username = line[1:].strip()
-        if re.match(r"^[A-Za-z0-9_]{4,64}$", username):
-            return f"https://t.me/{username}", username, None
-
-    # Handle t.me/s/ or t.me/
-    if re.search(r"(^|//)(www\.)?t\.me/", line, re.IGNORECASE):
-        # Match private invite t.me/+ or t.me/joinchat/
-        invite_match = re.search(r"t\.me\/(?:joinchat\/|\+)([A-Za-z0-9_-]{8,})", line)
-        if invite_match:
-            return line, None, None
-
-        # Match private c/ channel
-        c_match = re.search(r"t\.me\/c\/(\d+)", line)
-        if c_match:
-            cid = f"-100{c_match.group(1)}"
-            return line, None, cid
-
-        # Match public username
-        sub_cleaned = re.sub(r"^https?:\/\/(www\.)?t\.me\/(s\/)?", "", line)
-        parts = sub_cleaned.split("/")
-        if parts and re.match(r"^[A-Za-z0-9_]{4,64}$", parts[0]):
-            username = parts[0]
-            return f"https://t.me/{username}", username, None
-
-    # Raw username string
-    if re.match(r"^[A-Za-z0-9_]{4,64}$", line):
-        return f"https://t.me/{line}", line, None
-
-    return None, None, None
+    path = parsed.path.lower()
+    if re.search(r"\.(rss|xml|atom)$", path):
+        return True
+    target = (path + " " + parsed.query).lower()
+    return bool(re.search(r"/rss(/|$|\s)|/feed(/|$|\s)|/feeds?/|rss\.", target))
 
 
 def _import_rss_line(
@@ -89,7 +54,8 @@ def _import_rss_line(
     feed_url: str,
     topic_id: Optional[int],
     priority: str,
-    result: BulkImportResult
+    result: BulkImportResult,
+    title: Optional[str] = None,
 ) -> None:
     result.total += 1
     parsed = urlparse(feed_url)
@@ -118,7 +84,7 @@ def _import_rss_line(
         result.details.append({"input": feed_url, "status": STATUS_REJECTED, "reason": "Đạt giới hạn số kênh của bản quyền"})
         return
 
-    title = f"RSS {host}"
+    title = (title or "").strip() or f"RSS {host}"
     new_source = SourceChannel(
         title=title,
         url=feed_url,
@@ -143,7 +109,8 @@ def _import_page_line(
     page_url: str,
     topic_id: Optional[int],
     priority: str,
-    result: BulkImportResult
+    result: BulkImportResult,
+    title: Optional[str] = None,
 ) -> None:
     result.total += 1
     parsed = urlparse(page_url)
@@ -172,7 +139,7 @@ def _import_page_line(
         result.details.append({"input": page_url, "status": STATUS_REJECTED, "reason": "Đạt giới hạn số kênh của bản quyền"})
         return
 
-    title = f"Trang báo {host}"
+    title = (title or "").strip() or f"Trang báo {host}"
     new_source = SourceChannel(
         title=title,
         url=page_url,
@@ -195,7 +162,8 @@ def bulk_import_channels(
     db: Session,
     raw_lines: List[str],
     topic_id: Optional[int] = None,
-    default_priority: str = "NORMAL"
+    default_priority: str = "NORMAL",
+    default_title: Optional[str] = None,
 ) -> BulkImportResult:
     result = BulkImportResult()
     seen_in_batch = set()
@@ -222,16 +190,16 @@ def bulk_import_channels(
                     result.invalid += 1
                     result.details.append({"input": line, "status": STATUS_INVALID, "reason": "Định dạng link Telegram không hợp lệ"})
                     continue
-                _import_telegram_source(db, url, username, cid, topic_id, default_priority, result)
+                _import_telegram_source(db, url, username, cid, topic_id, default_priority, result, default_title)
             elif looks_like_feed_url(line):
-                _import_rss_line(db, line, topic_id, default_priority, result)
+                _import_rss_line(db, line, topic_id, default_priority, result, default_title)
             else:
-                _import_page_line(db, line, topic_id, default_priority, result)
+                _import_page_line(db, line, topic_id, default_priority, result, default_title)
         else:
             # Telegram handle or username
             url, username, cid = parse_telegram_channel_identifier(line)
             if url:
-                _import_telegram_source(db, url, username, cid, topic_id, default_priority, result)
+                _import_telegram_source(db, url, username, cid, topic_id, default_priority, result, default_title)
             else:
                 result.total += 1
                 result.invalid += 1
@@ -247,16 +215,37 @@ def _import_telegram_source(
     cid: Optional[str],
     topic_id: Optional[int],
     priority: str,
-    result: BulkImportResult
+    result: BulkImportResult,
+    title: Optional[str] = None,
 ) -> None:
     result.total += 1
     existing = None
     if username:
         existing = db.query(SourceChannel).filter(SourceChannel.username == username).first()
+    if not existing and cid:
+        existing = db.query(SourceChannel).filter(SourceChannel.telegram_channel_id == int(cid)).first()
     if not existing:
         existing = db.query(SourceChannel).filter(SourceChannel.url == url).first()
+    if not existing:
+        wanted = username.casefold() if username else int(cid) if cid else None
+        if wanted is not None:
+            for candidate in db.query(SourceChannel).filter(SourceChannel.source_type == "telegram").all():
+                identifier = telegram_source_identifier(candidate)
+                normalized = identifier.casefold() if isinstance(identifier, str) else identifier
+                if normalized == wanted:
+                    existing = candidate
+                    break
 
     if existing:
+        changed = False
+        if username and not existing.username:
+            existing.username = username
+            changed = True
+        if cid and not existing.telegram_channel_id:
+            existing.telegram_channel_id = int(cid)
+            changed = True
+        if changed:
+            db.commit()
         if not existing.is_active:
             restore_if_deleted(db, existing.id)
             result.added += 1
@@ -278,15 +267,19 @@ def _import_telegram_source(
         result.details.append({"input": url, "status": STATUS_REJECTED, "reason": "Đạt giới hạn số kênh của bản quyền"})
         return
 
-    title = f"Kênh @{username}" if username else f"Kênh Telegram {url}"
+    title = (title or "").strip() or (f"Kênh @{username}" if username else f"Kênh Telegram {url}")
     new_source = SourceChannel(
         title=title,
         url=url,
         username=username,
+        telegram_channel_id=int(cid) if cid else None,
         source_type="telegram",
         is_active=True,
         priority=priority.upper() if priority else "NORMAL"
     )
+    # SourceChannel's legacy constructor guesses a username from the URL tail;
+    # private /c/<id> links must retain only their full numeric channel ID.
+    new_source.username = username
     db.add(new_source)
     db.flush()
 
@@ -337,7 +330,22 @@ def import_rows(
     default_priority: str = "NORMAL"
 ) -> BulkImportResult:
     result = BulkImportResult()
-    topics = {t.slug: t.id for t in db.query(Topic).all()}
+    topics = db.query(Topic).all()
+    exact_slugs = {t.slug: t.id for t in topics}
+
+    def normalized(value: str) -> str:
+        return " ".join(value.split()).casefold()
+
+    def unique_ids(attribute: str) -> Dict[str, Optional[int]]:
+        lookup: Dict[str, Optional[int]] = {}
+        for topic in topics:
+            key = normalized(getattr(topic, attribute) or "")
+            if key:
+                lookup[key] = topic.id if key not in lookup else None
+        return lookup
+
+    slugs = unique_ids("slug")
+    names = unique_ids("name")
 
     for row in rows:
         url = row.get("url")
@@ -345,10 +353,17 @@ def import_rows(
             continue
         p = row.get("priority", default_priority)
         t_id = default_topic_id
-        if row.get("topic") and row["topic"] in topics:
-            t_id = topics[row["topic"]]
+        topic_value = (row.get("topic") or "").strip()
+        topic_key = normalized(topic_value)
+        # A slug is authoritative; ambiguous normalized names keep the default.
+        matched_topic = exact_slugs.get(topic_value)
+        if matched_topic is None:
+            matched_topic = slugs.get(topic_key) if topic_key in slugs else names.get(topic_key)
+        if matched_topic is not None:
+            t_id = matched_topic
 
-        batch_res = bulk_import_channels(db, [url], topic_id=t_id, default_priority=p)
+        batch_res = bulk_import_channels(db, [url], topic_id=t_id, default_priority=p,
+                                         default_title=row.get("title"))
         result.total += batch_res.total
         result.added += batch_res.added
         result.duplicates += batch_res.duplicates

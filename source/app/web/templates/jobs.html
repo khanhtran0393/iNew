@@ -1,0 +1,23 @@
+{% extends "layout.html" %}
+{% block title %}Tác vụ · iNew{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+  <div><h1 class="text-2xl font-semibold">Tác vụ</h1>
+  <p class="text-sm text-gray-500 mt-1">Xem tiến trình và kết quả sau khi đóng trang. Đầu ra đã hoàn tất được giữ lại khi dừng.</p></div>
+  <button id="jobs-refresh" class="px-4 py-2 rounded-xl bg-blue-600 text-white">Làm mới</button>
+</div>
+<div class="flex flex-wrap items-center gap-3 mb-4">
+  <label for="jobs-status" class="text-sm">Trạng thái</label>
+  <select id="jobs-status" class="rounded-xl border p-2 text-sm">
+    <option value="">Tất cả</option><option value="running">Đang xử lý</option>
+    <option value="rendering">Đang xuất</option><option value="prepared">Chờ mở Studio</option>
+    <option value="failed">Thất bại</option><option value="interrupted">Bị gián đoạn</option>
+    <option value="cancelled">Đã dừng</option><option value="done">Hoàn tất</option>
+  </select><span id="jobs-count" class="text-sm text-gray-500"></span>
+</div>
+<p id="jobs-message" role="status" class="text-sm mb-4"></p>
+<div id="jobs-list" class="space-y-3" aria-live="polite"></div>
+<div class="flex justify-between mt-5"><button id="jobs-previous" class="rounded-xl border px-4 py-2">Trang trước</button>
+<button id="jobs-next" class="rounded-xl border px-4 py-2">Trang sau</button></div>
+<script src="/static/js/jobs.js" defer></script>
+{% endblock %}

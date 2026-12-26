@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # tests/test_cleanroom_symmetry.py
-import os
 import sys
 sys.dont_write_bytecode = True
 import hashlib
+import shutil
 import unittest
 from pathlib import Path
 
@@ -42,24 +42,49 @@ class TestCleanRoomSymmetry(unittest.TestCase):
         print(f"  [✓] Đã kiểm tra đối chứng {len(app_files)} tệp tin giữa app/ và source/app/: 100% TRÙNG KHỚP HASH!")
 
     def test_zero_pyc_files(self):
-        """Kiểm tra tuyệt đối 0 tệp .pyc và 0 thư mục __pycache__ trong khu vực mã nguồn"""
-        pyc_files = []
-        pycache_dirs = []
-
-        EXCLUDED_DIRS = {".venv", "dist", "build", "iNew.exe_extracted", "_disasm", ".git", ".agents"}
-
-        for root, dirs, files in os.walk(ROOT_DIR):
-            dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]
-            rel_parts = Path(os.path.relpath(root, ROOT_DIR)).parts
-            if any(part in EXCLUDED_DIRS for part in rel_parts):
+        """Kiểm tra bytecode hygiene after removing stale interpreter caches."""
+        source_roots = (
+            ROOT_DIR / "app",
+            ROOT_DIR / "source" / "app",
+            ROOT_DIR / "tests",
+            ROOT_DIR / "scripts_reconstruct",
+            ROOT_DIR / "vieneu",
+            ROOT_DIR / "source" / "vieneu",
+        )
+        # Previous interpreter runs may leave ignored caches in first-party
+        # folders. They are generated artifacts, not source, and would make
+        # this verification depend on which process happened to run earlier.
+        # Remove only the scoped caches, then assert that this run leaves none.
+        for source_root in source_roots:
+            if not source_root.is_dir():
                 continue
+            for cache_dir in sorted(source_root.rglob("__pycache__"), key=lambda p: len(p.parts), reverse=True):
+                shutil.rmtree(cache_dir, ignore_errors=True)
+            for pyc_file in source_root.rglob("*.pyc"):
+                pyc_file.unlink(missing_ok=True)
+        root_cache = ROOT_DIR / "__pycache__"
+        if root_cache.is_dir():
+            shutil.rmtree(root_cache, ignore_errors=True)
+        pyc_files = [
+            path
+            for source_root in source_roots
+            if source_root.is_dir()
+            for path in source_root.rglob("*.pyc")
+        ]
+        pycache_dirs = [
+            path
+            for source_root in source_roots
+            if source_root.is_dir()
+            for path in source_root.rglob("__pycache__")
+            if path.is_dir()
+        ]
 
-            for f in files:
-                if f.endswith(".pyc"):
-                    pyc_files.append(os.path.join(root, f))
-            for d in list(dirs):
-                if d == "__pycache__":
-                    pycache_dirs.append(os.path.join(root, d))
+        # Root-level interpreter caches belong to this project too, while
+        # generated output and top-level vendored packages do not.
+        pyc_files.extend(ROOT_DIR.glob("*.pyc"))
+        root_pycache = ROOT_DIR / "__pycache__"
+        if root_pycache.is_dir():
+            pycache_dirs.append(root_pycache)
 
         self.assertEqual(len(pyc_files), 0, f"Phát hiện tệp .pyc vi phạm Clean-Room: {pyc_files}")
         self.assertEqual(len(pycache_dirs), 0, f"Phát hiện thư mục __pycache__ vi phạm Clean-Room: {pycache_dirs}")

@@ -16,6 +16,8 @@ from app.services.article_fetcher import (
 from app.services.deduplication import check_deduplication, normalize_post_text, compute_text_hash
 from app.services.outbox_dispatcher import queue_post_notifications
 from app.services.rss_collector import stable_message_id
+from app.services.source_retry import source_scan_due
+from app.services.source_scan_lock import try_acquire_source_scan
 
 logger = logging.getLogger("ak_news.web_news")
 
@@ -80,15 +82,18 @@ def parse_article(html_text: str, url: str) -> Dict[str, Any]:
 async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel) -> Tuple[int, int]:
     page_url = src.url or src.rss_url or ""
     if not page_url:
+        _record_source_scan(db, src, succeeded=False)
         return 0, 0
     site = site_key(urlparse(page_url).hostname or "")
     try:
         resp = await client.get(page_url, headers=BROWSER_HEADERS, timeout=30.0, follow_redirects=True)
         if resp.status_code != 200:
+            _record_source_scan(db, src, succeeded=False)
             return 0, 0
         links = article_links(resp.text, str(resp.url), site)
     except Exception as e:
         logger.warning(f"Web source #{src.id} fetch error: {e}")
+        _record_source_scan(db, src, succeeded=False)
         return 0, 0
 
     try:
@@ -100,11 +105,13 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
 
     new_count = 0
     dup_count = 0
+    scan_failed = False
     for link in fresh:
         await asyncio.sleep(DELAY_BETWEEN_ARTICLES)
         try:
             art_resp = await client.get(link, headers=BROWSER_HEADERS, timeout=20.0, follow_redirects=True)
             if art_resp.status_code != 200:
+                scan_failed = True
                 continue
             art = parse_article(art_resp.text, str(art_resp.url))
             text = (art.get("text") or "").strip()
@@ -129,7 +136,7 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
                 original_text=content,
                 text_hash=thash,
                 status=RawPostStatus.NEW.value,
-                workflow_status=WorkflowStatus.CLAIMED.value,
+                workflow_status=WorkflowStatus.NEW.value,
                 article_text=text,
                 article_status="ok",
                 article_fetched_at=_utcnow()
@@ -149,23 +156,34 @@ async def collect_source(client: httpx.AsyncClient, db: Any, src: SourceChannel)
             new_count += 1
         except Exception as e:
             db.rollback()
+            scan_failed = True
             logger.info(f"Skip article {link}: {e}")
             continue
 
-    try:
-        src.last_fetched_at = _utcnow()
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        logger.warning(f"Failed to update last_fetched_at for source #{src.id}: {e}")
+    _record_source_scan(db, src, succeeded=not scan_failed)
     return new_count, dup_count
 
 
-async def sync_web_sources_async(source_id: Optional[int] = None) -> Dict[str, int]:
+def _record_source_scan(db: Any, src: SourceChannel, *, succeeded: bool) -> None:
+    try:
+        src.last_fetched_at = _utcnow()
+        src.error_count = 0 if succeeded else (src.error_count or 0) + 1
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Failed to update scan state for web source #{src.id}: {e}")
+
+
+async def sync_web_sources_async(source_id: Optional[int] = None, *, due_only: bool = False,
+                                 interval_seconds: int = INTERVAL_SECONDS) -> Dict[str, int]:
     source_ids = []
     db = SessionLocal()
     try:
-        q = db.query(SourceChannel.id).filter(SourceChannel.source_type == "web", SourceChannel.is_active == True)
+        q = db.query(SourceChannel.id).filter(
+            SourceChannel.source_type == "web",
+            SourceChannel.is_active == True,
+            SourceChannel.is_deleted.is_(False),
+        )
         if source_id:
             q = q.filter(SourceChannel.id == source_id)
         source_ids = [r[0] for r in q.all()]
@@ -186,10 +204,19 @@ async def sync_web_sources_async(source_id: Optional[int] = None) -> Dict[str, i
             s_db = SessionLocal()
             try:
                 s = s_db.query(SourceChannel).filter(SourceChannel.id == sid).first()
-                if s:
-                    n, d = await collect_source(client, s_db, s)
-                    total_new += n
-                    total_dup += d
+                if s and (not due_only or source_scan_due(
+                    last_fetched_at=s.last_fetched_at,
+                    error_count=s.error_count,
+                    interval_seconds=interval_seconds,
+                )):
+                    scan_lock = try_acquire_source_scan("web", sid)
+                    if scan_lock is not None:
+                        try:
+                            n, d = await collect_source(client, s_db, s)
+                            total_new += n
+                            total_dup += d
+                        finally:
+                            scan_lock.release()
             except Exception as e:
                 s_db.rollback()
                 logger.error(f"Error collecting web source #{sid}: {e}")
@@ -217,7 +244,7 @@ async def web_news_worker_loop():
     logger.info("Newspaper page collector (sites without RSS) started.")
     while True:
         try:
-            res = await sync_web_sources_async()
+            res = await sync_web_sources_async(due_only=True)
             logger.info(f"Web news sync: +{res['new']} new, {res['duplicate']} duplicates")
         except asyncio.CancelledError:
             break

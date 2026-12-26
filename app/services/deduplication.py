@@ -34,7 +34,7 @@ def check_deduplication(*args, **kwargs) -> Tuple[bool, Optional[int]]:
     1. check_deduplication(text, current_post_id=None)
     2. check_deduplication(db, text, current_post_id_or_topic=None)
     """
-    db_passed = None
+    db_passed = kwargs.get("db")
     text = ""
     current_post_id = kwargs.get("current_post_id")
 
@@ -60,8 +60,11 @@ def check_deduplication(*args, **kwargs) -> Tuple[bool, Optional[int]]:
     db = db_passed if db_passed is not None else SessionLocal()
     close_db = (db_passed is None)
     try:
-        exact = db.query(RawPost).filter(RawPost.text_hash == h).first()
-        if exact and exact.id != current_post_id:
+        exact_query = db.query(RawPost).filter(RawPost.text_hash == h)
+        if current_post_id is not None:
+            exact_query = exact_query.filter(RawPost.id != current_post_id)
+        exact = exact_query.first()
+        if exact:
             return DeduplicationResult(True, exact.id)
 
         norm = normalize_post_text(text)

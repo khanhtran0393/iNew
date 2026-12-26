@@ -2,14 +2,20 @@ import os
 import re
 import json
 import logging
+import base64
+import binascii
+import uuid
+from io import BytesIO
 from typing import Optional, List, Dict, Any
 from pathlib import Path
 from datetime import datetime, timezone
 from fastapi import APIRouter, Request, Depends, HTTPException, Body
 from fastapi.responses import JSONResponse, FileResponse
 from sqlalchemy.orm import Session
+from PIL import Image, UnidentifiedImageError
 
 from app.database import get_db
+from app.config import settings
 from app.models import User, RawPost
 from app.web.templating import templates
 from app.web.auth import get_current_user, require_editor
@@ -22,8 +28,85 @@ logger = logging.getLogger("ak_news.image_studio")
 
 router = APIRouter(prefix="", tags=["image_studio"])
 
-OUTPUTS_STUDIO_DIR = Path("data/outputs/image_studio")
+OUTPUTS_STUDIO_DIR = settings.outputs_dir / "image_studio"
 OUTPUTS_STUDIO_DIR.mkdir(parents=True, exist_ok=True)
+MAX_STUDIO_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def _image_bool(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if str(value).strip().lower() in ("true", "1", "on"):
+        return True
+    if str(value).strip().lower() in ("false", "0", "off"):
+        return False
+    raise HTTPException(400, "Giá trị bật/tắt không hợp lệ.")
+
+
+def _studio_png(data: bytes) -> bytes:
+    if not isinstance(data, bytes) or not data or len(data) > MAX_STUDIO_IMAGE_BYTES:
+        raise HTTPException(400, "Ảnh trống hoặc vượt giới hạn 20 MB.")
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.format not in ("PNG", "JPEG", "WEBP") or image.width * image.height > 40_000_000:
+                raise HTTPException(400, "Chỉ nhận ảnh PNG, JPEG hoặc WebP có kích thước hợp lệ.")
+            image.verify()
+        with Image.open(BytesIO(data)) as image:
+            output = BytesIO()
+            image.convert("RGBA" if image.mode in ("RGBA", "LA", "P") else "RGB").save(output, format="PNG")
+        result = output.getvalue()
+        if len(result) > MAX_STUDIO_IMAGE_BYTES:
+            raise HTTPException(400, "Ảnh sau khi giải mã vượt giới hạn 20 MB.")
+        return result
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(400, "Ảnh không hợp lệ hoặc bị hỏng.") from exc
+
+
+def _studio_filename(name: Any = "") -> str:
+    if not isinstance(name, str):
+        raise HTTPException(400, "Tên ảnh không hợp lệ.")
+    stem = re.sub(r"\.(?:png|jpe?g|webp)$", "", name, flags=re.IGNORECASE)
+    clean = re.sub(r"[^\w\-]", "_", stem).strip("_")[:100] or "studio_img"
+    return f"{clean}_{uuid.uuid4().hex[:12]}.png"
+
+
+def _save_studio_png(data: bytes, filename: str) -> Dict[str, Any]:
+    target = OUTPUTS_STUDIO_DIR / filename
+    temporary = OUTPUTS_STUDIO_DIR / f".{uuid.uuid4().hex}.tmp"
+    try:
+        OUTPUTS_STUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    except OSError as exc:
+        raise HTTPException(503, "Không lưu được ảnh vào Kho Ảnh máy chủ.") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {
+        "ok": True, "success": True, "auto_saved": True,
+        "filename": filename, "url": f"/outputs/image_studio/{filename}",
+        "download_url": f"/api/media/download?path=outputs/image_studio/{filename}",
+        "size_kb": round(len(data) / 1024, 1),
+        "created_at": datetime.now().strftime("%H:%M %d/%m/%Y"),
+    }
+
+
+def _safe_image_error(error: Exception) -> str:
+    message = str(error)
+    try:
+        from app.services.ai_key_router import resolve_candidates
+        secrets = [c.get("api_key") for c in resolve_candidates("image_gen")]
+        secrets.extend(v for k, v in get_flow_config().items() if "key" in k or "token" in k)
+        for secret in secrets:
+            if isinstance(secret, str) and len(secret) >= 6:
+                message = message.replace(secret, "[ẩn]")
+    except Exception:
+        pass
+    return re.sub(r"(?i)(bearer\s+)[A-Za-z0-9_.-]+", r"\1[ẩn]", message)[:1800]
 
 
 @router.get("/image-studio")
@@ -36,6 +119,10 @@ def image_studio_page(
 ):
     """Trang công cụ Tạo Ảnh độc lập (mở rộng từ D:\\AI Video Studio)."""
     flow_cfg = get_flow_config()
+    if not user.is_admin:
+        flow_cfg = {k: v for k, v in flow_cfg.items() if k in (
+            "engine", "model", "aspect", "quality", "concurrency", "delay", "wmRemove", "captchaMode",
+        )}
     
     # Lấy 15 bài viết gần nhất để người dùng có thể kéo nhanh prompt kịch bản
     recent_posts = (
@@ -77,7 +164,10 @@ async def image_studio_generate_single(
     db: Session = Depends(get_db)
 ):
     """API sinh ảnh đơn hoặc từng bước cho Tạo Ảnh độc lập."""
-    prompt = (payload.get("prompt") or "").strip()
+    prompt = payload.get("prompt") or ""
+    if not isinstance(prompt, str):
+        raise HTTPException(400, "Prompt tạo ảnh không hợp lệ.")
+    prompt = prompt.strip()
     if not prompt:
         return JSONResponse({"ok": False, "error": "Vui lòng nhập prompt tạo ảnh."}, status_code=400)
     
@@ -85,33 +175,49 @@ async def image_studio_generate_single(
     custom_name = payload.get("file_name") or ""
     engine = payload.get("engine") or "flow"
     model = payload.get("model") or ""
+    if not isinstance(engine, str) or engine not in ai_image.IMAGE_PROVIDERS:
+        raise HTTPException(400, "Nguồn tạo ảnh không hợp lệ.")
+    if not isinstance(model, str) or aspect not in ASPECTS:
+        raise HTTPException(400, "Model hoặc tỷ lệ ảnh không hợp lệ.")
+    auto_save = _image_bool(payload.get("auto_save"))
 
-    remove_wm = bool(payload.get("remove_watermark", True))
+    remove_wm = _image_bool(payload.get("remove_watermark"))
     if remove_wm and "no watermark" not in prompt.lower():
         prompt = f"{prompt}, ultra-realistic, natural lighting, no watermark, no text, no logo"
 
-    clean_name = re.sub(r"[^\w\-]", "_", custom_name).strip("_")
-    ts = int(datetime.now().timestamp())
-    filename = f"{clean_name}_{ts}.png" if clean_name else f"flow_img_{ts}_{os.urandom(3).hex()}.png"
-    out_file = OUTPUTS_STUDIO_DIR / filename
+    filename = _studio_filename(custom_name)
 
     try:
-        data = await ai_image.generate(prompt, aspect=aspect, engine=engine, model=model or None)
-        out_file.write_bytes(data)
-
-        return JSONResponse({
-            "ok": True,
-            "success": True,
-            "filename": filename,
-            "url": f"/outputs/image_studio/{filename}",
-            "download_url": f"/api/media/download?path=outputs/image_studio/{filename}",
-            "prompt": prompt,
-            "size_kb": round(len(data) / 1024, 1),
-            "created_at": datetime.now().strftime("%H:%M %d/%m/%Y")
-        })
+        data = _studio_png(await ai_image.generate(prompt, aspect=aspect, engine=engine, model=model or None, strict=True))
+        if auto_save:
+            result = _save_studio_png(data, filename)
+        else:
+            data_url = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+            result = {"ok": True, "success": True, "auto_saved": False, "filename": filename,
+                      "data_url": data_url, "url": data_url, "size_kb": round(len(data) / 1024, 1),
+                      "created_at": datetime.now().strftime("%H:%M %d/%m/%Y")}
+        return JSONResponse({**result, "prompt": prompt, "engine": engine, "model": model})
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Image studio generate error: {e}")
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+        message = _safe_image_error(e)
+        logger.error("Image studio generate error: %s", message)
+        return JSONResponse({"ok": False, "error": message}, status_code=502)
+
+
+@router.post("/api/image-studio/save-image")
+def image_studio_save_image(payload: Dict[str, Any] = Body(...), user: User = Depends(require_editor)):
+    data_url = payload.get("data_url")
+    if not isinstance(data_url, str) or len(data_url) > MAX_STUDIO_IMAGE_BYTES * 4 // 3 + 100:
+        raise HTTPException(400, "Ảnh cần lưu không hợp lệ hoặc quá lớn.")
+    match = re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", data_url)
+    if not match:
+        raise HTTPException(400, "Chỉ nhận ảnh PNG, JPEG hoặc WebP đã tạo trong trình duyệt.")
+    try:
+        image = base64.b64decode(match.group(1), validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(400, "Ảnh cần lưu không đúng định dạng.") from exc
+    return _save_studio_png(_studio_png(image), _studio_filename(payload.get("file_name") or ""))
 
 
 @router.get("/api/image-studio/recent-images")
@@ -196,7 +302,7 @@ async def image_studio_create_video(
     Tạo video hoàn chỉnh từ ảnh của Image Studio kết hợp với Audio Kịch Bản Đọc & Tít.
     Triển khai Interface Contract 4 trong PROJECT.md.
     """
-    images = payload.get("images") or []
+    images = payload.get("images") or payload.get("image_paths") or []
     if isinstance(images, str):
         images = [images]
     if not images and payload.get("image"):
@@ -212,7 +318,7 @@ async def image_studio_create_video(
             if cand.is_file():
                 normalized_images.append(str(cand))
             else:
-                cand2 = Path("data") / img
+                cand2 = settings.data_dir / img
                 if cand2.is_file():
                     normalized_images.append(str(cand2))
                 else:
@@ -223,6 +329,15 @@ async def image_studio_create_video(
     title = payload.get("title") or ""
     script_text = payload.get("script_text") or ""
     post_id = payload.get("post_id")
+    if post_id not in (None, ""):
+        try:
+            if isinstance(post_id, bool) or int(post_id) <= 0 or str(int(post_id)) != str(post_id):
+                raise ValueError
+            post_id = int(post_id)
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "success": False, "error": "Mã bài viết không hợp lệ."}, status_code=400)
+    else:
+        post_id = None
     aspect_ratio = payload.get("aspect_ratio") or "9:16"
     voice = payload.get("voice") or "edge:vi-VN-HoaiMyNeural"
     engine = payload.get("engine")
@@ -241,19 +356,23 @@ async def image_studio_create_video(
             post_id=post_id,
             engine=engine,
             model=model,
-            prompts=prompts
+            prompts=prompts,
+            user_id=user.id,
         )
         return JSONResponse({
             "ok": bool(res.get("success", False)),
             "success": bool(res.get("success", False)),
             "error": res.get("error"),
             "video_id": res.get("video_id"),
+            "post_id": res.get("post_id"),
             "file_path": res.get("file_path", ""),
             "video_url": res.get("video_url", ""),
             "download_url": res.get("download_url", ""),
             "duration": res.get("duration", 0.0),
             "scenes_count": res.get("scenes_count", len(normalized_images))
         })
+    except ValueError as e:
+        return JSONResponse({"ok": False, "success": False, "error": str(e)}, status_code=400)
     except Exception as e:
         logger.error(f"Image studio create-video error: {e}")
         return JSONResponse({"ok": False, "success": False, "error": str(e)}, status_code=500)

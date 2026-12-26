@@ -6,6 +6,7 @@ import asyncio
 import logging
 import mimetypes
 from typing import Optional, Dict, Any, List, Tuple
+from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from app.config import settings
@@ -41,6 +42,11 @@ PROVIDERS: List[Dict[str, str]] = [
 
 _TEXT_ONLY_PROVIDERS = {"pollinations", "deepseek", "groq"}
 
+POLLINATIONS_CLASSIC_ROOT = "https://text.pollinations.ai/v1"
+POLLINATIONS_LEGACY_ROOT = "https://text.pollinations.ai/openai"
+POLLINATIONS_API_ROOT = "https://gen.pollinations.ai/v1"
+POLLINATIONS_ANONYMOUS_KEYS = {"", "free", "none", "anonymous"}
+
 
 def provider_meta(provider: str) -> Dict[str, Any]:
     prov = (provider or "").lower().strip()
@@ -55,10 +61,11 @@ def provider_meta(provider: str) -> Dict[str, Any]:
 
 
 class LLMError(Exception):
-    def __init__(self, message: str, status_code: Optional[int] = None):
+    def __init__(self, message: str, status_code: Optional[int] = None, response_text: Optional[str] = None):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.response_text = response_text
 
     @property
     def not_found(self) -> bool:
@@ -75,6 +82,15 @@ class LLMError(Exception):
         if self.status_code:
             return f"[HTTP {self.status_code}] {self.message}"
         return self.message
+
+
+def _checked_completion_text(content: str, finish_reason: Optional[str], provider: str) -> str:
+    if str(finish_reason or "").lower() in {"length", "max_tokens"}:
+        raise LLMError(
+            f"{provider} cắt phản hồi vì chạm giới hạn đầu ra; chưa nhận được toàn bộ nội dung",
+            response_text=content,
+        )
+    return content
 
 
 def _extract_error_message(resp: httpx.Response) -> str:
@@ -95,6 +111,95 @@ def _extract_error_message(resp: httpx.Response) -> str:
 def _http_error(prefix: str, resp: httpx.Response) -> LLMError:
     err_msg = _extract_error_message(resp)
     return LLMError(f"{prefix} API returned error: {err_msg}", status_code=resp.status_code)
+
+
+
+def openai_api_endpoints(base_url: str) -> Tuple[str, str, Optional[str]]:
+    """Return (chat URL, Responses URL, explicit mode) from a base or endpoint.
+
+    Mode is ``responses``, ``chat_completions``, or None for a base URL.
+    Preserve custom path prefixes and query parameters while stripping fragments.
+    """
+    root = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
+    if not root.startswith(("http://", "https://")):
+        root = "http://" + root
+    parsed = urlsplit(root)
+    path = parsed.path.rstrip("/")
+    mode = None
+    for suffix, endpoint_mode in (("/chat/completions", "chat_completions"), ("/responses", "responses"), ("/models", None)):
+        if path.endswith(suffix):
+            path = path[:-len(suffix)]
+            mode = endpoint_mode
+            break
+    if not path:
+        path = "/v1"
+    def endpoint(suffix: str) -> str:
+        return urlunsplit((parsed.scheme, parsed.netloc, path + suffix, parsed.query, ""))
+    return endpoint("/chat/completions"), endpoint("/responses"), mode
+
+
+def openai_models_url(base_url: str) -> str:
+    """Return the sibling /models URL for a base, Chat, or Responses endpoint."""
+    chat_url, _, _ = openai_api_endpoints(base_url)
+    parsed = urlsplit(chat_url)
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path[:-len("/chat/completions")] + "/models", parsed.query, ""))
+
+
+def _responses_only_model(model: str) -> bool:
+    name = model.lower().rsplit("/", 1)[-1]
+    return bool(re.match(r"^(?:o1-pro|o3-pro|gpt-5(?:\.\d+)?-pro|gpt-5(?:\.\d+)?-codex)(?:-|$)", name))
+
+
+def _reasoning_model(model: str) -> bool:
+    return bool(re.match(r"^(?:o[134](?:-|$)|gpt-5(?:[.-]|$))", model.lower().rsplit("/", 1)[-1]))
+
+
+def _should_use_responses(resp: httpx.Response) -> bool:
+    """Retry only an unsupported Chat endpoint, never key/quota/model errors."""
+    if resp.status_code not in (400, 404, 405, 422, 501):
+        return False
+    message = _extract_error_message(resp).lower()
+    if any(marker in message for marker in ("model does not exist", "model_not_found", "invalid api key", "unauthorized", "permission denied", "quota", "rate limit")):
+        return False
+    if "responses" in message and any(marker in message for marker in ("not supported", "unsupported", "only", "use ", "not a chat", "instead", "required")):
+        return True
+    if resp.status_code in (405, 501):
+        return True
+    return resp.status_code == 404 and "model" not in message and any(marker in message for marker in ("not found", "unknown endpoint", "unknown route"))
+
+
+def _responses_completion_text(data: Any, provider: str) -> str:
+    if not isinstance(data, dict):
+        raise LLMError(f"Malformed {provider} Responses response")
+    status = data.get("status")
+    if data.get("error") or status in {"failed", "cancelled", "queued", "in_progress"}:
+        error = data.get("error") or {}
+        message = error.get("message") if isinstance(error, dict) else str(error)
+        raise LLMError(f"{provider} Responses: {message or status}")
+    chunks = []
+    refusals = []
+    output = data.get("output")
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, dict) or item.get("type") != "message":
+                continue
+            for part in item.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+                elif part.get("type") == "refusal" and part.get("refusal"):
+                    refusals.append(str(part["refusal"]))
+    content = "".join(chunks)
+    if not content and isinstance(data.get("output_text"), str):
+        content = data["output_text"]
+    if status == "incomplete":
+        details = data.get("incomplete_details") or {}
+        reason = details.get("reason", "incomplete") if isinstance(details, dict) else str(details)
+        raise LLMError(f"{provider} Responses chưa hoàn tất: {reason}", response_text=content)
+    if not content.strip():
+        raise LLMError(f"{provider} Responses: {('; '.join(refusals)) or 'Không trả về nội dung văn bản hợp lệ.'}")
+    return content
 
 
 def gemini_generation_config(
@@ -160,6 +265,19 @@ def _parse_pollinations_retry_seconds(resp: httpx.Response) -> Optional[float]:
     return None
 
 
+def merge_system_instruction(system: Optional[str], custom: Optional[str]) -> Optional[str]:
+    """Append saved editorial guidance while keeping routing metadata opaque."""
+    if not isinstance(custom, str) or not custom.strip():
+        return system
+    try:
+        value = json.loads(custom)
+        if isinstance(value, dict) and {"primary_key_id", "backup_key_id", "fallback_key_ids", "backup_provider", "backup_model"}.intersection(value):
+            return system
+    except (ValueError, TypeError):
+        pass
+    return str(system) + "\n\n" + custom.strip() if system else custom.strip()
+
+
 async def complete(
     *args,
     provider: Optional[str] = None,
@@ -199,6 +317,7 @@ async def complete(
             if not model and len(args) >= 4:
                 model = str(args[3])
 
+    saved_instruction = kwargs.get("custom_system_instruction")
     explicit_provider = bool(provider and str(provider).strip())
     if not explicit_provider:
         try:
@@ -210,11 +329,16 @@ async def complete(
                     api_key = cands[0].get("api_key")
                 model = model or cands[0].get("model")
                 base_url = base_url or cands[0].get("base_url")
+                saved_instruction = saved_instruction or cands[0].get("custom_system_instruction")
         except Exception:
             pass
 
+    system = merge_system_instruction(system, saved_instruction)
     provider = provider or settings.AI_PROVIDER or "gemini"
     prov = (provider or "gemini").lower().strip()
+
+    if prov == "custom" and str(model or "").strip().lower() in ("", "default", "custom-model"):
+        raise LLMError("Cần chọn hoặc nhập model ID của máy chủ AI tùy chỉnh.")
 
     if not api_key or not str(api_key).strip():
         settings_prov = (settings.AI_PROVIDER or "gemini").lower().strip()
@@ -235,7 +359,7 @@ async def complete(
             model = getattr(settings, "AI_MODEL", None) or default_model
         else:
             model = default_model
-    elif prov != "gemini" and str(model).startswith("gemini-"):
+    elif prov not in ("gemini", "custom", "local") and not base_url and str(model).startswith("gemini-"):
         model = default_model
     else:
         model = str(model).strip()
@@ -289,7 +413,7 @@ async def complete(
                         raise LLMError(f"Malformed Gemini response: {data}")
                     non_thought = [p.get("text", "") for p in raw_parts if not p.get("thought") and p.get("text") is not None]
                     if non_thought:
-                        return "".join(non_thought)
+                        return _checked_completion_text("".join(non_thought), data["candidates"][0].get("finishReason"), prov)
                 except (KeyError, IndexError, TypeError) as e:
                     raise LLMError(f"Malformed Gemini response: {data}") from e
                 raise LLMError("Gemini không trả về nội dung văn bản hợp lệ (chỉ có thought parts).")
@@ -307,18 +431,27 @@ async def complete(
         if prov == "pollinations" and ("flux" in model.lower() or model.lower().startswith("black-forest-labs/")):
             model = "openai"
 
+        has_real_key = bool(api_key) and not (
+            prov == "pollinations" and api_key.lower() in POLLINATIONS_ANONYMOUS_KEYS
+        )
         root = (base_url or default_roots.get(prov, "https://api.openai.com/v1")).strip().rstrip("/")
-        if not root.startswith(("http://", "https://")):
-            root = "http://" + root
-        if root.endswith("/chat/completions"):
-            url = root
-        else:
-            url = f"{root}/chat/completions"
+        if prov == "pollinations" and has_real_key and (
+            not base_url or root in {POLLINATIONS_CLASSIC_ROOT, POLLINATIONS_LEGACY_ROOT}
+        ):
+            root = POLLINATIONS_API_ROOT
+            if model in {"openai", "openai/gpt-6-luna:classic"}:
+                model = "openai/gpt-6-luna"
+        chat_url, responses_url, explicit_mode = openai_api_endpoints(root)
+        api_format = str(kwargs.get("api_format") or explicit_mode or "").lower()
+        use_responses = api_format == "responses" or (not api_format and _responses_only_model(model))
+        if prov == "pollinations" and root == "https://text.pollinations.ai/openai":
+            chat_url = root
+            use_responses = False
+        url = responses_url if use_responses else chat_url
 
         headers = {
             "Content-Type": "application/json"
         }
-        has_real_key = bool(api_key) and not (prov == "pollinations" and api_key.lower() in ("free", "none", "anonymous"))
         if has_real_key:
             headers["Authorization"] = f"Bearer {api_key}"
         elif prov == "ollama":
@@ -358,8 +491,35 @@ async def complete(
             "temperature": temperature,
             "max_tokens": max_tokens
         }
+        # Reasoning models do not accept legacy max_tokens or sampling settings.
+        if _reasoning_model(model):
+            payload.pop("temperature", None)
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+
+        responses_content: Any = prompt
+        if isinstance(user_content, list):
+            responses_content = []
+            for part in user_content:
+                if part.get("type") == "text":
+                    responses_content.append({"type": "input_text", "text": part["text"]})
+                elif part.get("type") == "image_url":
+                    responses_content.append({"type": "input_image", "image_url": part["image_url"]["url"]})
+        responses_payload: Dict[str, Any] = {
+            "model": model,
+            "input": [{"role": "user", "content": responses_content}],
+            "max_output_tokens": max_tokens,
+            "store": False,
+        }
+        if system:
+            responses_payload["instructions"] = system
+        if not _reasoning_model(model):
+            responses_payload["temperature"] = temperature
         async with http_client(timeout=timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+            resp = await client.post(url, headers=headers, json=responses_payload if use_responses else payload)
+            if not use_responses and prov != "pollinations" and not api_format and _should_use_responses(resp):
+                use_responses = True
+                url = responses_url
+                resp = await client.post(url, headers=headers, json=responses_payload)
             for _attempt in range(2):
                 if (
                     resp.status_code in (402, 503)
@@ -376,13 +536,15 @@ async def complete(
 
             if resp.status_code == 200:
                 data = resp.json()
+                if use_responses:
+                    return _responses_completion_text(data, prov)
                 try:
                     content = data["choices"][0]["message"].get("content")
                 except (KeyError, IndexError, TypeError, AttributeError) as e:
                     raise LLMError(f"Malformed {prov} response: {data}") from e
                 if content is None:
                     raise LLMError(f"Empty/null content from {prov}: {data}")
-                return content
+                return _checked_completion_text(content, data["choices"][0].get("finish_reason"), prov)
             raise _http_error(prov.upper(), resp)
 
     elif prov == "anthropic":
@@ -443,7 +605,7 @@ async def complete(
             if resp.status_code == 200:
                 data = resp.json()
                 try:
-                    return data["content"][0]["text"]
+                    return _checked_completion_text(data["content"][0]["text"], data.get("stop_reason"), prov)
                 except (KeyError, IndexError, TypeError) as e:
                     raise LLMError(f"Malformed Anthropic response: {data}") from e
             raise _http_error("Anthropic", resp)

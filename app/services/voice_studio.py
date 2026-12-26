@@ -2,11 +2,13 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +18,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import AppSetting, User, VoiceJob, VoiceProfile
 from app.services.proc import FFMPEG_BIN, FFPROBE_BIN, run as proc_run
+from app.services.video_languages import normalize_edge_voice_key
 
 logger = logging.getLogger("ak_news.voice_studio")
 
@@ -29,9 +32,16 @@ _vieneu_speed_factor = 1.0
 _job_tasks: Dict[int, asyncio.Task] = {}
 _job_progress: Dict[int, int] = {}
 _job_stages: Dict[int, str] = {}
+_vieneu_inference_lock = threading.Lock()
+_tts_slots = threading.BoundedSemaphore(2)
 
 VOICES_DIR = settings.voices_dir
 DEFAULT_VIDEO_VOICE_SETTING = "default_video_voice"
+VOICE_PREVIEW_MAX_CHARS = 240
+
+
+class VoiceProfileValidationError(ValueError):
+    """Raised when an uploaded reference cannot meet configured profile requirements."""
 
 
 def get_default_video_voice(db=None) -> str:
@@ -42,9 +52,13 @@ def get_default_video_voice(db=None) -> str:
     fallback = "edge:vi-VN-HoaiMyNeural"
     try:
         row = db.query(AppSetting).filter_by(key=DEFAULT_VIDEO_VOICE_SETTING).first()
-        saved_key = str(row.value or "").strip() if row else ""
-        if saved_key and resolve_voice(saved_key, db).get("type") != "missing_profile":
-            return saved_key
+        saved_key = normalize_edge_voice_key(str(row.value or "")) if row else ""
+        if saved_key:
+            resolved = resolve_voice(saved_key, db)
+            if resolved.get("type") == "profile" and not resolved["profile"].is_shared:
+                return fallback
+            if resolved.get("type") != "missing_profile":
+                return saved_key
         return fallback
     except Exception:
         return fallback
@@ -55,12 +69,14 @@ def get_default_video_voice(db=None) -> str:
 
 def save_default_video_voice(db, voice_key: str) -> str:
     """Persist the voice chosen in the Voice Studio video-default control."""
-    key = (voice_key or "").strip()
+    key = normalize_edge_voice_key(voice_key)
     if not key:
         raise ValueError("Chưa chọn giọng lời bình cho video")
     resolved = resolve_voice(key, db)
     if resolved.get("type") == "missing_profile":
         raise ValueError(resolved.get("error") or "Không tìm thấy hồ sơ giọng")
+    if resolved.get("type") == "profile" and not resolved["profile"].is_shared:
+        raise ValueError("Giọng nhân bản riêng tư không thể làm giọng mặc định cho video")
     row = db.query(AppSetting).filter_by(key=DEFAULT_VIDEO_VOICE_SETTING).first()
     if row is None:
         row = AppSetting(key=DEFAULT_VIDEO_VOICE_SETTING, value=key)
@@ -75,6 +91,40 @@ def _voices_dir() -> Path:
     d = settings.voices_dir
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _generate_fallback_audio(output_path: Path, duration: float = 3.0, *args, **kwargs) -> bool:
+    """Generate a standalone silent audio placeholder with FFmpeg ``anullsrc``.
+
+    This utility is intentionally separate from :func:`synthesize_to_file`.
+    Callers must opt in explicitly when a placeholder is acceptable; a failed TTS
+    request must never be masked by silently generated audio.
+    """
+    try:
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        seconds = max(0.05, float(duration))
+        result = proc_run(
+            [
+                FFMPEG_BIN,
+                "-y",
+                "-f", "lavfi",
+                "-i", "anullsrc=r=24000:cl=mono",
+                "-t", str(seconds),
+                "-q:a", "9",
+                "-acodec", "libmp3lame",
+                str(output_path),
+            ],
+            timeout=30.0,
+        )
+        return (
+            result.returncode == 0
+            and output_path.is_file()
+            and output_path.stat().st_size > 0
+        )
+    except Exception as exc:
+        logger.error("Fallback audio generation failed: %s", exc)
+        return False
 
 
 _LEGACY_VIENEU_MAP: Dict[str, Dict[str, str]] = {
@@ -180,6 +230,57 @@ def _verify_audio_file(path: Path) -> Tuple[bool, float, str]:
         return _reject(f"volumedetect failed: {exc}")
 
     return True, dur, ""
+
+
+def _write_measured_segment_srt(
+    text_segments: List[str],
+    sample_counts: List[int],
+    sample_rate: int,
+    srt_path: Path,
+) -> None:
+    """Write cue boundaries from each synthesized segment's measured samples.
+
+    Segment boundaries are cumulative ``samples / sample_rate`` measurements,
+    not estimated word timings. Samples come from the synthesized waveforms
+    after VieNeu has applied the selected speaking speed.
+    """
+    if len(text_segments) != len(sample_counts) or not text_segments:
+        raise ValueError("VieNeu subtitle segments do not match synthesized audio segments")
+    if not isinstance(sample_rate, int) or sample_rate <= 0:
+        raise ValueError("VieNeu returned an invalid sample rate")
+    if any(not str(text).strip() or int(count) <= 0 for text, count in zip(text_segments, sample_counts)):
+        raise ValueError("VieNeu returned an empty text or audio segment")
+
+    def timestamp(seconds: float) -> str:
+        total_ms = max(0, round(seconds * 1000))
+        total_seconds, milliseconds = divmod(total_ms, 1000)
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds_part = divmod(remainder, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds_part:02d},{milliseconds:03d}"
+
+    lines = []
+    cumulative_samples = 0
+    for index, (text, count) in enumerate(zip(text_segments, sample_counts), 1):
+        start = cumulative_samples / sample_rate
+        cumulative_samples += int(count)
+        end = cumulative_samples / sample_rate
+        lines.append(f"{index}\n{timestamp(start)} --> {timestamp(end)}\n{text.strip()}\n")
+
+    path = Path(srt_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(lines))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
 
 
 def clean_voiceover_script(raw_text: str) -> str:
@@ -319,10 +420,13 @@ def _check_weights_downloaded() -> bool:
 
 
 def start_engine_loading() -> None:
-    global _engine_loading
+    global _engine_loading, _engine_error, _weights_downloaded_cache
     if _engine_loaded or _engine_loading:
         return
+    loop = asyncio.get_running_loop()
     _engine_loading = True
+    _engine_error = None
+    _weights_downloaded_cache = None
 
     async def _warm():
         global _engine_loading
@@ -333,11 +437,20 @@ def start_engine_loading() -> None:
         finally:
             _engine_loading = False
 
-    asyncio.create_task(_warm())
+    loop.create_task(_warm())
 
 
 def _load_engine() -> None:
-    global _engine_instance, _engine_loaded, _engine_error, _engine_load_seconds
+    # Warmup and synthesis share one model. Replacing it while an inference is
+    # active can load a second set of ONNX graphs and race model initialization.
+    with _vieneu_inference_lock:
+        _load_engine_locked()
+
+
+def _load_engine_locked() -> None:
+    global _engine_instance, _engine_loaded, _engine_error, _engine_load_seconds, _weights_downloaded_cache
+    if _engine_loaded and _engine_instance is not None:
+        return
     if not vieneu_installed():
         _engine_loaded = False
         _engine_error = "Gói VieNeu chưa được cài đặt."
@@ -347,18 +460,24 @@ def _load_engine() -> None:
         from vieneu import Vieneu
         mode = getattr(settings, "VOICE_ENGINE_MODE", "v3turbo")
         precision = getattr(settings, "VOICE_ENGINE_PRECISION", "fp32")
-        inst = Vieneu(mode=mode, precision=precision, local_files_only=True)
+        inst = _engine_instance
+        if inst is None:
+            inst = Vieneu(mode=mode, precision=precision, local_files_only=True)
         _engine_instance = inst
-        _engine_load_seconds = round(time.monotonic() - t0, 2)
-        if not getattr(inst, "weights_available", lambda: False)():
+        _weights_downloaded_cache = bool(getattr(inst, "weights_available", lambda: False)())
+        if not _weights_downloaded_cache:
             _engine_loaded = False
             _engine_error = "Chưa tải mô hình VieNeu ONNX về máy; đang dùng Edge-TTS."
             return
         # Check whether standalone inference is actually runnable (never mark loaded=True if infer() fails)
         try:
-            inst.infer("Thử nghiệm", voice="Hải Đăng")
+            import numpy as np
+            audio = np.asarray(inst.infer("Thử nghiệm", voice="Hải Đăng"), dtype=np.float32)
+            if not audio.size or not np.isfinite(audio).all() or float(np.max(np.abs(audio))) <= 1e-4:
+                raise RuntimeError("VieNeu trả về âm thanh trống hoặc không hợp lệ")
             _engine_loaded = True
             _engine_error = None
+            _engine_load_seconds = round(time.monotonic() - t0, 2)
             logger.info("VieNeu-TTS engine loaded and verified in %.2fs.", _engine_load_seconds)
         except Exception as infer_exc:
             _engine_loaded = False
@@ -368,6 +487,8 @@ def _load_engine() -> None:
         _engine_loaded = False
         _engine_error = str(exc)
         logger.warning(f"VieNeu-TTS load error: {exc}")
+    finally:
+        _engine_load_seconds = round(time.monotonic() - t0, 2)
 
 
 def engine_status() -> Dict[str, Any]:
@@ -421,11 +542,11 @@ def list_preset_voices() -> List[Dict[str, Any]]:
         {"key": "edge:id-ID-GadisNeural", "label": "Gadis (Edge, Indonesia Nữ)", "engine": "edge", "lang": "id"},
         {"key": "edge:id-ID-ArdiNeural", "label": "Ardi (Edge, Indonesia Nam)", "engine": "edge", "lang": "id"},
         # French
-        {"key": "edge:fr-FR-DeniseNeural", "label": "Denise (Edge, Pháp Nữ)", "engine": "edge", "lang": "fr"},
-        {"key": "edge:fr-FR-HenriNeural", "label": "Henri (Edge, Pháp Nam)", "engine": "edge", "lang": "fr"},
+        {"key": "edge:fr-FR-YvetteNeural", "label": "Yvette (Edge, Pháp Nữ)", "engine": "edge", "lang": "fr"},
+        {"key": "edge:fr-FR-YvesNeural", "label": "Yves (Edge, Pháp Nam)", "engine": "edge", "lang": "fr"},
         # German
-        {"key": "edge:de-DE-KatjaNeural", "label": "Katja (Edge, Đức Nữ)", "engine": "edge", "lang": "de"},
-        {"key": "edge:de-DE-ConradNeural", "label": "Conrad (Edge, Đức Nam)", "engine": "edge", "lang": "de"},
+        {"key": "edge:de-DE-TanjaNeural", "label": "Tanja (Edge, Đức Nữ)", "engine": "edge", "lang": "de"},
+        {"key": "edge:de-DE-ChristophNeural", "label": "Christoph (Edge, Đức Nam)", "engine": "edge", "lang": "de"},
         # Spanish
         {"key": "edge:es-ES-ElviraNeural", "label": "Elvira (Edge, Tây Ban Nha Nữ)", "engine": "edge", "lang": "es"},
         {"key": "edge:es-ES-AlvaroNeural", "label": "Alvaro (Edge, Tây Ban Nha Nam)", "engine": "edge", "lang": "es"},
@@ -513,7 +634,7 @@ def _edge_voice_for_gender(gender: Optional[str]) -> str:
 
 
 def resolve_voice(voice_key: str, db=None) -> Dict[str, Any]:
-    vk = (voice_key or "").strip()
+    vk = normalize_edge_voice_key(voice_key)
     if vk.startswith("profile:") or vk.startswith("clone:"):
         raw_id = vk.split(":", 1)[1].strip()
         try:
@@ -653,6 +774,14 @@ def _clamp_speed(speed: Any) -> float:
     return max(0.5, min(2.0, val))
 
 
+def _clamp_expressiveness(value: Any) -> float:
+    try:
+        value = float(0.8 if value is None else value)
+    except (TypeError, ValueError):
+        return 0.8
+    return max(0.2, min(1.5, value)) if math.isfinite(value) else 0.8
+
+
 def _encode_wav_to_target(wav_path: Path, output_path: Path, speed: float = 1.0) -> bool:
     cmd = [FFMPEG_BIN, "-y", "-i", str(wav_path)]
     if abs(speed - 1.0) > 0.01:
@@ -665,8 +794,9 @@ def _encode_wav_to_target(wav_path: Path, output_path: Path, speed: float = 1.0)
     return res.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0
 
 
-async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, speed: float = 1.0) -> bool:
+async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, speed: float = 1.0, subtitle_path: Optional[Path] = None) -> bool:
     import edge_tts
+    from edge_tts.exceptions import NoAudioReceived
 
     chunks = chunk_text_for_tts(text, min_chars=250, max_chars=350)
     if not chunks:
@@ -682,18 +812,35 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
     with tempfile.TemporaryDirectory(prefix="inew_edge_tts_") as tmpdir:
         tmp_root = Path(tmpdir)
         chunk_files: List[Path] = []
+        boundary_events = []
+        audio_offset = 0
         for idx, chunk in enumerate(chunks):
             c_file = tmp_root / f"chunk_{idx:03d}.mp3"
+            metadata = tmp_root / f"chunk_{idx:03d}.jsonl" if subtitle_path else None
             c_timeout = max(25.0, len(chunk.split()) / 1.5 + 15.0)
             last_exc: Optional[Exception] = None
             for attempt in range(3):
                 try:
-                    comm = edge_tts.Communicate(chunk, edge_voice, rate=rate_str)
-                    await asyncio.wait_for(comm.save(str(c_file)), timeout=c_timeout)
+                    # Word timing is supported by the selected voice and also avoids
+                    # the intermittent empty SentenceBoundary response from Edge.
+                    # Each attempt starts clean; partial audio must never be reused.
+                    c_file.unlink(missing_ok=True)
+                    if metadata:
+                        metadata.unlink(missing_ok=True)
+                    comm = edge_tts.Communicate(chunk, edge_voice, rate=rate_str, boundary="WordBoundary")
+                    save = comm.save(str(c_file), str(metadata)) if metadata else comm.save(str(c_file))
+                    await asyncio.wait_for(save, timeout=c_timeout)
                     if c_file.is_file() and c_file.stat().st_size > 0:
                         last_exc = None
                         break
                     last_exc = RuntimeError(f"Edge TTS chunk {idx} produced empty file")
+                except NoAudioReceived as exc:
+                    last_exc = RuntimeError(
+                        f"Dịch vụ Edge chưa trả âm thanh cho đoạn {idx + 1}/{len(chunks)} "
+                        f"(giọng {edge_voice}) sau {attempt + 1}/3 lần thử. "
+                        "Nội dung và giọng đã chọn được giữ nguyên; có thể thử lại khi dịch vụ phục hồi."
+                    )
+                    logger.warning("Edge returned no audio for chunk %d, attempt %d/3", idx + 1, attempt + 1)
                 except ValueError:
                     raise
                 except Exception as exc:
@@ -705,11 +852,20 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
             if not c_file.is_file() or c_file.stat().st_size == 0:
                 raise RuntimeError(f"Edge TTS chunk {idx} failed or produced empty file")
             chunk_files.append(c_file)
+            if metadata:
+                for line in metadata.read_text(encoding="utf-8").splitlines():
+                    event = json.loads(line)
+                    if event["type"] == "WordBoundary":
+                        event["offset"] += audio_offset
+                        boundary_events.append(event)
+                from app.services.video_remixer import get_media_duration_seconds
+                chunk_duration = await asyncio.to_thread(get_media_duration_seconds, str(c_file))
+                audio_offset += round(chunk_duration * 10_000_000)
 
         if len(chunk_files) == 1 and not want_wav:
             shutil.copyfile(str(chunk_files[0]), str(output_path))
         elif len(chunk_files) == 1 and want_wav:
-            res = proc_run(
+            res = await asyncio.to_thread(proc_run,
                 [FFMPEG_BIN, "-y", "-i", str(chunk_files[0]), "-acodec", "pcm_s16le", "-ar", "24000", "-ac", "1", str(output_path)],
                 timeout=60.0,
             )
@@ -722,7 +878,7 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
                 encoding="utf-8",
             )
             if want_wav:
-                res = proc_run(
+                res = await asyncio.to_thread(proc_run,
                     [
                         FFMPEG_BIN, "-y", "-f", "concat", "-safe", "0",
                         "-i", str(concat_list),
@@ -734,7 +890,7 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
                 if res.returncode != 0:
                     return False
             else:
-                res = proc_run(
+                res = await asyncio.to_thread(proc_run,
                     [
                         FFMPEG_BIN, "-y", "-f", "concat", "-safe", "0",
                         "-i", str(concat_list),
@@ -744,7 +900,7 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
                     timeout=90.0,
                 )
                 if res.returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
-                    res2 = proc_run(
+                    res2 = await asyncio.to_thread(proc_run,
                         [
                             FFMPEG_BIN, "-y", "-f", "concat", "-safe", "0",
                             "-i", str(concat_list),
@@ -756,19 +912,38 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
                     if res2.returncode != 0:
                         return False
 
-    ok, _dur, reason = _verify_audio_file(output_path)
+    if subtitle_path:
+        if not boundary_events:
+            raise RuntimeError("Dịch vụ TTS không trả mốc thời gian phụ đề")
+        maker = edge_tts.SubMaker()
+        group = None
+        for event in boundary_events:
+            if group and (len(group["text"]) + len(event["text"]) > 42 or group["text"].endswith((".", "!", "?"))):
+                maker.feed(group)
+                group = None
+            if group is None:
+                group = dict(event)
+            else:
+                group["text"] += " " + event["text"]
+                group["duration"] = event["offset"] + event["duration"] - group["offset"]
+        if group:
+            maker.feed(group)
+        Path(subtitle_path).write_text(maker.get_srt(), encoding="utf-8")
+    ok, _dur, reason = await asyncio.to_thread(_verify_audio_file, output_path)
     if not ok:
         logger.warning(f"Edge TTS audio verification failed ({edge_voice}): {reason}")
         return False
     return True
 
 
-def _synthesize_vieneu_blocking(
+def _synthesize_vieneu_blocking_locked(
     text: str,
     preset_name: str,
     ref_audio: Optional[str],
     output_path: Path,
     speed: float = 1.0,
+    temperature: float = 0.8,
+    subtitle_path: Optional[Path] = None,
 ) -> bool:
     import numpy as np
     from vieneu import Vieneu
@@ -786,12 +961,16 @@ def _synthesize_vieneu_blocking(
         return False
 
     wav_parts = []
+    sample_counts = []
     for chunk in chunks:
-        wav = engine.infer(chunk, voice=preset_name, ref_audio=ref_audio, speed=speed)
+        wav = engine.infer(chunk, voice=preset_name, ref_audio=ref_audio, speed=speed,
+                           temperature=_clamp_expressiveness(temperature))
         arr = np.asarray(wav, dtype=np.float32)
-        if arr.size == 0 or float(np.max(np.abs(arr))) <= 1e-4:
+        if arr.size == 0 or not np.isfinite(arr).all() or float(np.max(np.abs(arr))) <= 1e-4:
             raise RuntimeError("VieNeu returned empty or silent waveform")
-        wav_parts.append(arr.reshape(-1))
+        segment = arr.reshape(-1)
+        wav_parts.append(segment)
+        sample_counts.append(int(segment.size))
 
     full_wav = np.concatenate(wav_parts) if len(wav_parts) > 1 else wav_parts[0]
     with tempfile.TemporaryDirectory(prefix="inew_vieneu_") as tmpdir:
@@ -804,15 +983,36 @@ def _synthesize_vieneu_blocking(
     if not ok:
         logger.warning(f"VieNeu audio verification failed: {reason}")
         return False
+    if subtitle_path:
+        sample_rate = int(getattr(engine, "sample_rate", 48000) or 0)
+        _write_measured_segment_srt(chunks, sample_counts, sample_rate, Path(subtitle_path))
     return True
 
 
-async def synthesize_to_file(
+def _synthesize_vieneu_blocking(
+    text: str,
+    preset_name: str,
+    ref_audio: Optional[str],
+    output_path: Path,
+    speed: float = 1.0,
+    temperature: float = 0.8,
+    subtitle_path: Optional[Path] = None,
+) -> bool:
+    """Serialize access to the shared VieNeu engine instance."""
+    with _vieneu_inference_lock:
+        return _synthesize_vieneu_blocking_locked(text, preset_name, ref_audio, output_path, speed, temperature,
+                                                   subtitle_path)
+
+
+async def _synthesize_to_file(
     text: str,
     voice_key: str,
     output_path: Path,
     speed: float = 1.0,
     expressiveness: float = 0.8,
+    allow_fallback: bool = True,
+    subtitle_path: Optional[Path] = None,
+    raise_on_error: bool = False,
 ) -> bool:
     if not (text or "").strip():
         logger.warning("synthesize_to_file called with empty text; rejecting.")
@@ -824,35 +1024,57 @@ async def synthesize_to_file(
     res = resolve_voice(voice_key)
 
     if res["type"] == "missing_profile":
-        logger.error(res.get("error") or f"Missing voice profile: {voice_key}")
+        error = res.get("error") or f"Missing voice profile: {voice_key}"
+        logger.error(error)
+        if raise_on_error:
+            raise RuntimeError(error)
         return False
 
     success = False
+    last_error = None
     if res["type"] == "edge":
         try:
-            success = await _synthesize_edge_audio(text, res["key"], output_path, speed=speed)
+            success = await _synthesize_edge_audio(text, res["key"], output_path, speed=speed, **({"subtitle_path": subtitle_path} if subtitle_path else {}))
         except Exception as e:
+            last_error = e
             logger.warning(f"Edge TTS synthesis failed for {voice_key}: {e}")
             success = False
     elif res["type"] in ("vieneu", "profile"):
         if vieneu_installed():
             try:
-                success = await asyncio.to_thread(
-                    _synthesize_vieneu_blocking,
+                # Keep ownership until the real inference thread has stopped,
+                # even when the managed job receives repeated cancellation.
+                from app.services.tasks import run_blocking
+                vieneu_args = (
                     text,
                     res.get("preset_name") or res.get("preset") or "Hải Đăng",
                     res.get("ref_audio"),
                     output_path,
                     speed,
+                    _clamp_expressiveness(expressiveness),
                 )
+                vieneu_kwargs = {"subtitle_path": subtitle_path} if subtitle_path else {}
+                success = await run_blocking(_synthesize_vieneu_blocking, *vieneu_args, **vieneu_kwargs)
+            except asyncio.CancelledError:
+                try:
+                    output_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
             except Exception as e:
-                logger.warning(f"VieNeu TTS unavailable/failed ({voice_key}): {e}; routing to Edge-TTS fallback.")
+                last_error = e
+                logger.warning("VieNeu TTS unavailable/failed (%s): %s%s", voice_key, e,
+                               "; routing to Edge-TTS fallback." if allow_fallback else "")
                 success = False
-        if not success:
+        else:
+            last_error = RuntimeError("Gói VieNeu chưa được cài đặt; chưa thể tạo giọng đã chọn.")
+        if not success and allow_fallback:
             fallback_edge = res.get("fallback_edge") or _edge_voice_for_gender(res.get("gender"))
             try:
-                success = await _synthesize_edge_audio(text, fallback_edge, output_path, speed=speed)
+                success = await _synthesize_edge_audio(text, fallback_edge, output_path, speed=speed,
+                                                       subtitle_path=subtitle_path)
             except Exception as e:
+                last_error = e
                 logger.warning(f"Edge TTS fallback failed for {voice_key} -> {fallback_edge}: {e}")
                 success = False
 
@@ -862,9 +1084,11 @@ async def synthesize_to_file(
                 output_path.unlink()
             except OSError:
                 pass
+        if raise_on_error:
+            raise RuntimeError(f"TTS {voice_key} thất bại: {last_error or 'không có dữ liệu âm thanh'}")
         return False
 
-    verified, _dur, reason = _verify_audio_file(output_path)
+    verified, _dur, reason = await asyncio.to_thread(_verify_audio_file, output_path)
     if not verified:
         logger.error(f"Audio verification failed for {voice_key} -> {output_path}: {reason}")
         try:
@@ -872,8 +1096,22 @@ async def synthesize_to_file(
                 output_path.unlink()
         except OSError:
             pass
+        if raise_on_error:
+            raise RuntimeError(f"Âm thanh của {voice_key} không hợp lệ: {reason}")
         return False
     return True
+
+
+async def synthesize_to_file(text: str, voice_key: str, output_path: Path, speed: float = 1.0,
+                             expressiveness: float = 0.8, allow_fallback: bool = True,
+                             subtitle_path: Optional[Path] = None, raise_on_error: bool = False) -> bool:
+    while not _tts_slots.acquire(blocking=False):
+        await asyncio.sleep(0.1)
+    try:
+        return await _synthesize_to_file(text, voice_key, output_path, speed, expressiveness,
+                                         allow_fallback, subtitle_path, raise_on_error)
+    finally:
+        _tts_slots.release()
 
 
 async def synthesize_voiceover_audio_async(text: str, voice_key: str, output_path: Path, speed: float = 1.0) -> bool:
@@ -889,12 +1127,13 @@ def start_job(
     speed: float = 1.0,
     expressiveness: float = 0.8,
 ) -> VoiceJob:
+    voice_key = normalize_edge_voice_key(voice_key)
+    max_chars = max(1, int(getattr(settings, "VOICE_MAX_TEXT_CHARS", 10000)))
+    if len(text or "") > max_chars:
+        raise ValueError(f"Văn bản vượt quá giới hạn {max_chars} ký tự.")
     res = resolve_voice(voice_key, db)
     clamped_speed = _clamp_speed(speed)
-    try:
-        clamped_expr = max(0.2, min(1.5, float(expressiveness if expressiveness is not None else 0.8)))
-    except (TypeError, ValueError):
-        clamped_expr = 0.8
+    clamped_expr = _clamp_expressiveness(expressiveness)
 
     job = VoiceJob(
         user_id=user_id,
@@ -912,7 +1151,9 @@ def start_job(
     db.refresh(job)
 
     from app.services.tasks import spawn
-    task = spawn(_run_job(job.id))
+    from app.services import job_registry
+    key = job_registry.register("voice", job.id, user_id, post_id, "Giọng đọc", "queued")
+    task = spawn(_run_job(job.id), job_key=key)
     if task and hasattr(task, "add_done_callback"):
         _job_tasks[job.id] = task
         task.add_done_callback(lambda _: _job_tasks.pop(job.id, None))
@@ -920,11 +1161,13 @@ def start_job(
 
 
 async def _run_job(job_id: int) -> None:
+    from app.services.tasks import run_blocking
+
     db = SessionLocal()
     t0 = time.monotonic()
     try:
         job = db.query(VoiceJob).filter_by(id=job_id).first()
-        if not job:
+        if not job or job.status not in ("pending", "processing", "queued", "running"):
             return
         job.status = "running"
         job.progress = 20
@@ -940,13 +1183,21 @@ async def _run_job(job_id: int) -> None:
             out_file,
             speed=job.speed or 1.0,
             expressiveness=job.expressiveness or 0.8,
+            allow_fallback=False,
+            raise_on_error=True,
         )
 
         elapsed = round(time.monotonic() - t0, 2)
-        ok_audio, dur, reason = _verify_audio_file(out_file) if success else (False, 0.0, "Synthesis returned False")
+        ok_audio, dur, reason = (
+            await run_blocking(_verify_audio_file, out_file)
+            if success else (False, 0.0, "Synthesis returned False")
+        )
 
+        db.expire_all()
         job = db.query(VoiceJob).filter_by(id=job_id).first()
-        if job:
+        if job and job.status == "cancelled":
+            out_file.unlink(missing_ok=True)
+        elif job:
             now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
             if ok_audio:
                 job.status = "done"
@@ -963,10 +1214,24 @@ async def _run_job(job_id: int) -> None:
                 job.finished_at = now_utc
                 job.error_message = reason or "Không thể tổng hợp giọng đọc"
             db.commit()
+    except asyncio.CancelledError:
+        db.rollback()
+        db.expire_all()
+        job = db.query(VoiceJob).filter_by(id=job_id).first()
+        if job:
+            from app.services import job_registry
+            state = job_registry.get(job_registry.job_key("voice", job_id))
+            job.status = "cancelled" if state and state["cancel_requested"] else "interrupted"
+            job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            job.error_message = "Đã dừng tổng hợp; cần kiểm tra trước khi tạo lại"
+            db.commit()
+        raise
     except Exception as e:
         logger.error(f"Error running voice job {job_id}: {e}")
+        db.rollback()
+        db.expire_all()
         j = db.query(VoiceJob).filter_by(id=job_id).first()
-        if j:
+        if j and j.status != "cancelled":
             j.status = "failed"
             j.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
             j.error_message = str(e)
@@ -974,25 +1239,36 @@ async def _run_job(job_id: int) -> None:
     finally:
         _job_progress.pop(job_id, None)
         _job_stages.pop(job_id, None)
+        from app.services import job_registry
+        db.expire_all()
+        final = db.query(VoiceJob).filter_by(id=job_id).first()
+        if final:
+            job_registry.observe(job_registry.job_key("voice", job_id), status=final.status,
+                                 progress=final.progress, error=final.error_message, output_path=final.output_path)
         db.close()
 
 
 def cancel_job(db, job_id: int) -> bool:
-    task = _job_tasks.get(job_id)
-    if task and not task.done():
-        task.cancel()
     job = db.query(VoiceJob).filter_by(id=job_id).first()
     if job and job.status in ("pending", "processing", "queued", "running"):
-        job.status = "cancelled"
-        job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        db.commit()
+        from app.services import job_registry
+        from app.services.tasks import cancel_local
+        key = job_registry.job_key("voice", job_id)
+        try:
+            job_registry.request_cancel(key)
+        except job_registry.JobConflict:
+            return False
+        cancel_local(key)
         return True
     return False
 
 
 def recover_stale_jobs(db) -> None:
+    from app.services import job_registry
     stale = db.query(VoiceJob).filter(VoiceJob.status.in_(["pending", "processing", "queued", "running"])).all()
     for j in stale:
+        if not job_registry.interrupted(job_registry.job_key("voice", j.id)):
+            continue
         j.status = "failed"
         j.error_message = "Tiến trình bị gián đoạn do khởi động lại hệ thống"
     db.commit()
@@ -1004,22 +1280,47 @@ async def render_preview(
     speed: float = 1.0,
     expressiveness: float = 0.8,
 ) -> Optional[Path]:
-    snippet = (text or "").strip()[:240]
-    if not snippet:
+    """Render or reuse a preview using the stable voice/text cache key."""
+    if not (text or "").strip():
         return None
+
+    voice_key = normalize_edge_voice_key(voice_key)
+    snippet = text[:VOICE_PREVIEW_MAX_CHARS]
     speed = _clamp_speed(speed)
-    h = hashlib.sha256(f"{voice_key}:{speed:.2f}:{expressiveness:.2f}:{snippet}".encode("utf-8")).hexdigest()[:16]
-    prev_file = _voices_dir() / f"preview_{h}.mp3"
-    if prev_file.exists():
-        ok, _dur, _reason = _verify_audio_file(prev_file)
-        if ok:
+    expressiveness = _clamp_expressiveness(expressiveness)
+    cache_identity = json.dumps(
+        ["strict-voice-v3-variation", voice_key, snippet, round(speed, 3), round(float(expressiveness), 3)],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    fingerprint = hashlib.sha256(cache_identity.encode("utf-8")).hexdigest()[:16]
+    prev_file = _voices_dir() / f"preview_{fingerprint}.mp3"
+    if prev_file.is_file():
+        valid, _duration, _reason = await asyncio.to_thread(_verify_audio_file, prev_file)
+        if valid:
             return prev_file
-    ok = await synthesize_to_file(snippet, voice_key, prev_file, speed=speed, expressiveness=expressiveness)
-    if ok:
-        verified, _dur, _reason = _verify_audio_file(prev_file)
-        if verified:
+
+    # Publish complete audio atomically: concurrent previews must never read a
+    # partly written MP3 or delete another request's output during validation.
+    descriptor, temporary_name = tempfile.mkstemp(prefix="preview_pending_", suffix=".mp3", dir=prev_file.parent)
+    os.close(descriptor)
+    temporary_file = Path(temporary_name)
+    try:
+        ok = await synthesize_to_file(
+            snippet,
+            voice_key,
+            temporary_file,
+            speed=speed,
+            expressiveness=expressiveness,
+            allow_fallback=False,
+            raise_on_error=True,
+        )
+        if ok and temporary_file.is_file():
+            os.replace(temporary_file, prev_file)
             return prev_file
-    return None
+        return None
+    finally:
+        temporary_file.unlink(missing_ok=True)
 
 
 def create_profile(
@@ -1032,24 +1333,51 @@ def create_profile(
     speaker_name: Optional[str] = None,
     gender: str = "female",
     consent_note: Optional[str] = None,
+    description: Optional[str] = None,
 ) -> VoiceProfile:
+    max_upload_bytes = max(0, int(getattr(settings, "VOICE_REF_MAX_UPLOAD_MB", 100))) * 1024 * 1024
+    if len(ref_audio_bytes) > max_upload_bytes:
+        raise VoiceProfileValidationError("Tệp mẫu giọng vượt quá giới hạn dung lượng.")
+    display_name = (name or "").strip()
+    display_speaker = (speaker_name or name or "").strip()
+    if not display_name or not display_speaker:
+        raise VoiceProfileValidationError("Hãy nhập tên giọng và tên người nói.")
+
     vdir = _voices_dir()
     safe_base = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename or "sample.wav").name) or "sample.wav"
     audio_path = vdir / f"profile_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{safe_base}"
     with open(audio_path, "wb") as f:
         f.write(ref_audio_bytes)
 
-    ref_seconds = round(_probe_audio_duration(audio_path), 2)
-    norm_gender = (gender or "female").strip().lower()
+    probed_seconds = _probe_audio_duration(audio_path)
+    min_seconds = float(getattr(settings, "VOICE_REF_MIN_SECONDS", 3))
+    max_seconds = float(getattr(settings, "VOICE_REF_MAX_SECONDS", 30))
+    if not min_seconds <= probed_seconds <= max_seconds:
+        try:
+            audio_path.unlink()
+        except OSError:
+            pass
+        if probed_seconds <= 0:
+            raise VoiceProfileValidationError("Không đọc được âm thanh trong tệp mẫu.")
+        raise VoiceProfileValidationError(
+            f"Mẫu giọng phải dài từ {min_seconds:g} đến {max_seconds:g} giây."
+        )
+    ref_seconds = round(probed_seconds, 2)
+    valid_audio, _duration, reason = _verify_audio_file(audio_path)
+    if not valid_audio:
+        raise VoiceProfileValidationError("Mẫu giọng không có âm thanh rõ hoặc tệp bị hỏng. Hãy chọn bản ghi có tiếng nói.")
+    norm_gender = ("female" if gender is None else gender).strip().lower()
     if norm_gender not in ("male", "female", ""):
         norm_gender = "female"
 
     p = VoiceProfile(
-        speaker_name=(speaker_name or name).strip(),
-        gender=norm_gender or "female",
+        name=display_name,
+        speaker_name=display_speaker,
+        gender=norm_gender,
         reference_path=str(audio_path),
         reference_seconds=ref_seconds,
         consent_note=consent_note,
+        description=(description or "").strip()[:512] or None,
         is_shared=is_shared,
         created_by_id=user_id,
     )
@@ -1088,6 +1416,7 @@ def update_profile(
     name: str,
     is_shared: bool,
     gender: Optional[str] = None,
+    description: Optional[str] = None,
 ) -> Optional[VoiceProfile]:
     p = db.query(VoiceProfile).filter_by(id=profile_id).first()
     if not p:
@@ -1095,7 +1424,9 @@ def update_profile(
     p.name = name
     p.is_shared = is_shared
     if gender is not None and gender.strip().lower() in ("male", "female", ""):
-        p.gender = gender.strip().lower() or "female"
+        p.gender = gender.strip().lower()
+    if description is not None:
+        p.description = description.strip()[:512] or None
     db.commit()
     db.refresh(p)
     return p
@@ -1107,6 +1438,7 @@ def profile_dict(p: VoiceProfile) -> Dict[str, Any]:
         "name": p.name,
         "speaker_name": p.speaker_name,
         "gender": p.gender,
+        "description": p.description,
         "ref_audio_path": p.ref_audio_path,
         "reference_path": p.reference_path,
         "reference_seconds": p.reference_seconds,
@@ -1120,11 +1452,14 @@ def profile_dict(p: VoiceProfile) -> Dict[str, Any]:
 
 
 def job_dict(j: VoiceJob) -> Dict[str, Any]:
-    pct = _job_progress.get(j.id, j.progress or (100 if j.status == "done" else 0))
-    stage = _job_stages.get(j.id) or (
+    terminal = j.status in ("done", "failed", "cancelled", "interrupted")
+    pct = (100 if j.status == "done" else 0) if terminal else _job_progress.get(j.id, j.progress or 0)
+    stage = (None if terminal else _job_stages.get(j.id)) or (
         "Hoàn tất" if j.status == "done" else (
             "Thất bại" if j.status == "failed" else (
-                "Đã hủy" if j.status == "cancelled" else "Đang tổng hợp"
+                "Đã hủy" if j.status == "cancelled" else (
+                    "Đã gián đoạn" if j.status == "interrupted" else "Đang tổng hợp"
+                )
             )
         )
     )
@@ -1151,22 +1486,16 @@ def job_dict(j: VoiceJob) -> Dict[str, Any]:
 
 
 def recover_pending_voice_jobs() -> int:
-    """Recover any orphaned voice jobs in 'pending'/'queued'/'processing'/'running' status after system restart."""
-    from app.services.tasks import spawn
-
-    db = SessionLocal()
+    """Do not repeat a paid synthesis or reset work owned by another process."""
+    from app.services import job_registry
+    job_registry.recover_dead_owners()
     recovered = 0
-    try:
-        orphaned = db.query(VoiceJob).filter(VoiceJob.status.in_(["pending", "processing", "queued", "running"])).all()
-        for j in orphaned:
-            j.status = "queued"
-            db.commit()
-            spawn(_run_job(j.id))
-            recovered += 1
-        if recovered:
-            logger.info(f"Recovered and resumed {recovered} orphaned voice synthesis jobs.")
-    except Exception as e:
-        logger.warning(f"Voice job recovery skipped: {e}")
-    finally:
-        db.close()
+    with SessionLocal() as db:
+        for job in db.query(VoiceJob).filter(VoiceJob.status.in_(["pending", "processing", "queued", "running"])).all():
+            if job_registry.interrupted(job_registry.job_key("voice", job.id)):
+                job.status = "interrupted"
+                job.error_message = "Tiến trình đã dừng; kiểm tra rồi tạo lại giọng với cài đặt đã lưu"
+                job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                recovered += 1
+        db.commit()
     return recovered

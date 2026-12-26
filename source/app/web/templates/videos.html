@@ -9,7 +9,19 @@
 {%- endmacro %}
 
 {% block content %}
-<div class="space-y-5">
+<style>
+    .library-tools { display:flex; flex-wrap:wrap; gap:.65rem; align-items:center; }
+    .library-delete { color:#be123c; border:1px solid #fda4af; border-radius:.65rem; padding:.45rem .7rem; font-size:12px; font-weight:600; }
+    .library-delete:disabled { opacity:.4; cursor:not-allowed; }
+    .library-select { display:flex; align-items:center; gap:.45rem; font-size:12px; }
+    .library-card-head { display:flex; justify-content:space-between; align-items:center; padding:.6rem .75rem; }
+    .library-card-head input, .library-select input { width:16px; height:16px; accent-color:#007aff; }
+    .library-error { color:#e11d48; font-size:12px; text-align:center; padding:1rem; }
+    .library-notice { border:1px solid #d9d9de; border-radius:12px; padding:.8rem; font-size:13px; }
+    .library-notice[hidden], .library-error[hidden], #video-library video[hidden] { display:none; }
+    .library-selected { outline:2px solid #007aff; outline-offset:2px; }
+</style>
+<div class="space-y-5" id="video-library" data-tab="{{ tab }}" data-total="{{ library_total }}">
     <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
             <h1 class="text-2xl font-bold tracking-tight text-[#1C1C1E]">Kho Video</h1>
@@ -40,21 +52,47 @@
             <option value="downloaded" {{ 'selected' if state == 'downloaded' else '' }}>Đã có trên máy chủ</option>
             <option value="pending" {{ 'selected' if state == 'pending' else '' }}>Chưa tải (quá lớn / lỗi)</option>
         </select>
+        {% else %}
+        <select name="state" aria-label="Trạng thái video" class="px-2.5 py-2 rounded-xl bg-white border border-[#D9D9DE] text-[#1C1C1E]">
+            <option value="all" {{ 'selected' if state == 'all' else '' }}>Mọi trạng thái</option>
+            <option value="ready" {{ 'selected' if state == 'ready' else '' }}>Đã tạo</option>
+            <option value="failed" {{ 'selected' if state == 'failed' else '' }}>Bị lỗi</option>
+            <option value="processing" {{ 'selected' if state == 'processing' else '' }}>Đang dựng / chờ dựng</option>
+        </select>
         {% endif %}
         <button type="submit" class="px-4 py-2 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA] text-[#1C1C1E] font-semibold">Lọc</button>
         <span class="text-[#8A8A8E] ml-auto">{{ total }} mục</span>
     </form>
 
+    <div id="library-notice" class="library-notice" role="status" aria-live="polite" hidden></div>
+    {% if can_edit %}
+    <div class="glass-panel p-3 rounded-2xl space-y-2">
+        <div class="library-tools">
+            <label class="library-select"><input type="checkbox" id="library-select-all" aria-label="Chọn tất cả mục trên trang"> Chọn trang này</label>
+            <span id="library-selection-count" class="text-xs text-[#8A8A8E]">Đã chọn 0 mục</span>
+            <button type="button" id="library-delete-selected" class="library-delete" disabled>Xóa mục đã chọn</button>
+            <button type="button" id="library-delete-all" class="library-delete" {{ 'disabled' if not library_total else '' }}>{{ 'Xóa toàn bộ video đã tạo' if tab == 'generated' else 'Xóa toàn bộ media nguồn' }} ({{ library_total }})</button>
+        </div>
+        <p class="text-xs text-[#8A8A8E]">Xóa toàn bộ áp dụng cho mọi trang trong tab này, kể cả mục nằm ngoài bộ lọc. Mục đang dựng hoặc đang đăng sẽ được giữ lại. Bài viết gốc và tab còn lại được giữ nguyên.</p>
+    </div>
+    {% endif %}
+
     {% if tab != 'generated' %}
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {% for m in items %}
         {% set post = m.raw_post %}
-        {% set ready = m.file_path and m.file_path != pending_marker and not m.file_path.startswith('http') %}
-        <div class="glass-panel rounded-2xl overflow-hidden flex flex-col">
+        {% set post_available = post and not post.deleted_at %}
+        {% set ready = m.local_media_available %}
+        <div class="glass-panel rounded-2xl overflow-hidden flex flex-col" data-library-card>
+            {% if can_edit %}<div class="library-card-head">
+                <label class="library-select"><input type="checkbox" data-library-item value="{{ m.id }}" aria-label="Chọn media {{ m.id }}"> Chọn</label>
+                <button type="button" class="library-delete" data-delete-item="{{ m.id }}">Xóa</button>
+            </div>{% endif %}
             <div class="bg-black aspect-video flex items-center justify-center">
                 {% if ready and m.media_type == 'video' %}
-                <video controls preload="none" playsinline class="w-full h-full object-contain"
+                <video controls preload="metadata" playsinline class="w-full h-full object-contain" data-library-preview
                     src="/media/download?path={{ m.file_path | urlencode }}"></video>
+                <span class="library-error" hidden>Không phát được video. Hãy tải về để kiểm tra tệp hoặc tải lại từ nguồn.</span>
                 {% elif ready and m.media_type == 'photo' %}
                 <img loading="lazy" class="w-full h-full object-contain" src="/media/download?path={{ m.file_path | urlencode }}" alt="">
                 {% else %}
@@ -67,19 +105,23 @@
                     <span>{{ ((m.file_size or 0) / 1048576) | round(1) }} MB{% if m.duration %} · {{ m.duration }}s{% endif %}</span>
                 </div>
                 <div class="text-xs text-[#3C3C43] font-semibold truncate">{{ post.source.title if post and post.source else 'Nguồn' }}</div>
-                <a href="/posts/{{ m.raw_post_id }}" class="text-[11px] text-[#8A8A8E] line-clamp-2 hover:text-[#1C1C1E]">{{ (post.original_text or '(không có chữ)')[:140] if post else '' }}</a>
+                {% if post_available %}
+                <a href="/posts/{{ m.raw_post_id }}" class="text-[11px] text-[#8A8A8E] line-clamp-2 hover:text-[#1C1C1E]">{{ (post.original_text or '(không có chữ)')[:140] }}</a>
+                {% else %}
+                <span class="text-[11px] text-[#8A8A8E]">Bài viết gốc không còn tồn tại</span>
+                {% endif %}
                 <div class="text-[10px] text-[#AEAEB2]">{{ post.created_at.strftime('%H:%M %d/%m/%Y') if post else '' }}</div>
                 <div class="mt-auto flex flex-wrap gap-1.5 pt-1">
                     {% if ready %}
                     <a href="/media/download?path={{ m.file_path | urlencode }}&download=1"
                         class="flex-1 text-center px-2 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold">⬇️ Tải về máy</a>
-                    {% elif can_edit %}
+                    {% elif can_edit and post_available %}
                     <button type="button" onclick="downloadFromSource({{ m.id }}, {{ m.raw_post_id }}, {{ 'true' if post and post.source and post.source.source_type == 'telegram' else 'false' }}, this)"
                         class="flex-1 px-2 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 text-white text-[11px] font-semibold">⬇️ Tải từ nguồn về server</button>
                     {% else %}
                     <span class="flex-1 text-center text-[11px] text-amber-700 py-1.5">Chưa tải</span>
                     {% endif %}
-                    {% if can_edit %}
+                    {% if can_edit and post_available %}
                     <button type="button" onclick="createVideo({{ m.raw_post_id }}, this)"
                         class="px-2 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-[11px] font-semibold">🎬 Tạo video</button>
                     {% endif %}
@@ -97,13 +139,20 @@
     {% else %}
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {% for v in generated %}
-        <div class="glass-panel rounded-2xl overflow-hidden flex flex-col">
+        <div class="glass-panel rounded-2xl overflow-hidden flex flex-col" data-library-card>
+            {% if can_edit %}<div class="library-card-head">
+                <label class="library-select"><input type="checkbox" data-library-item value="{{ v.id }}" aria-label="Chọn video {{ v.id }}" {{ 'disabled' if v.status in ('pending', 'queued', 'processing', 'running', 'rendering') else '' }}> Chọn</label>
+                <button type="button" class="library-delete" data-delete-item="{{ v.id }}" {{ 'disabled' if v.status in ('pending', 'queued', 'processing', 'running', 'rendering') else '' }}>Xóa</button>
+            </div>{% endif %}
             <div class="bg-black aspect-[9/16] max-h-80 flex items-center justify-center">
-                {% if v.status == 'ready' and v.file_path %}
-                <video controls preload="none" playsinline class="w-full h-full object-contain"
+                {% if v.status == 'ready' and v.local_media_available %}
+                <video controls preload="metadata" playsinline class="w-full h-full object-contain" data-library-preview
                     src="/media/download?path={{ v.file_path | urlencode }}"></video>
-                {% elif v.status == 'processing' %}
+                <span class="library-error" hidden>Không phát được video. Hãy tải về để kiểm tra tệp hoặc dựng lại trong mục Sửa.</span>
+                {% elif v.status in ('pending', 'queued', 'processing', 'running', 'rendering') %}
                 <span class="text-xs text-amber-700 animate-pulse">⚙️ Đang dựng...</span>
+                {% elif v.status == 'ready' %}
+                <span class="text-xs text-rose-700 px-3 text-center">✗ Tệp video đầu ra không còn tồn tại trên máy chủ</span>
                 {% else %}
                 <span class="text-xs text-rose-700 px-3 text-center">✗ {{ v.error_message or 'Lỗi tạo video' }}</span>
                 {% endif %}
@@ -115,13 +164,17 @@
                 </div>
                 <div class="text-xs font-bold text-[#1C1C1E] line-clamp-2">{{ v.hook_title or '(chưa có tít)' }}</div>
                 <div class="text-[11px] text-[#8A8A8E] truncate">{{ v.raw_post.source.title if v.raw_post and v.raw_post.source else '' }}</div>
-                <div class="mt-auto flex gap-1.5 pt-1">
-                    {% if v.status == 'ready' and v.file_path %}
+                <div class="mt-auto flex flex-wrap gap-1.5 pt-1">
+                    {% if v.status == 'ready' and v.local_media_available %}
                     <a href="/media/download?path={{ v.file_path | urlencode }}&download=1"
                         class="flex-1 text-center px-2 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold">⬇️ Tải về</a>
                     {% endif %}
-                    <a href="/editor/video?post_id={{ v.raw_post_id }}" class="px-2 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-600 text-white text-[11px] font-semibold">✂️ Sửa</a>
-                    <a href="/posts/{{ v.raw_post_id }}" class="px-2 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] text-[#3C3C43] text-[11px]">Duyệt ›</a>
+                    {% if v.raw_post and not v.raw_post.deleted_at %}
+                    {% if can_edit %}<a href="/editor/video?post_id={{ v.raw_post_id }}{% if v.status == 'ready' and v.local_media_available %}&amp;video_id={{ v.id }}{% endif %}" class="px-2 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-600 text-white text-[11px] font-semibold">✂️ Sửa</a>{% endif %}
+                    <a href="/posts/{{ v.raw_post_id }}{% if v.status == 'ready' and v.local_media_available %}?video_id={{ v.id }}{% endif %}" class="px-2 py-1.5 rounded-lg bg-[#EFEFF4] border border-[#D9D9DE] text-[#3C3C43] text-[11px]">Duyệt ›</a>
+                    {% else %}
+                    <span class="text-[11px] text-[#8A8A8E] py-1.5">Bài viết gốc không còn tồn tại</span>
+                    {% endif %}
                 </div>
             </div>
         </div>
@@ -133,6 +186,7 @@
 
     <div class="flex justify-between text-xs">
         {% if page > 1 %}<a href="{{ qs({'page': page - 1}) }}" class="px-3 py-2 rounded-xl bg-white border border-[#D9D9DE]">‹ Trang trước</a>{% else %}<span></span>{% endif %}
+        <span class="text-[#8A8A8E]">Trang {{ page }} / {{ total_pages }}</span>
         {% if has_next %}<a href="{{ qs({'page': page + 1}) }}" class="px-3 py-2 rounded-xl bg-white border border-[#D9D9DE]">Trang sau ›</a>{% endif %}
     </div>
 </div>
@@ -154,8 +208,8 @@ async function downloadFromSource(itemId, postId, isTelegram, btn) {
         const data = isTelegram
             ? await postJson('/api/media/' + itemId + '/download-from-source', {})
             : await postJson('/api/fetch-original-media', {post_id: postId});
-        if (data.success || data.ok) location.reload();
-        else alert('Không tải được: ' + (data.error || data.message || 'Lỗi không xác định'));
+        if (data.success) location.reload();
+        else alert('Không tải được: ' + (data.error || data.message));
     } catch (e) {
         alert('Lỗi kết nối máy chủ: ' + e);
     } finally {
@@ -171,8 +225,8 @@ async function createVideo(postId, btn) {
     btn.innerText = '⚙️ Đang dựng...';
     try {
         const data = await postJson('/api/remix-video', {post_id: postId});
-        if (data.success || data.ok) location.href = '/videos?tab=generated';
-        else alert('Lỗi tạo video: ' + (data.error || 'Lỗi không xác định'));
+        if (data.success) location.href = '/videos?tab=generated';
+        else alert('Lỗi tạo video: ' + data.error);
     } catch (e) {
         alert('Lỗi kết nối máy chủ: ' + e);
     } finally {
@@ -181,4 +235,5 @@ async function createVideo(postId, btn) {
     }
 }
 </script>
+<script src="/static/js/video_library.js?v=1.0.6-library-1" defer></script>
 {% endblock %}

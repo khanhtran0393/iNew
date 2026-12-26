@@ -16,10 +16,13 @@ import os
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 import io
+import json
 import time
 import asyncio
 import tempfile
 import shutil
+import subprocess
+import uuid
 import unittest
 from pathlib import Path
 from unittest.mock import patch, AsyncMock, MagicMock, PropertyMock
@@ -61,11 +64,19 @@ import app.services.outbox_dispatcher as outbox_dispatcher
 class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
+        cls._original_data_root = settings.DATA_ROOT_PATH
+        cls._temporary_data_root_context = tempfile.TemporaryDirectory(prefix="inew_m2_data_")
+        cls._temporary_data_root = Path(cls._temporary_data_root_context.name)
+        settings.DATA_ROOT_PATH = cls._temporary_data_root
         cls.harness = IsolatedDatabaseHarness()
 
     @classmethod
     def tearDownClass(cls):
-        cls.harness.teardown()
+        try:
+            cls.harness.teardown()
+        finally:
+            settings.DATA_ROOT_PATH = cls._original_data_root
+            cls._temporary_data_root_context.cleanup()
 
     def setUp(self):
         self.db = self.harness.get_session()
@@ -83,8 +94,8 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
         post = RawPost(
             title="Bài viết kiểm thử nhận tin đồng thời",
             original_text="Nội dung kiểm thử tính nguyên tử khi nhiều biên tập viên cùng nhận.",
-            status=RawPostStatus.READY.value,
-            workflow_status=WorkflowStatus.PENDING.value,
+            status=RawPostStatus.NEW.value,
+            workflow_status=WorkflowStatus.NEW.value,
             assigned_to=None
         )
         self.db.add(post)
@@ -110,9 +121,9 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
         p_after2 = self.db.query(RawPost).filter_by(id=post_id).first()
         self.assertEqual(p_after2.assigned_to, 1, "Bài viết vẫn phải thuộc về User 1.")
 
-        # User 1 nhận lại bài của chính mình -> thành công (idempotent)
+        # A second claim after the post has entered editing is rejected.
         ok1_again = editorial_workflow.claim_post_atomic(post_id=post_id, user_id=1)
-        self.assertTrue(ok1_again, "User 1 nhận lại bài của mình phải thành công.")
+        self.assertFalse(ok1_again, "Bài đã chuyển sang editing thì không còn nhận qua claim endpoint.")
 
         # Bài không tồn tại -> False
         ok_none = editorial_workflow.claim_post_atomic(post_id=999999, user_id=1)
@@ -350,9 +361,7 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
 
     async def test_f9_synthesize_to_file_rejects_silent_audio_masking(self):
         """F9: Khi TTS thất bại, hàm trả về False và KHÔNG âm thầm tạo file câm anullsrc lừa dối."""
-        out_p = Path(tempfile.gettempdir()) / "test_tts_fail.mp3"
-        if out_p.exists():
-            out_p.unlink()
+        out_p = settings.outputs_dir / f"test_tts_fail_{uuid.uuid4().hex}.mp3"
 
         # Giả lập Edge TTS và fallback đều ném ngoại lệ
         with patch("edge_tts.Communicate", side_effect=RuntimeError("WebSocket TTS Connection Dropped")):
@@ -360,23 +369,29 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(ok, "Khi TTS lỗi hoàn toàn, synthesize_to_file phải trả về False.")
             # File không được tồn tại hoặc 0 bytes
             self.assertFalse(out_p.exists() and out_p.stat().st_size > 0, "Không được âm thầm sinh file im lặng.")
+        out_p.unlink(missing_ok=True)
 
     async def test_f9_render_preview_deterministic_sha256_hash(self):
         """F9: render_preview dùng hàm băm sha256 bất biến, tái sử dụng file preview qua các lần khởi động."""
         text = "Thử nghiệm nghe trước giọng đọc Hoài My"
         voice = "edge:vi-VN-HoaiMyNeural"
         import hashlib
-        expected_h = hashlib.sha256(f"{voice}:{text}".encode("utf-8")).hexdigest()[:16]
-        expected_file = voice_studio.VOICES_DIR / f"preview_{expected_h}.mp3"
+        cache_identity = json.dumps(
+            ["strict-voice-v3-variation", voice_studio.normalize_edge_voice_key(voice),
+             text[:voice_studio.VOICE_PREVIEW_MAX_CHARS], 1.0, 0.8],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        expected_h = hashlib.sha256(cache_identity.encode("utf-8")).hexdigest()[:16]
+        expected_file = settings.voices_dir / f"preview_{expected_h}.mp3"
 
-        # Tạo file trước
-        expected_file.write_bytes(b"dummy_mp3_data_12345")
+        # Reuse a valid local audio asset so the real cache validation runs.
+        shutil.copy2(ROOT_DIR / "data" / "voices" / "test_synth.mp3", expected_file)
         try:
             prev = await voice_studio.render_preview(voice, text)
             self.assertEqual(prev, expected_file, "Phải tìm thấy file preview đã lưu bằng sha256 hash.")
         finally:
-            if expected_file.exists():
-                expected_file.unlink()
+            expected_file.unlink(missing_ok=True)
 
     # =========================================================================
     # F10: Video Producer Subprocess & Resource Cleanup
@@ -415,7 +430,10 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
         concat_list.write_text("dummy list")
 
         async def fake_synthesize(*args, **kwargs):
-            (out_dir / f"voice_{post_id}.mp3").write_bytes(b"dummy audio")
+            shutil.copy2(
+                ROOT_DIR / "data" / "voices" / "test_synth.mp3",
+                Path(args[2]),
+            )
             return True
 
         with patch.object(type(video_producer.settings), "final_outputs_dir", new_callable=PropertyMock, return_value=temp_outputs), \
@@ -468,17 +486,27 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
         self.db.refresh(post)
 
-        t_yt = PublishTarget(platform="youtube", name="YouTube Shorts", target_id="yt-1", is_active=True)
-        t_tt = PublishTarget(platform="tiktok", name="TikTok Channel", target_id="tt-1", is_active=True)
-        t_zl = PublishTarget(platform="zalo", name="Zalo OA", target_id="zl-1", is_active=True)
+        manual_config = json.dumps({"publish_mode": "manual"})
+        t_yt = PublishTarget(platform="youtube", name="YouTube Shorts", target_id="yt-1", extra_config=manual_config, is_active=True)
+        t_tt = PublishTarget(platform="tiktok", name="TikTok Channel", target_id="tt-1", extra_config=manual_config, is_active=True)
+        t_zl = PublishTarget(platform="zalo", name="Zalo OA", target_id="zl-1", extra_config=manual_config, is_active=True)
         self.db.add_all([t_yt, t_tt, t_zl])
         self.db.commit()
         self.db.refresh(t_yt)
         self.db.refresh(t_tt)
         self.db.refresh(t_zl)
 
-        fake_video = Path(tempfile.gettempdir()) / "test_fake_video.mp4"
-        fake_video.write_bytes(b"dummy mp4")
+        fake_video = settings.outputs_dir / f"manual_ready_{uuid.uuid4().hex}.mp4"
+        subprocess.run(
+            [proc.FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+             "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(fake_video)],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        post.status = RawPostStatus.NEW.value
+        post.workflow_status = WorkflowStatus.APPROVED.value
+        self.db.commit()
 
         try:
             results = await multi_platform_publisher.dispatch_video_to_targets(
@@ -487,17 +515,16 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
                 video_path=str(fake_video)
             )
             for r in results:
-                self.assertTrue(r["ok"])
+                self.assertFalse(r["ok"], "Preparing a manual upload is not confirmed external publication")
                 self.assertEqual(r.get("status"), "manual_ready")
                 self.assertIn("thủ công", r.get("message", "").lower())
 
             logs = self.db.query(PublishLog).filter_by(raw_post_id=post.id).all()
             for l in logs:
                 self.assertEqual(l.status, "manual_ready")
-                self.assertIn("manual_pack", l.platform_post_id)
+                self.assertIsNone(l.platform_post_id, "Manual preparation must not invent an external post ID")
         finally:
-            if fake_video.exists():
-                fake_video.unlink()
+            fake_video.unlink(missing_ok=True)
 
     async def test_f11_outbox_dispatcher_retry_exponential_backoff(self):
         """F11: dispatch_pending_outbox tăng retry_count, tính toán backoff và chỉ đánh dấu failed khi vượt quá 3 lần."""
@@ -535,6 +562,8 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
 
             # Giả lập thời gian backoff đã trôi qua (KHÔNG can thiệp sửa status="pending" thủ công!)
             outbox_dispatcher._RETRY_SCHEDULE[nid] = time.time() - 1
+            n_chk1.next_attempt_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
+            self.db.commit()
             sent_retry = await outbox_dispatcher.dispatch_pending_outbox(check_backoff=True)
             self.assertEqual(sent_retry, 0, "Retry lần 2 vẫn lỗi thì sent=0.")
             self.db.expire_all()
@@ -544,6 +573,8 @@ class TestMilestone2EditorialVideo(unittest.IsolatedAsyncioTestCase):
 
             # Giả lập tiếp tục lỗi lần 3 để kiểm tra vượt quá max_retries (3 lần)
             outbox_dispatcher._RETRY_SCHEDULE[nid] = time.time() - 1
+            n_chk2.next_attempt_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
+            self.db.commit()
             await outbox_dispatcher.dispatch_pending_outbox(check_backoff=True)
             self.db.expire_all()
             n_chk3 = self.db.query(OutboxNotification).filter_by(id=nid).first()

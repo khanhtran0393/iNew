@@ -69,8 +69,7 @@ source/
 ├── .env.example                  # File mẫu biến môi trường
 ├── main.py                       # Python entry point độc lập
 ├── requirements.txt              # Danh sách thư viện phụ thuộc chuẩn hóa
-├── run_app.bat                   # Script khởi chạy Windows 1-Click
-└── start_app.py                  # Python supervisor & PID manager
+└── start_app.py                  # Khởi chạy bản source bằng Python
 ```
 
 ---
@@ -87,12 +86,12 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-### Bước 3: Khởi Chạy Ứng Dụng (1-Click)
-- Nhấp đúp vào file `run_app.bat` hoặc chạy lệnh:
+### Bước 3: Khởi Chạy Ứng Dụng
+- Với bản Windows đã cài, mở `iNew.exe` trong thư mục cài đặt. Khi chạy từ source, dùng lệnh:
 ```bash
 python start_app.py
 ```
-Ứng dụng sẽ tự động khởi động máy chủ Web tại `http://localhost:8000` và mở trình duyệt.
+Mặc định ứng dụng mở tại `http://localhost:8000`. Có thể đặt `INEW_PORT` (ưu tiên) hoặc `PORT` để chọn cổng khác; launcher và backend dùng chung giá trị này.
 
 - **Tài khoản quản trị mặc định:**
   - Tên đăng nhập: `admin`

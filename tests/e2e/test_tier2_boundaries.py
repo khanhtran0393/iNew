@@ -40,18 +40,24 @@ from e2e_harness import (  # noqa: E402
 RETIRED_DEFAULT_SECRET_KEY = "ak-news-super-secret-key-change-in-production-2026"
 
 
-def _seed_post_in_db(db_path: Path, title: str, original_text: str) -> int:
+def _seed_post_in_db(
+    db_path: Path,
+    title: str,
+    original_text: str,
+    status: str = "new",
+    workflow_status: str = "claimed",
+) -> int:
     """Insert a RawPost into an isolated SQLite DB via ORM and return its id."""
     with tempfile.TemporaryDirectory(prefix="inew_t2_seed_") as td:
         res = run_isolated_json(
             snippet=(
                 "import json\n"
                 "from app.database import SessionLocal\n"
-                "from app.models import RawPost, RawPostStatus, WorkflowStatus\n"
+                "from app.models import RawPost\n"
                 "db = SessionLocal()\n"
                 "try:\n"
                 f"    p = RawPost(title={title!r}, original_text={original_text!r}, "
-                "status=RawPostStatus.NEW.value, workflow_status=WorkflowStatus.CLAIMED.value)\n"
+                f"status={status!r}, workflow_status={workflow_status!r})\n"
                 "    db.add(p)\n"
                 "    db.commit()\n"
                 "    db.refresh(p)\n"
@@ -122,16 +128,20 @@ class TestF1CleanRoomHygieneBoundaries(unittest.TestCase):
             (root / ".venv" / "lib").mkdir(parents=True)
             (root / "_disasm").mkdir(parents=True)
             (root / "dist").mkdir(parents=True)
+            (root / "vendor_pkg" / "__pycache__").mkdir(parents=True)
+            (root / "__pycache__").mkdir()
 
             bad_pyc = root / "app" / "sub" / "bad.pyc"
             bad_pyc.write_text("pyc-placeholder", encoding="utf-8")
+            root_pyc = root / "__pycache__" / "entry.cpython-313.pyc"
+            root_pyc.write_text("pyc-placeholder", encoding="utf-8")
             (root / ".venv" / "lib" / "ignored1.pyc").write_text("ok", encoding="utf-8")
             (root / "_disasm" / "ignored2.pyc").write_text("ok", encoding="utf-8")
             (root / "dist" / "ignored3.pyc").write_text("ok", encoding="utf-8")
+            (root / "vendor_pkg" / "__pycache__" / "ignored4.pyc").write_text("ok", encoding="utf-8")
 
             found = find_forbidden_pyc(root)
-            self.assertEqual(found, [bad_pyc])
-            self.assertEqual(find_forbidden_pyc(REPO_ROOT), [])
+            self.assertEqual(found, sorted([bad_pyc.resolve(), root_pyc.resolve()]))
 
     def test_f1_05_router_mounting_does_not_swallow_errors(self):
         main_src = (REPO_ROOT / "app" / "main.py").read_text(encoding="utf-8")
@@ -1072,6 +1082,8 @@ class TestF10EntrypointConcurrencyPublishBoundaries(unittest.TestCase):
             cls.server.db_path,
             title="Tier 2 Publish Boundary Post",
             original_text="Nội dung bài viết kiểm thử xuất bản đa nền tảng.",
+            status="approved",
+            workflow_status="approved",
         )
         # Copy a real file into server's isolated data/outputs so publish route reaches target_ids check
         copied = copy_sample_photos(cls.server.data_dir / "outputs", count=1)[0]
@@ -1096,7 +1108,7 @@ class TestF10EntrypointConcurrencyPublishBoundaries(unittest.TestCase):
             "/api/publish-video",
             json={"post_id": self.post_id, "target_ids": [], "video_rel_path": self.rel_asset},
         )
-        self.assertIn(resp.status_code, (400, 404, 422))
+        self.assertEqual(resp.status_code, 400, resp.text)
 
     def test_f10_03_open_in_finder_invalid_payload_fails_cleanly_no_nameerror(self):
         # Verify api_routes binds sys, subprocess, logger cleanly (no NameError)

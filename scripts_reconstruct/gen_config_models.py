@@ -7,8 +7,9 @@ app_dir = Path("app")
 config_code = '''import os
 import secrets
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, ClassVar
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from app.version import VERSION as RELEASE_VERSION
 
 
 def get_default_data_root() -> Path:
@@ -29,8 +30,8 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "iNew - Hệ Thống Tin Tức Đa Nền Tảng"
-    APP_VERSION: str = "1.0.0"
-    VERSION: str = "1.0.0"
+    APP_VERSION: ClassVar[str] = RELEASE_VERSION
+    VERSION: ClassVar[str] = RELEASE_VERSION
     APP_ENV: str = "production"
     DEBUG: bool = False
 

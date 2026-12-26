@@ -3,7 +3,7 @@ import hmac
 import hashlib
 import logging
 from typing import List, Dict, Any, Optional
-from sqlalchemy import inspect, text
+from sqlalchemy import text
 from app.database import Base, engine, SessionLocal
 from app.config import settings
 from app.models import (
@@ -175,56 +175,10 @@ def encrypt_plaintext_secrets(db) -> None:
         db.commit()
 
 
-def ensure_schema_columns(engine) -> None:
-    """Ensure newly required schema columns exist in SQLite database."""
-    inspector = inspect(engine)
-    existing_tables = inspector.get_table_names()
-
-    migrations = {
-        "source_channels": [
-            ("username", "VARCHAR(255)"),
-            ("priority", "VARCHAR(50) DEFAULT 'NORMAL'"),
-            ("last_fetched_at", "DATETIME")
-        ],
-        "users": [
-            ("telegram_user_id", "VARCHAR(100)")
-        ],
-        "raw_posts": [
-            ("normalized_text", "TEXT"),
-            ("published_at_source", "DATETIME"),
-            ("ingest_method", "VARCHAR(50)"),
-            ("editorial_notes", "TEXT"),
-            ("published_url", "VARCHAR(500)"),
-            ("is_source_edited", "BOOLEAN DEFAULT 0"),
-            ("deleted_at", "DATETIME")
-        ],
-        "media_items": [
-            ("remote_url", "VARCHAR(500)")
-        ],
-        "action_logs": [
-            ("entity_type", "VARCHAR(100)"),
-            ("entity_id", "INTEGER"),
-            ("message", "TEXT")
-        ],
-        "generated_videos": [
-            ("error_message", "TEXT")
-        ],
-        "publish_logs": [
-            ("published_url", "VARCHAR(500)")
-        ]
-    }
-
-    with engine.connect() as conn:
-        for table, cols in migrations.items():
-            if table in existing_tables:
-                col_names = [c["name"] for c in inspector.get_columns(table)]
-                for col_name, col_type in cols:
-                    if col_name not in col_names:
-                        try:
-                            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
-                            conn.commit()
-                        except Exception:
-                            pass
+def ensure_schema_columns(engine) -> Dict[str, Any]:
+    """Apply the non-lossy original-1.0.6 physical-schema adapter."""
+    from app.services.schema_upgrade_106 import upgrade_schema_106
+    return upgrade_schema_106(engine, Base.metadata)
 
 
 def seed_default_rss_sources(db) -> None:
@@ -234,9 +188,14 @@ def seed_default_rss_sources(db) -> None:
         ("VnExpress - Thế giới", "https://vnexpress.net/rss/the-gioi.rss"),
         ("Tuổi Trẻ - Thời sự", "https://tuoitre.vn/rss/thoi-su.rss"),
         ("Thanh Niên - Thời sự", "https://thanhnien.vn/rss/thoi-su.rss"),
-        ("Dân Trí - Xã hội", "https://dantri.com.vn/rss/xa-hoi.rss")
+        ("Dân Trí - Xã hội", "https://dantri.com.vn/rss/home.rss")
     ]
     for title, url in rss_list:
+        if title == "Dân Trí - Xã hội":
+            legacy = db.query(SourceChannel).filter_by(rss_url="https://dantri.com.vn/rss/xa-hoi.rss").first()
+            if legacy:
+                legacy.rss_url = url
+                legacy.url = url
         if not db.query(SourceChannel).filter_by(rss_url=url).first():
             sc = SourceChannel(
                 title=title,
@@ -251,13 +210,20 @@ def seed_default_rss_sources(db) -> None:
 
 def init_db() -> None:
     """Full database setup routine."""
-    Base.metadata.create_all(bind=engine)
     ensure_schema_columns(engine)
     db = SessionLocal()
     try:
+        # Repair partial/interrupted initializations as well as clean installs.
+        # These seeders only insert missing records, so running them on every
+        # startup preserves existing user data and configuration.
         seed_database(db)
         seed_default_rss_sources(db)
-        encrypt_plaintext_secrets(db)
+        from app.services.integrity_migration import migrate_historical_references
+        report = migrate_historical_references(engine)
+        if report.get("after"):
+            logger.warning("Historical references still need review: %s", report["after"])
+        # Existing opaque credentials are preserved during upgrades. Key creation
+        # remains responsible for encryption; no implicit re-keying is performed.
     finally:
         db.close()
 

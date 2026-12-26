@@ -12,9 +12,9 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 import httpx
 from PIL import Image
 
-from app.config import settings
+from app.config import resolve_media_path, settings
 from app.database import SessionLocal
-from app.models import AiTaskRoute, AiUsageLog, MediaItem, MediaType, RawPost
+from app.models import AiApiKey, AiTaskRoute, AiUsageLog, MediaItem, MediaType, RawPost
 from app.services.ai_copilot import _topic_id_for_post, ai_usage_today, wrap_source
 from app.services.ai_key_router import record_key_usage, resolve_candidates, trip_circuit_breaker
 from app.services.llm_providers import (
@@ -26,7 +26,7 @@ from app.services.llm_providers import (
     post_gemini,
     provider_meta,
 )
-from app.services.media_storage import is_local_media_path
+from app.services.media_fetcher import MAX_REDIRECTS, is_public_http_url
 from app.services.security_crypto import decrypt_secret
 from app.services.tasks import spawn
 from app.services.telegram_web_collector import UA
@@ -127,20 +127,31 @@ MEDIA_AI_ACTIONS = {
 
 
 def _attempts(is_video: bool, topic_id: Optional[int] = None) -> List[Dict[str, Any]]:
-    task = "media_video" if is_video else "media_image"
-    explicit = False
+    legacy_tasks = ("media_video" if is_video else "media_image", PURPOSE)
+    task = "media_describe"
     db = SessionLocal()
     try:
-        route = db.query(AiTaskRoute).filter_by(task_code=task).first()
-        if not route:
-            route = db.query(AiTaskRoute).filter_by(task_code=PURPOSE).first()
-        explicit = bool(route)
+        configured = {
+            row[0] for row in db.query(AiTaskRoute.task_code).filter(
+                AiTaskRoute.task_code.in_(legacy_tasks)
+            ).all()
+        }
+        for purpose, key_topic_id in db.query(AiApiKey.purpose, AiApiKey.topic_id).filter(
+            AiApiKey.is_active.is_(True), AiApiKey.purpose.in_(legacy_tasks)
+        ).all():
+            if key_topic_id in (None, topic_id):
+                configured.add(purpose)
+        task = next((code for code in legacy_tasks if code in configured), task)
     except Exception:
         pass
     finally:
         db.close()
 
-    cands = resolve_candidates(task=task if explicit else PURPOSE, topic_id=topic_id)
+    tasks = (task, "media_describe") if task != "media_describe" else (task,)
+    cands = [
+        cand for task_code in tasks
+        for cand in resolve_candidates(task=task_code, topic_id=topic_id)
+    ]
     out: List[Dict[str, Any]] = []
     seen = set()
     for c in cands:
@@ -163,6 +174,7 @@ def _attempts(is_video: bool, topic_id: Optional[int] = None) -> List[Dict[str, 
             "api_key": api_key,
             "model": model or settings.AI_MODEL,
             "base_url": c.get("base_url"),
+            "custom_system_instruction": c.get("custom_system_instruction"),
         })
 
     if not out:
@@ -206,24 +218,39 @@ def prepare_image(path: Path) -> Tuple[bytes, str]:
 
 
 async def _download_remote(url: str, dest: Path, max_bytes: int) -> None:
+    if not is_public_http_url(url):
+        raise MediaAIError("Địa chỉ tải media phải là HTTP/HTTPS công khai.")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    async with httpx.AsyncClient(headers={"User-Agent": UA}, timeout=120, follow_redirects=True) as client:
-        async with client.stream("GET", url) as res:
-            if res.status_code != 200:
-                raise MediaAIError(f"Không tải được tệp từ nguồn (HTTP {res.status_code}).")
-            size = 0
-            try:
-                with open(dest, "wb") as f:
-                    async for chunk in res.aiter_bytes():
-                        size += len(chunk)
-                        if size > max_bytes:
-                            raise MediaAIError(
-                                f"Tệp lớn hơn giới hạn {max_bytes // (1024 * 1024)} MB cho AI."
-                            )
-                        f.write(chunk)
-            except Exception:
-                dest.unlink(missing_ok=True)
-                raise
+    async with httpx.AsyncClient(headers={"User-Agent": UA}, timeout=120, follow_redirects=False) as client:
+        current_url = url
+        for _ in range(MAX_REDIRECTS + 1):
+            async with client.stream("GET", current_url, follow_redirects=False) as res:
+                if res.status_code in (301, 302, 303, 307, 308):
+                    location = res.headers.get("location")
+                    if not location:
+                        raise MediaAIError("Nguồn media chuyển hướng nhưng thiếu địa chỉ đích.")
+                    next_url = str(res.url.join(location))
+                    if not is_public_http_url(next_url):
+                        raise MediaAIError("Nguồn media chuyển hướng tới địa chỉ không công khai.")
+                    current_url = next_url
+                    continue
+                if res.status_code != 200:
+                    raise MediaAIError(f"Không tải được tệp từ nguồn (HTTP {res.status_code}).")
+                size = 0
+                try:
+                    with open(dest, "wb") as f:
+                        async for chunk in res.aiter_bytes():
+                            size += len(chunk)
+                            if size > max_bytes:
+                                raise MediaAIError(
+                                    f"Tệp lớn hơn giới hạn {max_bytes // (1024 * 1024)} MB cho AI."
+                                )
+                            f.write(chunk)
+                except Exception:
+                    dest.unlink(missing_ok=True)
+                    raise
+                return
+        raise MediaAIError("Nguồn media chuyển hướng quá nhiều lần.")
 
 
 def chunks(path: Path, chunk_size: int = 8 * 1024 * 1024):
@@ -345,6 +372,7 @@ async def _describe_image(
     prompt: str,
     image: Tuple[bytes, str],
     base_url: Optional[str] = None,
+    custom_system_instruction: Optional[str] = None,
 ) -> Tuple[str, str]:
     async def ask(attempt_model: str) -> Tuple[str, str]:
         text = await complete(
@@ -355,6 +383,7 @@ async def _describe_image(
             prompt=prompt,
             images=[image],
             base_url=base_url,
+            custom_system_instruction=custom_system_instruction,
             max_tokens=settings.AI_MEDIA_MAX_OUTPUT_TOKENS,
             timeout=180,
         )
@@ -431,15 +460,7 @@ def clean_srt(text: str) -> str:
 
 
 def _resolve_local_media_file(file_path: Optional[str]) -> Optional[Path]:
-    if not file_path:
-        return None
-    p = Path(file_path)
-    if p.is_file():
-        return p
-    rel = settings.data_dir / file_path
-    if rel.is_file():
-        return rel
-    return None
+    return resolve_media_path(file_path or "", media_only=True)
 
 
 def start_media_job(action: str, post_id: int, media_item_id: int, user_id: int) -> int:
@@ -465,7 +486,7 @@ def start_media_job(action: str, post_id: int, media_item_id: int, user_id: int)
         if actual_type not in allowed:
             raise MediaAIError("Chế độ này không dùng cho loại tệp đã chọn.")
 
-        has_local = is_local_media_path(item.file_path or "") or (_resolve_local_media_file(item.file_path) is not None)
+        has_local = _resolve_local_media_file(item.file_path) is not None
         has_remote = bool(str(item.file_path or "").startswith("http") or item.remote_url)
         if not has_local and not has_remote:
             raise MediaAIError("Tệp chưa có trên server. Bấm 'Tải từ nguồn về server' ở ô media trước.")
@@ -501,7 +522,9 @@ def start_media_job(action: str, post_id: int, media_item_id: int, user_id: int)
     finally:
         db.close()
 
-    spawn(_run_job(job_id))
+    from app.services import job_registry
+    key = job_registry.register("media", job_id, user_id, post_id, spec.get("title", action), "running")
+    spawn(_run_job(job_id), job_key=key)
     return job_id
 
 
@@ -580,6 +603,7 @@ async def _execute(job_id: int) -> Tuple[str, Dict[str, Any]]:
                         prompt=prompt,
                         image=image,
                         base_url=cand.get("base_url"),
+                        custom_system_instruction=cand.get("custom_system_instruction"),
                     )
                     if cand.get("key_id"):
                         record_key_usage(cand["key_id"], success=True)
@@ -659,6 +683,17 @@ async def _run_job(job_id: int) -> None:
         error: Optional[str] = None
         try:
             text, meta = await _execute(job_id)
+        except asyncio.CancelledError:
+            from app.services import job_registry
+            state = job_registry.get(job_registry.job_key("media", job_id))
+            with SessionLocal() as cancelled_db:
+                original = cancelled_db.query(AiUsageLog).filter_by(id=job_id).first()
+                if original:
+                    original.status = "cancelled" if state and state["cancel_requested"] else "interrupted"
+                    original.success = False
+                    original.error_message = "Tác vụ đã dừng; chưa xác nhận kết quả AI"
+                    cancelled_db.commit()
+            raise
         except httpx.TimeoutException:
             error = "Gemini phản hồi quá lâu."
         except (MediaAIError, LLMError) as e:
@@ -693,6 +728,10 @@ async def _run_job(job_id: int) -> None:
                     log.error_message = error[:400]
                 db.commit()
 
+                from app.services import job_registry
+                job_registry.observe(job_registry.job_key("media", job_id), status=log.status,
+                                     error=log.error_message, output_path=log.result_file)
+
                 _JOBS[str(job_id)] = {
                     "id": log.id,
                     "action": log.action,
@@ -723,7 +762,10 @@ def job_status(job_id: Union[int, str]) -> Optional[Dict[str, Any]]:
     if numeric_id is not None:
         db = SessionLocal()
         try:
-            log = db.query(AiUsageLog).filter_by(id=numeric_id).first()
+            log = db.query(AiUsageLog).filter(
+                AiUsageLog.id == numeric_id,
+                AiUsageLog.action.in_(tuple(MEDIA_AI_ACTIONS)),
+            ).first()
             if log:
                 return {
                     "id": log.id,

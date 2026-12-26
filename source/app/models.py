@@ -27,6 +27,7 @@ class RawPostStatus(str, Enum):
 
 
 class WorkflowStatus(str, Enum):
+    NEW = "new"
     CLAIMED = "claimed"
     VERIFYING = "verifying"
     EDITING = "editing"
@@ -68,6 +69,8 @@ class OutboxStatus(str, Enum):
 class Role(Base):
     __tablename__ = "roles"
 
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     slug: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
@@ -95,13 +98,15 @@ class Role(Base):
 class User(Base):
     __tablename__ = "users"
 
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role_id: Mapped[int] = mapped_column(Integer, ForeignKey("roles.id"), nullable=False)
-    telegram_id: Mapped[Optional[int]] = mapped_column(BigInteger, unique=True, nullable=True)
-    telegram_user_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    telegram_id: Mapped[Optional[int]] = mapped_column("telegram_user_id", BigInteger, unique=True, nullable=True)
+    telegram_user_id = synonym("telegram_id")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     last_login: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -129,6 +134,9 @@ class User(Base):
 class Topic(Base):
     __tablename__ = "topics"
 
+    color: Mapped[str] = mapped_column(String(16), default="#3b82f6")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
@@ -141,6 +149,11 @@ class Topic(Base):
 class SourceChannel(Base):
     __tablename__ = "source_channels"
 
+    last_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    error_count: Mapped[int] = mapped_column(Integer, default=0)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
     enabled = synonym("is_active")
     source_identifier = synonym("url")
     storage_quota_mb = synonym("quota_mb")
@@ -151,10 +164,10 @@ class SourceChannel(Base):
     url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     rss_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     telegram_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, index=True, nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_active: Mapped[bool] = mapped_column("enabled", Boolean, default=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
-    quota_mb: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    used_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    quota_mb: Mapped[Optional[int]] = mapped_column("storage_quota_mb", Integer, nullable=True)
+    _stored_used_bytes: Mapped[int] = mapped_column("current_storage_bytes", BigInteger, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     username: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     priority: Mapped[str] = mapped_column(String(50), default="NORMAL")
@@ -165,7 +178,8 @@ class SourceChannel(Base):
 
     def __init__(self, *args, **kwargs):
         username = kwargs.get("username")
-        kwargs.pop("used_storage_bytes", None)
+        if "used_storage_bytes" in kwargs:
+            kwargs["_stored_used_bytes"] = kwargs.pop("used_storage_bytes")
         if username and not kwargs.get("url"):
             kwargs["url"] = f"https://t.me/{username.lstrip('@')}"
         elif not username and kwargs.get("url") and "t.me/" in kwargs.get("url"):
@@ -182,6 +196,18 @@ class SourceChannel(Base):
     def topics(self):
         return [ts.topic for ts in self.topic_sources if ts.topic]
 
+    @hybrid_property
+    def used_mb(self) -> float:
+        return float(self._stored_used_bytes or 0) / (1024 * 1024)
+
+    @used_mb.setter
+    def used_mb(self, value: float) -> None:
+        self._stored_used_bytes = int(float(value or 0) * 1024 * 1024)
+
+    @used_mb.expression
+    def used_mb(cls):
+        return cls._stored_used_bytes / float(1024 * 1024)
+
 
 class TopicSource(Base):
     __tablename__ = "topic_sources"
@@ -197,31 +223,45 @@ class TopicSource(Base):
 class EditorialGroup(Base):
     __tablename__ = "editorial_groups"
 
+    topic_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("topics.id"), nullable=True)
+
     name = synonym("title")
     enabled = synonym("is_active")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str] = mapped_column("name", String(255), nullable=False)
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_active: Mapped[bool] = mapped_column("enabled", Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
 class RawPost(Base):
     __tablename__ = "raw_posts"
 
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    received_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    embedding: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    duplicate_of_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    ai_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ai_translation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ai_video_script: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    _stored_has_media: Mapped[bool] = mapped_column("has_media", Boolean, default=False)
+    _stored_media_count: Mapped[int] = mapped_column("media_count", Integer, default=0)
+    _stored_source_deleted: Mapped[bool] = mapped_column("is_source_deleted", Boolean, default=False)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    source_channel_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("source_channels.id"), nullable=True)
-    channel_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, index=True, nullable=True)
+    source_channel_id: Mapped[Optional[int]] = mapped_column("source_id", Integer, ForeignKey("source_channels.id"), nullable=True)
+    channel_message_id: Mapped[Optional[int]] = mapped_column("telegram_message_id", BigInteger, index=True, nullable=True)
     source_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     original_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     edited_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     text_hash: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
-    media_group_id: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)
+    media_group_id: Mapped[Optional[str]] = mapped_column("telegram_grouped_id", String(100), index=True, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default=RawPostStatus.NEW.value, index=True)
-    workflow_status: Mapped[str] = mapped_column(String(50), default=WorkflowStatus.CLAIMED.value, index=True)
-    assigned_to: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    workflow_status: Mapped[str] = mapped_column(String(50), default=WorkflowStatus.NEW.value, index=True)
+    assigned_to: Mapped[Optional[int]] = mapped_column("assigned_user_id", Integer, ForeignKey("users.id"), nullable=True)
     article_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     article_fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     article_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
@@ -242,42 +282,48 @@ class RawPost(Base):
     source = synonym("source_channel")
 
     def __init__(self, *args, **kwargs):
-        kwargs.pop("has_media", None)
-        kwargs.pop("media_count", None)
-        kwargs.pop("is_source_deleted", None)
         super().__init__(*args, **kwargs)
+
+    @property
+    def workflow_display_status(self) -> str:
+        """Expose unassigned legacy incoming posts as new without rewriting stored values."""
+        if self.status == RawPostStatus.DUPLICATE.value:
+            return RawPostStatus.DUPLICATE.value
+        if self.workflow_status == WorkflowStatus.CLAIMED.value and self.assigned_to is None and self.status == RawPostStatus.NEW.value:
+            return WorkflowStatus.NEW.value
+        return self.workflow_status
 
     @hybrid_property
     def has_media(self) -> bool:
-        return bool(self.media_items and len(self.media_items) > 0)
+        return bool(self._stored_has_media or (self.media_items and len(self.media_items) > 0))
 
     @has_media.setter
     def has_media(self, val: bool):
-        pass
+        self._stored_has_media = bool(val)
 
     @has_media.expression
     def has_media(cls):
-        return cls.media_items.any()
+        return (cls._stored_has_media == True) | cls.media_items.any()
 
     @property
     def media_count(self) -> int:
-        return len(self.media_items) if self.media_items else 0
+        return max(self._stored_media_count or 0, len(self.media_items) if self.media_items else 0)
 
     @media_count.setter
     def media_count(self, val: int):
-        pass
+        self._stored_media_count = int(val or 0)
 
     @hybrid_property
     def is_source_deleted(self) -> bool:
-        return bool(self.source_channel and getattr(self.source_channel, "is_deleted", False)) or bool(self.deleted_at is not None)
+        return bool(self._stored_source_deleted) or bool(self.source_channel and getattr(self.source_channel, "is_deleted", False)) or bool(self.deleted_at is not None)
 
     @is_source_deleted.setter
     def is_source_deleted(self, val: bool):
-        pass
+        self._stored_source_deleted = bool(val)
 
     @is_source_deleted.expression
     def is_source_deleted(cls):
-        return cls.deleted_at.isnot(None)
+        return (cls._stored_source_deleted == True) | cls.deleted_at.isnot(None)
 
     @property
     def topic_id(self) -> Optional[int]:
@@ -294,9 +340,7 @@ class RawPost(Base):
         """
         return (self.edited_text or self.article_text or self.original_text or "").strip()
 
-    @property
-    def dedupe_score(self) -> float:
-        return 0.0
+    dedupe_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=0.0)
 
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=_utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
@@ -313,6 +357,10 @@ class RawPost(Base):
 class MediaItem(Base):
     __tablename__ = "media_items"
 
+    telegram_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    mime_type: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
     local_path = synonym("file_path")
     post_id = synonym("raw_post_id")
     file_size = synonym("file_size_bytes")
@@ -322,10 +370,10 @@ class MediaItem(Base):
     raw_post_id: Mapped[int] = mapped_column(Integer, ForeignKey("raw_posts.id", ondelete="CASCADE"), nullable=False)
     media_type: Mapped[str] = mapped_column(String(50), default=MediaType.PHOTO.value)
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
-    file_sha256: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
-    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    file_sha256: Mapped[Optional[str]] = mapped_column("sha256", String(64), index=True, nullable=True)
+    file_size_bytes: Mapped[int] = mapped_column("file_size", BigInteger, default=0)
     origin: Mapped[str] = mapped_column(String(50), default=MediaOrigin.SOURCE.value)
-    duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    duration_seconds: Mapped[Optional[float]] = mapped_column("duration", Float, nullable=True)
     width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     remote_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
@@ -365,14 +413,14 @@ class MediaItem(Base):
 
 
 class RawPostEditHistory(Base):
-    __tablename__ = "raw_post_edit_histories"
+    __tablename__ = "raw_post_edit_history"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     raw_post_id: Mapped[int] = mapped_column(Integer, ForeignKey("raw_posts.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
-    old_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    new_text: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    old_text: Mapped[Optional[str]] = mapped_column("previous_text", Text, nullable=True)
+    new_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column("edited_at", DateTime, default=_utcnow)
 
     raw_post: Mapped["RawPost"] = relationship("RawPost", back_populates="edit_histories")
 
@@ -388,7 +436,7 @@ class WorkflowAuditLog(Base):
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     from_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     to_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column("notes", Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
     raw_post: Mapped["RawPost"] = relationship("RawPost", back_populates="audit_logs")
@@ -397,20 +445,28 @@ class WorkflowAuditLog(Base):
 class OutboxNotification(Base):
     __tablename__ = "outbox_notifications"
 
+    editorial_group_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("editorial_groups.id"), nullable=True)
+    message_payload_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    sent_telegram_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    target_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    target_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     raw_post_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("raw_posts.id"), nullable=True)
-    text: Mapped[str] = mapped_column(Text, nullable=False)
+    text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default=OutboxStatus.PENDING.value)
-    retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    retry_count: Mapped[int] = mapped_column("attempts", Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
 class AppSetting(Base):
     __tablename__ = "app_settings"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    key: Mapped[str] = mapped_column(String(150), unique=True, nullable=False, index=True)
+    id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    key: Mapped[str] = mapped_column(String(150), primary_key=True, unique=True, nullable=False, index=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -602,148 +658,43 @@ _AI_KEY_META_DEFAULTS: Dict[str, Any] = {
 
 class AiApiKey(Base):
     __tablename__ = "ai_api_keys"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
-    label: Mapped[str] = mapped_column(String(100), nullable=False)
-    api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
-    base_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    label: Mapped[str] = mapped_column("name", String(128), nullable=False)
+    name = synonym("label")
+    api_key_encrypted: Mapped[str] = mapped_column("api_key", Text, nullable=False)
+    base_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    purpose: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, default="general")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     failure_count: Mapped[int] = mapped_column(Integer, default=0)
+    priority: Mapped[int] = mapped_column(Integer, default=1)
+    usage_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_test_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    last_test_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    topic_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("topics.id"), nullable=True)
+    custom_system_instruction: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+    topic: Mapped[Optional["Topic"]] = relationship("Topic")
 
     def __init__(self, *args, **kwargs):
         if "name" in kwargs and "label" not in kwargs:
             kwargs["label"] = kwargs.pop("name")
         else:
             kwargs.pop("name", None)
-        pending: Dict[str, Any] = {}
-        for k in ("usage_count", "priority", "last_used_at", "last_test_status", "last_test_message", "topic_id", "custom_system_instruction"):
-            if k in kwargs:
-                val = kwargs.pop(k)
-                if k == "last_used_at":
-                    val = _dt_to_iso(val)
-                elif k == "usage_count":
-                    val = int(val or 0)
-                elif k == "priority":
-                    val = int(val if val is not None else 1)
-                pending[k] = val
         if "topic" in kwargs:
-            t_obj = kwargs.pop("topic")
-            if t_obj is not None and "topic_id" not in pending:
-                pending["topic_id"] = getattr(t_obj, "id", None)
+            topic = kwargs.pop("topic")
+            if topic is not None and "topic_id" not in kwargs:
+                kwargs["topic_id"] = getattr(topic, "id", None)
+        for name, value in _AI_KEY_META_DEFAULTS.items():
+            kwargs.setdefault(name, value)
+        kwargs["usage_count"] = int(kwargs["usage_count"] or 0)
+        kwargs["priority"] = int(1 if kwargs["priority"] is None else kwargs["priority"])
+        if kwargs.get("last_used_at") is not None:
+            kwargs["last_used_at"] = _parse_dt(kwargs["last_used_at"])
         super().__init__(*args, **kwargs)
-        if pending:
-            self.__dict__["_pending_meta"] = pending
-
-    def _get_meta(self) -> Dict[str, Any]:
-        return _read_meta_dict(self, "ai_key_meta", _AI_KEY_META_DEFAULTS)
-
-    def _set_meta(self, **updates: Any) -> None:
-        _write_meta_dict(self, "ai_key_meta", updates, _AI_KEY_META_DEFAULTS)
-
-    @property
-    def name(self) -> str:
-        return self.label
-
-    @name.setter
-    def name(self, value: str) -> None:
-        self.label = value
-
-    @property
-    def usage_count(self) -> int:
-        try:
-            return int(self._get_meta().get("usage_count") or 0)
-        except Exception:
-            return 0
-
-    @usage_count.setter
-    def usage_count(self, value: int) -> None:
-        self._set_meta(usage_count=int(value or 0))
-
-    @property
-    def priority(self) -> int:
-        try:
-            v = self._get_meta().get("priority")
-            return int(1 if v is None else v)
-        except Exception:
-            return 1
-
-    @priority.setter
-    def priority(self, value: int) -> None:
-        self._set_meta(priority=int(1 if value is None else value))
-
-    @property
-    def last_used_at(self) -> Optional[datetime]:
-        return _parse_dt(self._get_meta().get("last_used_at"))
-
-    @last_used_at.setter
-    def last_used_at(self, value: Any) -> None:
-        self._set_meta(last_used_at=_dt_to_iso(value))
-
-    @property
-    def last_test_status(self) -> Optional[str]:
-        return self._get_meta().get("last_test_status")
-
-    @last_test_status.setter
-    def last_test_status(self, value: Optional[str]) -> None:
-        self._set_meta(last_test_status=value)
-
-    @property
-    def last_test_message(self) -> Optional[str]:
-        return self._get_meta().get("last_test_message")
-
-    @last_test_message.setter
-    def last_test_message(self, value: Optional[str]) -> None:
-        self._set_meta(last_test_message=value)
-
-    @property
-    def topic_id(self) -> Optional[int]:
-        val = self._get_meta().get("topic_id")
-        return int(val) if val is not None else None
-
-    @topic_id.setter
-    def topic_id(self, value: Optional[int]) -> None:
-        self._set_meta(topic_id=int(value) if value is not None else None)
-
-    @property
-    def topic(self) -> Optional[SimpleNamespace]:
-        tid = self.topic_id
-        if not tid:
-            return None
-        sess = object_session(self)
-        try:
-            if sess is not None:
-                with sess.no_autoflush:
-                    t = sess.query(Topic).filter_by(id=tid).first()
-                    if t is not None:
-                        return SimpleNamespace(id=t.id, name=t.name, slug=t.slug)
-                return None
-            from app.database import SessionLocal
-            tmp_db = SessionLocal()
-            try:
-                t = tmp_db.query(Topic).filter_by(id=tid).first()
-                if t is not None:
-                    return SimpleNamespace(id=t.id, name=t.name, slug=t.slug)
-                return None
-            finally:
-                tmp_db.close()
-        except Exception:
-            return None
-
-    @topic.setter
-    def topic(self, value: Any) -> None:
-        tid = getattr(value, "id", None) if value is not None else None
-        self.topic_id = tid
-
-    @property
-    def custom_system_instruction(self) -> Optional[str]:
-        return self._get_meta().get("custom_system_instruction")
-
-    @custom_system_instruction.setter
-    def custom_system_instruction(self, value: Optional[str]) -> None:
-        self._set_meta(custom_system_instruction=value)
 
 
 @sa_event.listens_for(AiApiKey, "after_insert")
@@ -758,11 +709,13 @@ def _ai_api_key_after_delete(mapper, connection, target):
 
 class AiTaskRoute(Base):
     __tablename__ = "ai_task_routes"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    task_code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
-    provider: Mapped[str] = mapped_column(String(50), nullable=False)
-    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    task_code: Mapped[str] = mapped_column("task", String(100), nullable=False)
+    task = synonym("task_code")
+    ai_key_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("ai_api_keys.id", ondelete="CASCADE"), nullable=True)
+    priority: Mapped[int] = mapped_column(Integer, default=1)
+    provider: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     custom_system_instruction: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
@@ -783,15 +736,25 @@ _AI_USAGE_META_DEFAULTS: Dict[str, Any] = {
 
 class AiUsageLog(Base):
     __tablename__ = "ai_usage_logs"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
-    provider: Mapped[str] = mapped_column(String(50), nullable=False)
-    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     task: Mapped[str] = mapped_column(String(100), nullable=False)
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    raw_post_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    media_item_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ai_key_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default="done")
+    success: Mapped[bool] = mapped_column(Boolean, default=True)
+    input_chars: Mapped[int] = mapped_column(Integer, default=0)
+    output_chars: Mapped[int] = mapped_column(Integer, default=0)
+    output_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    result_file: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
 
     def __init__(self, *args, **kwargs):
@@ -799,129 +762,13 @@ class AiUsageLog(Base):
             kwargs["task"] = kwargs["action"]
         elif "task" in kwargs and "action" not in kwargs:
             kwargs["action"] = kwargs["task"]
-        pending: Dict[str, Any] = {}
-        for k in (
-            "raw_post_id",
-            "media_item_id",
-            "ai_key_id",
-            "action",
-            "status",
-            "success",
-            "input_chars",
-            "output_chars",
-            "output_text",
-            "error_message",
-            "result_file",
-        ):
-            if k in kwargs:
-                val = kwargs.pop(k)
-                if k in ("input_chars", "output_chars"):
-                    val = int(val or 0)
-                elif k == "success":
-                    val = bool(val)
-                pending[k] = val
+        for name, value in _AI_USAGE_META_DEFAULTS.items():
+            if name != "action":
+                kwargs.setdefault(name, value)
+        kwargs["input_chars"] = int(kwargs["input_chars"] or 0)
+        kwargs["output_chars"] = int(kwargs["output_chars"] or 0)
+        kwargs["success"] = bool(kwargs["success"])
         super().__init__(*args, **kwargs)
-        if pending:
-            self.__dict__["_pending_meta"] = pending
-
-    def _get_meta(self) -> Dict[str, Any]:
-        return _read_meta_dict(self, "ai_usage_meta", _AI_USAGE_META_DEFAULTS)
-
-    def _set_meta(self, **updates: Any) -> None:
-        _write_meta_dict(self, "ai_usage_meta", updates, _AI_USAGE_META_DEFAULTS)
-
-    @property
-    def raw_post_id(self) -> Optional[int]:
-        val = self._get_meta().get("raw_post_id")
-        return int(val) if val is not None else None
-
-    @raw_post_id.setter
-    def raw_post_id(self, value: Optional[int]) -> None:
-        self._set_meta(raw_post_id=int(value) if value is not None else None)
-
-    @property
-    def media_item_id(self) -> Optional[int]:
-        val = self._get_meta().get("media_item_id")
-        return int(val) if val is not None else None
-
-    @media_item_id.setter
-    def media_item_id(self, value: Optional[int]) -> None:
-        self._set_meta(media_item_id=int(value) if value is not None else None)
-
-    @property
-    def ai_key_id(self) -> Optional[int]:
-        val = self._get_meta().get("ai_key_id")
-        return int(val) if val is not None else None
-
-    @ai_key_id.setter
-    def ai_key_id(self, value: Optional[int]) -> None:
-        self._set_meta(ai_key_id=int(value) if value is not None else None)
-
-    @property
-    def action(self) -> Optional[str]:
-        val = self._get_meta().get("action")
-        return val if val is not None else self.task
-
-    @action.setter
-    def action(self, value: Optional[str]) -> None:
-        self._set_meta(action=value)
-
-    @property
-    def status(self) -> str:
-        return str(self._get_meta().get("status") or "done")
-
-    @status.setter
-    def status(self, value: str) -> None:
-        self._set_meta(status=str(value))
-
-    @property
-    def success(self) -> bool:
-        val = self._get_meta().get("success")
-        return True if val is None else bool(val)
-
-    @success.setter
-    def success(self, value: bool) -> None:
-        self._set_meta(success=bool(value))
-
-    @property
-    def input_chars(self) -> int:
-        return int(self._get_meta().get("input_chars") or 0)
-
-    @input_chars.setter
-    def input_chars(self, value: int) -> None:
-        self._set_meta(input_chars=int(value or 0))
-
-    @property
-    def output_chars(self) -> int:
-        return int(self._get_meta().get("output_chars") or 0)
-
-    @output_chars.setter
-    def output_chars(self, value: int) -> None:
-        self._set_meta(output_chars=int(value or 0))
-
-    @property
-    def output_text(self) -> Optional[str]:
-        return self._get_meta().get("output_text")
-
-    @output_text.setter
-    def output_text(self, value: Optional[str]) -> None:
-        self._set_meta(output_text=value)
-
-    @property
-    def error_message(self) -> Optional[str]:
-        return self._get_meta().get("error_message")
-
-    @error_message.setter
-    def error_message(self, value: Optional[str]) -> None:
-        self._set_meta(error_message=value)
-
-    @property
-    def result_file(self) -> Optional[str]:
-        return self._get_meta().get("result_file")
-
-    @result_file.setter
-    def result_file(self, value: Optional[str]) -> None:
-        self._set_meta(result_file=value)
 
 
 @sa_event.listens_for(AiUsageLog, "after_insert")
@@ -937,13 +784,15 @@ def _ai_usage_log_after_delete(mapper, connection, target):
 class PublishTarget(Base):
     __tablename__ = "publish_targets"
 
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
     access_token = synonym("access_token_encrypted")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     platform: Mapped[str] = mapped_column(String(50), nullable=False)  # facebook, telegram, tiktok, youtube
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     target_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    access_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    access_token_encrypted: Mapped[Optional[str]] = mapped_column("access_token", Text, nullable=True)
     extra_config: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
@@ -957,7 +806,7 @@ class PublishLog(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     publish_target_id: Mapped[int] = mapped_column(Integer, ForeignKey("publish_targets.id"), nullable=False)
     raw_post_id: Mapped[int] = mapped_column(Integer, ForeignKey("raw_posts.id"), nullable=False)
-    external_post_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    external_post_id: Mapped[Optional[str]] = mapped_column("platform_post_id", String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     published_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -966,22 +815,31 @@ class PublishLog(Base):
 
 class SystemMetric(Base):
     __tablename__ = "system_metrics"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    metric_name: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
-    metric_value: Mapped[float] = mapped_column(Float, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column("sampled_at", DateTime, default=_utcnow, index=True)
+    sampled_at = synonym("created_at")
+    cpu_percent: Mapped[float] = mapped_column(Float, default=0.0)
+    rss_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    memory_rss_mb = synonym("rss_mb")
+    read_iops: Mapped[float] = mapped_column(Float, default=0.0)
+    write_iops: Mapped[float] = mapped_column(Float, default=0.0)
+    disk_used_percent: Mapped[float] = mapped_column(Float, default=0.0)
+    db_size_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    media_mb: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=0.0)
+    posts_total: Mapped[int] = mapped_column(Integer, default=0)
+    telegram_channels: Mapped[int] = mapped_column(Integer, default=0)
+    telegram_connected: Mapped[bool] = mapped_column(Boolean, default=False)
+    threads_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    metric_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    metric_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     def __init__(self, *args, **kwargs):
-        if "cpu_percent" in kwargs and "metric_name" not in kwargs:
-            kwargs["metric_name"] = "cpu_percent"
-            kwargs["metric_value"] = float(kwargs.pop("cpu_percent") or 0.0)
-            kwargs.pop("memory_rss_mb", None)
-            kwargs.pop("threads_count", None)
-        elif "memory_rss_mb" in kwargs and "metric_name" not in kwargs:
-            kwargs["metric_name"] = "memory_rss_mb"
-            kwargs["metric_value"] = float(kwargs.pop("memory_rss_mb") or 0.0)
-            kwargs.pop("threads_count", None)
+        if "metric_name" not in kwargs:
+            for name in ("cpu_percent", "memory_rss_mb"):
+                if name in kwargs:
+                    kwargs["metric_name"] = name
+                    kwargs["metric_value"] = float(kwargs[name] or 0.0)
+                    break
         super().__init__(*args, **kwargs)
 
 
@@ -1010,18 +868,20 @@ class ActionLog(Base):
 class GeneratedVideo(Base):
     __tablename__ = "generated_videos"
 
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
     file_path = synonym("output_path")
     hook_title = synonym("title")
     mode = synonym("video_type")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     raw_post_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("raw_posts.id"), nullable=True)
-    title: Mapped[str] = mapped_column(String(255), nullable=False, default="Bản tin")
-    output_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    title: Mapped[str] = mapped_column("hook_title", String(255), nullable=False, default="Bản tin")
+    output_path: Mapped[str] = mapped_column("file_path", String(500), nullable=False, default="")
     duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     voice_used: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="ready")
-    video_type: Mapped[str] = mapped_column(String(50), default="auto")
+    video_type: Mapped[str] = mapped_column("mode", String(50), default="auto")
     script_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
@@ -1032,9 +892,12 @@ class GeneratedVideo(Base):
 class VoiceProfile(Base):
     __tablename__ = "voice_profiles"
 
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
-    name = synonym("speaker_name")
+
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
 
     created_by_user_id = synonym("created_by_id")
 
@@ -1049,6 +912,14 @@ class VoiceProfile(Base):
     is_shared: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+    def __init__(self, *args, **kwargs):
+        if "name" in kwargs and "speaker_name" not in kwargs:
+            kwargs["speaker_name"] = kwargs["name"]
+        elif "speaker_name" in kwargs and "name" not in kwargs:
+            kwargs["name"] = kwargs["speaker_name"]
+        kwargs.setdefault("consent_note", "")
+        super().__init__(*args, **kwargs)
 
 
 class VoiceJob(Base):
@@ -1083,6 +954,13 @@ class VoiceJob(Base):
 class LipsyncJob(Base):
     __tablename__ = "lipsync_jobs"
 
+    mode: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    raw_post_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    render_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_media_path: Mapped[str] = mapped_column(String(500), nullable=False)
     audio_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True, default="")
@@ -1096,3 +974,99 @@ class LipsyncJob(Base):
 
 # Aliases for backward compatibility
 RawPostMedia = MediaItem
+
+
+# The 1.0.6 physical names are canonical. Keep source-era columns additive and
+# synchronized for databases created by the reconstructed application.
+_SCHEMA_106_ALIASES = {
+    "users": {"telegram_user_id": "telegram_id"},
+    "source_channels": {"enabled": "is_active", "storage_quota_mb": "quota_mb", "current_storage_bytes": "used_mb"},
+    "editorial_groups": {"name": "title", "enabled": "is_active"},
+    "raw_posts": {"source_id": "source_channel_id", "telegram_message_id": "channel_message_id", "telegram_grouped_id": "media_group_id", "assigned_user_id": "assigned_to"},
+    "media_items": {"sha256": "file_sha256", "file_size": "file_size_bytes", "duration": "duration_seconds"},
+    "raw_post_edit_history": {"previous_text": "old_text", "edited_at": "created_at"},
+    "workflow_audit_logs": {"notes": "note"},
+    "outbox_notifications": {"attempts": "retry_count"},
+    "ai_api_keys": {"name": "label", "api_key": "api_key_encrypted"},
+    "ai_task_routes": {"task": "task_code"},
+    "publish_targets": {"access_token": "access_token_encrypted"},
+    "publish_logs": {"platform_post_id": "external_post_id"},
+    "system_metrics": {"sampled_at": "created_at"},
+    "generated_videos": {"hook_title": "title", "file_path": "output_path", "mode": "video_type"},
+}
+
+
+def _sync_schema_106_aliases(mapper, connection, target):
+    from sqlalchemy import inspect as sa_inspect
+    state = sa_inspect(target)
+    if state.pending:
+        for prop in mapper.column_attrs:
+            column = prop.columns[0]
+            if getattr(target, prop.key, None) is None and column.default is not None:
+                if column.default.is_scalar:
+                    setattr(target, prop.key, column.default.arg)
+                elif column.default.is_callable and isinstance(column.type, DateTime):
+                    setattr(target, prop.key, _utcnow())
+    if isinstance(target, RawPostEditHistory) and target.old_text is None:
+        target.old_text = ""
+    if isinstance(target, AiTaskRoute):
+        if target.ai_key_id is None and target.custom_system_instruction:
+            try:
+                ref = json.loads(target.custom_system_instruction).get("primary_key_id")
+                if ref is not None:
+                    valid = connection.execute(sa_select(AiApiKey.id).where(AiApiKey.id == int(ref))).scalar_one_or_none()
+                    if valid is not None:
+                        target.ai_key_id = valid
+            except (ValueError, TypeError, AttributeError):
+                pass
+        if target.ai_key_id is not None and target.provider is None:
+            target.provider = connection.execute(sa_select(AiApiKey.provider).where(AiApiKey.id == target.ai_key_id)).scalar_one_or_none()
+    if isinstance(target, LipsyncJob) and target.mode is None:
+        target.mode = "talking_photo" if target.talking_photo else "video_lipsync"
+    if isinstance(target, MediaItem) and target.telegram_message_id is None and target.raw_post_id is not None:
+        target.telegram_message_id = connection.execute(sa_select(RawPost.channel_message_id).where(RawPost.id == target.raw_post_id)).scalar_one_or_none()
+    if isinstance(target, OutboxNotification):
+        if target.editorial_group_id is not None and target.target_chat_id is None:
+            chat = connection.execute(sa_select(EditorialGroup.telegram_chat_id).where(EditorialGroup.id == target.editorial_group_id)).scalar_one_or_none()
+            target.target_chat_id = chat
+        if target.message_payload_json is None and isinstance(target.text, str):
+            target.message_payload_json = json.dumps({"text": target.text}, ensure_ascii=False)
+        elif target.message_payload_json:
+            try:
+                payload = json.loads(target.message_payload_json)
+                if isinstance(payload, dict) and isinstance(payload.get("text"), str):
+                    if target.text is None:
+                        target.text = payload["text"]
+                    elif state.attrs.text.history.has_changes():
+                        payload["text"] = target.text
+                        target.message_payload_json = json.dumps(payload, ensure_ascii=False)
+            except (ValueError, TypeError):
+                pass
+    if isinstance(target, SystemMetric) and target.metric_name:
+        name = "rss_mb" if target.metric_name == "memory_rss_mb" else target.metric_name
+        if name in {"cpu_percent", "rss_mb", "read_iops", "write_iops", "disk_used_percent", "db_size_mb", "media_mb", "posts_total", "telegram_channels", "threads_count"} and target.metric_value is not None:
+            setattr(target, name, target.metric_value)
+    for canonical, legacy in _SCHEMA_106_ALIASES.get(mapper.local_table.name, {}).items():
+        prop = mapper.get_property_by_column(mapper.local_table.c[canonical])
+        value = getattr(target, prop.key)
+        if mapper.local_table.name == "source_channels" and canonical == "current_storage_bytes":
+            value = float(value or 0) / (1024 * 1024)
+        if state.pending or state.attrs[prop.key].history.has_changes():
+            setattr(target, "_schema106_" + legacy, value)
+
+
+for _model_mapper in list(Base.registry.mappers):
+    _model_class = _model_mapper.class_
+    for _canonical, _legacy in _SCHEMA_106_ALIASES.get(_model_mapper.local_table.name, {}).items():
+        _type = _model_mapper.local_table.c[_canonical].type.copy()
+        if _model_mapper.local_table.name == "source_channels" and _legacy == "used_mb":
+            _type = Float()
+        setattr(_model_class, "_schema106_" + _legacy, mapped_column(_legacy, _type, nullable=True))
+    sa_event.listen(_model_class, "before_insert", _sync_schema_106_aliases)
+    sa_event.listen(_model_class, "before_update", _sync_schema_106_aliases)
+
+
+@sa_event.listens_for(User, "before_insert")
+def _allocate_user_identity(mapper, connection, target):
+    from app.services.user_accounts import reserve_user_id
+    target.id = reserve_user_id(connection, allocate=True, requested_id=target.id)

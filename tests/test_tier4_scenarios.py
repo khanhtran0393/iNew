@@ -232,8 +232,10 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
         for _ in range(5):
             trip_circuit_breaker(k1_id)
 
-        # Primary Key circuit breaker is open and deactivated
+        # Primary Key is cooling off, while its admin-enabled state is preserved.
         self.assertTrue(is_circuit_open(k1_id))
+        with self.harness.session_scope() as db:
+            self.assertTrue(db.query(AiApiKey).filter_by(id=k1_id).one().is_active)
 
         # Candidates resolution now offers Key 2 as top candidate
         cands = resolve_candidates()

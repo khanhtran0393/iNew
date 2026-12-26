@@ -1,0 +1,41 @@
+# Dedicated integration spec. Existing root iNew.spec is deliberately untouched.
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+SOURCE = Path(@SOURCE@)
+datas = [(str(SOURCE / 'app/web/static'), 'app/web/static'),
+         (str(SOURCE / 'app/web/templates'), 'app/web/templates'),
+         (str(SOURCE / 'ffmpeg'), 'ffmpeg'),
+         (str(SOURCE / 'vieneu/assets'), 'vieneu/assets'),
+         (str(SOURCE / 'models'), 'models'),
+         (str(SOURCE / 'sea_g2p/sea_g2p.bin'), 'sea_g2p')]
+for package in ('trafilatura', 'courlan', 'htmldate', 'certifi', 'vieneu._vendor_v3', '_soundfile_data'):
+    datas += collect_data_files(package)
+binaries = []
+for package in ('onnxruntime', '_soundfile_data', 'kaldi_native_fbank', 'soxr', 'tokenizers'):
+    binaries += collect_dynamic_libs(package)
+for filename in ('_kaldi_native_fbank.pyd', 'kaldi-native-fbank-core.dll'):
+    binaries.append((str(SOURCE / filename), '.'))
+hidden = ['uvicorn', 'uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.loops.asyncio',
+          'uvicorn.protocols.http.auto', 'uvicorn.protocols.http.h11_impl',
+          'uvicorn.protocols.websockets.auto', 'uvicorn.protocols.websockets.websockets_impl',
+          'uvicorn.lifespan.on', 'sqlalchemy.dialects.sqlite', 'sqlalchemy.dialects.postgresql.psycopg2',
+          'pystray._win32', 'python_multipart', 'aiofiles', 'edge_tts', 'onnxruntime',
+          'huggingface_hub', 'sea_g2p.sea_g2p_rs', 'anthropic', 'google.genai',
+          'soundfile', '_soundfile', '_soundfile_data', 'kaldi_native_fbank',
+          '_kaldi_native_fbank', 'soxr', 'tokenizers', 'cffi', '_cffi_backend']
+for package in ('app', 'vieneu', 'vieneu_utils', 'sea_g2p'):
+    # Enumerate source paths instead of importing application packages during the build.
+    for module_path in (SOURCE / package).rglob('*.py'):
+        relative = module_path.relative_to(SOURCE).with_suffix('')
+        parts = relative.parts[:-1] if relative.name == '__init__' else relative.parts
+        if '__pycache__' not in parts:
+            hidden.append('.'.join(parts))
+a = Analysis([@ENTRYPOINT@], pathex=[str(SOURCE)], binaries=binaries, datas=datas,
+             hiddenimports=hidden, hookspath=[], hooksconfig={}, runtime_hooks=[],
+             excludes=['tkinter', 'matplotlib', 'scipy', 'IPython'], noarchive=False)
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='iNewRuntime',
+          debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
+          console=True, contents_directory='.', version=@VERSION_FILE@,
+          icon=str(SOURCE / 'app/web/static/img/app.ico'))
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='iNew')

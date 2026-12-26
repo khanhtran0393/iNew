@@ -31,7 +31,8 @@ def build_report(
     missing: int = 0,
     miss_pct: float = 0.0,
     unrecovered: int = 0,
-    final_pct: float = 0.0
+    final_pct: float = 0.0,
+    completeness: Dict[str, Any] = None,
 ) -> str:
     """Build markdown report for WP01 Telegram collector benchmark."""
     if now is None:
@@ -41,21 +42,26 @@ def build_report(
 
     TARGET_HOURS = 24
     TARGET_CHANNELS = 20
-    LATENCY_TARGET_SECONDS = 5.0
+    from app.services.benchmark_service import LATENCY_TARGET_SECONDS
+    import platform
+    p50 = lat.get("p50") if lat else None
+    measured = completeness is not None and completeness.get("expected") is not None
+    missing_text = f"{completeness['missing']} / {completeness['expected']} tin" if measured else "Chưa đối chiếu được"
+    missing_verdict = _verdict(completeness.get("unrecovered") == 0) if measured and completeness.get("expected", 0) > 0 and completeness.get("status") == "complete" else "CHƯA ĐỦ DỮ LIỆU"
 
     lines = [
         "# BÁO CÁO ĐO KIỂM THỰC TẾ WP01 — BỘ THU THẬP TELEGRAM",
         f"- Thời điểm lập báo cáo: {now_str}",
         f"- Bắt đầu đo: {started_str} — đã chạy **{hours_run:.1f} giờ** / mục tiêu {TARGET_HOURS} giờ",
-        f"- Số kênh Telegram đã kết nối: **{_v(channels)}** / mục tiêu {TARGET_CHANNELS}",
-        "- Máy chạy: máy Mac nội bộ, SQLite (WAL), một tiến trình uvicorn",
+        f"- Số kênh Telegram được bật trong cấu hình: **{_v(channels)}** / mục tiêu {TARGET_CHANNELS}",
+        f"- Máy chạy: {platform.system()}, cơ sở dữ liệu theo cấu hình iNew",
         "",
         "## 1. Kết quả so với tiêu chí",
         "| Tiêu chí | Mục tiêu | Thực tế | Kết luận |",
         "| :--- | :--- | :--- | :---: |",
         f"| Số kênh thực tế | ≥ {TARGET_CHANNELS} | {channels} | {_verdict(channels >= TARGET_CHANNELS)} |",
-        f"| Độ trễ phát hiện (trung vị) | < {LATENCY_TARGET_SECONDS} giây | {lat.get('p50', '—') if lat else '—'} s | {_verdict(lat.get('p50', 99) < LATENCY_TARGET_SECONDS if lat else False)} |",
-        f"| Tỷ lệ bỏ sót cuối cùng | 0% | {final_pct:.2f}% ({unrecovered} tin) | {_verdict(unrecovered == 0)} |",
+        f"| Độ trễ phát hiện (trung vị) | < {LATENCY_TARGET_SECONDS} giây | {_v(p50, 's')} | {_verdict(p50 < LATENCY_TARGET_SECONDS) if p50 is not None else 'CHƯA ĐỦ DỮ LIỆU'} |",
+        f"| Tin chưa thu thập trong lần đối chiếu | 0 tin | {missing_text} | {missing_verdict} |",
         "",
         "## 2. Tài nguyên tiêu thụ",
         "| Chỉ số | Trung bình | Cao nhất |",
@@ -63,4 +69,6 @@ def build_report(
         f"| CPU | {res.get('cpu_avg', '—') if res else '—'}% | {res.get('cpu_max', '—') if res else '—'}% |",
         f"| RAM | {res.get('ram_avg', '—') if res else '—'} MB | {res.get('ram_max', '—') if res else '—'} MB |"
     ]
+    if completeness and completeness.get("error"):
+        lines.extend(["", f"- Lưu ý đối chiếu: {completeness['error']}"])
     return "\n".join(lines)

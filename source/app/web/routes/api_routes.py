@@ -6,6 +6,7 @@ import uuid
 import asyncio
 import logging
 import mimetypes
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -14,17 +15,20 @@ from typing import Dict, List, Optional, Any, Union
 
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import update
 
 from app.config import settings, resolve_media_path, has_path_traversal
 from app.database import get_db
-from app.models import User, RawPost, RawPostMedia, GeneratedVideo, PublishTarget, WorkflowAuditLog, ActionLog
+from app.models import User, RawPost, RawPostMedia, GeneratedVideo, PublishTarget, PublishLog, WorkflowAuditLog, ActionLog, AiUsageLog
+from app.services.publish_platforms import PUBLISH_PLATFORMS, get_publish_target_metadata
 from app.web.auth import get_current_user, require_editor
 from app.services.ai_copilot import run_ai_action, generate_integrated_script, analyze_script_scenes
 from app.services.video_languages import default_voice_for
 from app.services.video_producer import produce_full_video_pipeline
 from app.services.video_remixer import execute_smart_video_remix
+from app.services.video_library_activity import guard_manual_video_render
 from app.services.multi_platform_publisher import dispatch_video_to_targets, PUBLISHABLE_STATUSES
 from app.services.article_fetcher import fetch_article_for_post
 from app.services.voice_studio import synthesize_to_file
@@ -33,6 +37,13 @@ from app.services.web_image_search import search_images_multi_engine, download_i
 
 logger = logging.getLogger("ak_news.api")
 router = APIRouter(prefix="", tags=["api"])
+
+
+def _require_ai_result(result):
+    if not isinstance(result, str) or not result.strip() or result.strip().startswith((
+            'Chưa cấu hình API', 'Lỗi kết nối', 'Không thể kết nối')):
+        raise HTTPException(502, 'AI chưa trả nội dung hợp lệ. Kiểm tra kết nối AI và thử lại; nội dung bài được giữ nguyên.')
+    return result
 
 ALLOWED_IMAGE_DOWNLOAD_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"})
 
@@ -169,6 +180,8 @@ class CustomVideoRenderRequest(BaseModel):
     project: Optional[Dict[str, Any]] = None
     timeline_images: Optional[List[Dict[str, Any]]] = None
     subtitles_srt: Optional[str] = None
+    require_library_save: bool = False
+    defer_library_save: bool = False
 
 
 class AutoStudioPrepareRequest(BaseModel):
@@ -185,17 +198,21 @@ class AutoStudioPrepareRequest(BaseModel):
 
 class PublishVideoRequest(BaseModel):
     post_id: int
+    video_id: Optional[int] = None
     video_rel_path: Optional[str] = None
     video_path: Optional[str] = None
     target_ids: List[int]
     script_data: Optional[Dict[str, Any]] = None
     script: Optional[Dict[str, Any]] = None
+    editorial_revision: Optional[str] = None
+    review_token: Optional[str] = None
 
 
 class ExtractVoiceoverRequest(BaseModel):
     post_id: Optional[int] = None
     script_text: Optional[str] = None
-    save_to_post: Optional[bool] = True
+    save_to_post: Optional[bool] = False
+    editorial_revision: Optional[str] = None
 
 
 class RenderSceneVideoRequest(BaseModel):
@@ -226,7 +243,7 @@ async def ai_action_endpoint(
     VALID_ACTIONS = {"summarize", "rewrite", "headlines", "translate", "deep_dive_15min", "script", "script_long", "integrated_script"}
     if act not in VALID_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Hành động không hợp lệ: {act}")
-    res = await run_ai_action(act, txt, user_id=user.id)
+    res = _require_ai_result(await run_ai_action(act, txt, user_id=user.id))
     return {"ok": True, "success": True, "result": res}
 
 
@@ -252,6 +269,7 @@ async def ai_assist_endpoint(req: AiAssistRequest, user: User = Depends(get_curr
     else:
         res = await run_ai_action(req.action or "summarize", source_text, user_id=user.id)
 
+    _require_ai_result(res)
     # Persist the generated script to ActionLog for reload persistence & audit history
     if res and not res.startswith("Chưa cấu hình API"):
         try:
@@ -293,8 +311,65 @@ async def get_script_scenes_endpoint(req: ScriptScenesRequest, user: User = Depe
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     script = req.script_text or post.edited_text or post.resolved_text or ""
-    scenes = await analyze_script_scenes(script, aspect_ratio=req.aspect_ratio or "9:16", user_id=user.id)
+    if not script.strip():
+        raise HTTPException(status_code=422, detail="Kịch bản chưa có nội dung để phân cảnh")
+    try:
+        import hashlib
+        scene_key = hashlib.sha256((script + (req.aspect_ratio or "9:16")).encode("utf-8")).hexdigest()
+        response_path = settings.outputs_dir / "scene_breakdowns" / str(post.id) / scene_key / "scenes.json"
+        response_path.parent.mkdir(parents=True, exist_ok=True)
+        scenes = await analyze_script_scenes(script, aspect_ratio=req.aspect_ratio or "9:16", user_id=user.id,
+                                              response_path=str(response_path))
+        if not scenes or any(not isinstance(scene, dict) or not str(scene.get("spoken_text") or "").strip()
+                             or not str(scene.get("ai_prompt") or "").strip() for scene in scenes):
+            raise ValueError("AI chưa trả đủ lời đọc và mô tả ảnh cho các cảnh")
+    except Exception:
+        logger.exception("Scene breakdown failed for post %s", post.id)
+        return JSONResponse(status_code=502, content={"ok": False, "success": False,
+            "stage": "scenes", "error_code": "scene_generation_failed",
+            "error": "AI chưa tạo được phân cảnh hợp lệ. Kịch bản đã được giữ lại; kiểm tra kết nối AI và thử lại bước phân cảnh."})
     return {"ok": True, "success": True, "scenes": scenes}
+
+
+async def _checked_scene_breakdown(script, aspect_ratio, user_id, post_id):
+    import hashlib
+    key = hashlib.sha256((script + aspect_ratio).encode('utf-8')).hexdigest()
+    path = settings.outputs_dir/'scene_breakdowns'/str(post_id)/key/'scenes.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        scenes = await analyze_script_scenes(script, aspect_ratio=aspect_ratio, user_id=user_id, response_path=str(path))
+        if not scenes or any(not str(s.get('spoken_text') or '').strip() or not str(s.get('ai_prompt') or '').strip() for s in scenes):
+            raise ValueError('AI chưa trả đủ phân cảnh')
+        return scenes
+    except Exception as exc:
+        logger.exception('Invalid AI scenes for post %s', post_id)
+        raise HTTPException(502, 'AI chưa tạo được phân cảnh hợp lệ. Kịch bản được giữ lại để thử lại bước phân cảnh.') from exc
+
+
+async def _configured_scene_image(prompt, post_id, scene_id, aspect):
+    import hashlib
+    from app.services.flow_service import get_flow_config
+    from app.services.ai_image import ImageJobTerminalError, ImageJobPendingError, validate_image_bytes
+    config = get_flow_config()
+    engine = str(config.get('engine') or 'flow')
+    model = config.get('model') or None
+    key = hashlib.sha256(json.dumps([prompt, aspect, engine, model], ensure_ascii=False).encode()).hexdigest()[:24]
+    path = settings.outputs_dir/f'post_{post_id}'/f'scene_{scene_id}_{key}.png'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and validate_image_bytes(path.read_bytes()):
+        return path
+    try:
+        ok = await generate_image(prompt, path, aspect=aspect, engine=engine, model=model, strict=True)
+        if not ok or not path.is_file():
+            raise RuntimeError('Không có ảnh hợp lệ')
+        return path
+    except ImageJobTerminalError as exc:
+        raise HTTPException(502, 'Nhà cung cấp đã từ chối tác vụ ảnh này. Prompt và kết quả được giữ lại; xem thông báo trong tác vụ trước khi chỉnh sửa hoặc chọn cách tạo khác.') from exc
+    except ImageJobPendingError as exc:
+        raise HTTPException(502, 'Tác vụ ảnh đã được nhận nhưng chưa tải được kết quả. Thử lại cùng cảnh để tiếp tục tác vụ đã có; iNew giữ mã tác vụ.') from exc
+    except Exception as exc:
+        logger.warning('Configured image generation failed: %s', exc)
+        raise HTTPException(502, 'Chưa tạo được ảnh bằng cấu hình đã chọn. Kiểm tra kết nối tạo ảnh và thử lại cảnh này.') from exc
 
 
 @router.post("/api/ai/generate-scene-image")
@@ -302,13 +377,12 @@ async def generate_scene_image_endpoint(req: GenerateSceneImageRequest, user: Us
     post = db.query(RawPost).filter_by(id=req.post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
-    from app.services.ai_image import generate_image
-    out_dir = settings.outputs_dir / f"post_{req.post_id}"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"scene_{req.post_id}_{req.scene_id}_{int(datetime.now().timestamp())}.png"
-    ok = await generate_image(req.prompt, out_file, aspect=req.aspect_ratio or "9:16")
+    if not req.prompt.strip():
+        raise HTTPException(422, 'Prompt ảnh không được để trống')
+    out_file = await _configured_scene_image(req.prompt, req.post_id, req.scene_id, req.aspect_ratio or '9:16')
+    ok = out_file.is_file()
     if ok and out_file.exists():
-        media = RawPostMedia(
+        media = db.query(RawPostMedia).filter_by(raw_post_id=req.post_id, local_path=str(out_file)).first() or RawPostMedia(
             raw_post_id=req.post_id,
             media_type="photo",
             local_path=str(out_file),
@@ -333,6 +407,16 @@ async def generate_all_scenes_endpoint(req: GenerateAllScenesRequest, user: User
     post = db.query(RawPost).filter_by(id=req.post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
+    if not req.scenes or len(req.scenes) > 100:
+        raise HTTPException(422, 'Cần từ 1 đến 100 cảnh hợp lệ')
+    identifiers = []
+    for scene in req.scenes:
+        identifier = scene.get('scene_id')
+        if not isinstance(identifier, int) or isinstance(identifier, bool) or identifier < 1 or not str(scene.get('ai_prompt') or scene.get('scene_description') or '').strip():
+            raise HTTPException(422, 'Mỗi cảnh cần mã số dương và prompt không rỗng')
+        identifiers.append(identifier)
+    if len(set(identifiers)) != len(identifiers):
+        raise HTTPException(422, 'Mã cảnh không được trùng nhau')
     from app.services.ai_image import generate_image
     out_dir = settings.outputs_dir / f"post_{req.post_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -343,10 +427,14 @@ async def generate_all_scenes_endpoint(req: GenerateAllScenesRequest, user: User
         prompt = sc.get("ai_prompt") or sc.get("scene_description") or ""
         if not prompt:
             continue
-        out_file = out_dir / f"scene_{req.post_id}_{sid}_{int(datetime.now().timestamp())}.png"
-        ok = await generate_image(prompt, out_file, aspect=req.aspect_ratio or "9:16")
+        try:
+            out_file = await _configured_scene_image(prompt, req.post_id, sid, req.aspect_ratio or '9:16')
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={'ok': False, 'success': False, 'stage': 'images',
+                'failed_scene': sid, 'generated': generated, 'count': len(generated), 'error': exc.detail})
+        ok = out_file.is_file()
         if ok and out_file.exists():
-            media = RawPostMedia(
+            media = db.query(RawPostMedia).filter_by(raw_post_id=req.post_id, local_path=str(out_file)).first() or RawPostMedia(
                 raw_post_id=req.post_id,
                 media_type="photo",
                 local_path=str(out_file),
@@ -387,8 +475,13 @@ async def extract_voiceover_endpoint(
 
     # Persist clean text to post if requested
     if post and req.save_to_post and clean_text.strip():
-        post.edited_text = clean_text.strip()
-        db.commit()
+        if user.role_slug not in ("admin", "lead") and post.assigned_to != user.id:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền chỉnh sửa bài viết này")
+        from app.services.editorial_workflow import save_editorial_content, EditorialConflict
+        try:
+            save_editorial_content(db, post, user.id, clean_text.strip(), expected_revision=req.editorial_revision)
+        except EditorialConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return {
         "ok": True,
@@ -520,8 +613,12 @@ async def fetch_media_endpoint(req: PostIdRequest, user: User = Depends(require_
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     from app.services.media_fetcher import download_media_for_post
-    await download_media_for_post(post.id)
-    return {"ok": True, "success": True, "message": "Đã hoàn thành nạp media gốc"}
+    downloaded = await download_media_for_post(post.id)
+    return {
+        "ok": bool(downloaded),
+        "success": bool(downloaded),
+        "message": "Đã hoàn thành nạp media gốc" if downloaded else "Không tải được media gốc; hãy kiểm tra đường dẫn nguồn hoặc thử lại.",
+    }
 
 
 @router.post("/api/media/{item_id}/download-from-source")
@@ -685,7 +782,36 @@ async def ai_media_endpoint(req: AiMediaRequest, user: User = Depends(require_ed
             logger.warning(f"Failed to log ai_media generate_image failure: {e_log}")
         return {"ok": False, "success": False, "job_id": job_id, "error": err_msg}
 
-    # F13: Multimodal Vision/OCR Media Describe Analysis
+    # The post editor uses durable, action-specific image/video jobs.
+    from app.services.ai_media import MEDIA_AI_ACTIONS, MediaAIError, start_media_job
+    selected_media_id = req.media_item_id or req.media_id
+    if action in MEDIA_AI_ACTIONS and (selected_media_id or not req.media_path):
+        if not selected_media_id:
+            spec = MEDIA_AI_ACTIONS[action]
+            media_type = spec["media_type"].value
+            allowed_types = ("photo", "image") if media_type == "photo" else (media_type,)
+            selected = db.query(RawPostMedia).filter(
+                RawPostMedia.raw_post_id == req.post_id,
+                RawPostMedia.media_type.in_(allowed_types),
+            ).order_by(RawPostMedia.id).first()
+            if not selected:
+                raise HTTPException(status_code=404, detail="Không tìm thấy tệp media của bài này")
+            selected_media_id = selected.id
+        try:
+            job_id = start_media_job(action, req.post_id, selected_media_id, user.id)
+        except MediaAIError as exc:
+            return {"ok": False, "success": False, "error": str(exc)}
+        return {"ok": True, "success": True, "status": "running", "job_id": job_id}
+    if selected_media_id:
+        selected = db.query(RawPostMedia).filter_by(
+            id=selected_media_id, raw_post_id=req.post_id,
+        ).first()
+        if not selected:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tệp media của bài này")
+    if action not in ("image_describe", "media_describe"):
+        return {"ok": False, "success": False, "error": "Hãy chọn tệp media của bài cho chế độ AI này."}
+
+    # Preserve the direct image-path API used outside the post editor.
     from app.services.ai_copilot import describe_media
 
     # Resolve target media file path
@@ -780,7 +906,8 @@ async def ai_media_endpoint(req: AiMediaRequest, user: User = Depends(require_ed
 
 @router.get("/api/ai-media/jobs/{job_id}")
 def ai_media_job_status(job_id: str, user: User = Depends(get_current_user)):
-    job = _AI_MEDIA_JOBS.get(job_id)
+    from app.services.ai_media import job_status
+    job = job_status(job_id) if job_id.isdecimal() else _AI_MEDIA_JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy công việc AI media")
     return {"ok": True, "success": True, "job": job}
@@ -788,6 +915,7 @@ def ai_media_job_status(job_id: str, user: User = Depends(get_current_user)):
 
 @router.get("/api/posts/{post_id}/ai-media-history")
 def ai_media_history_endpoint(post_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.ai_media import MEDIA_AI_ACTIONS
     logs = db.query(ActionLog).filter(
         ActionLog.entity_type == "raw_post",
         ActionLog.entity_id == post_id,
@@ -809,6 +937,22 @@ def ai_media_history_endpoint(post_id: int, user: User = Depends(get_current_use
             })
         except Exception:
             pass
+    jobs = db.query(AiUsageLog).filter(
+        AiUsageLog.raw_post_id == post_id,
+        AiUsageLog.action.in_(list(MEDIA_AI_ACTIONS)),
+    ).order_by(AiUsageLog.id.desc()).all()
+    items.extend({
+        "id": job.id,
+        "job_id": job.id,
+        "label": MEDIA_AI_ACTIONS[job.action]["title"],
+        "media_item_id": job.media_item_id,
+        "created_at": job.created_at.isoformat() if job.created_at else "",
+        "status": job.status,
+        "result": job.output_text or "",
+        "error": job.error_message,
+        "result_file": job.result_file,
+    } for job in jobs)
+    items.sort(key=lambda item: item["created_at"], reverse=True)
     media_items = db.query(RawPostMedia).filter_by(raw_post_id=post_id).all()
     return {
         "ok": True,
@@ -841,6 +985,7 @@ async def produce_video_endpoint(req: VideoRequest, user: User = Depends(require
 
 
 @router.post("/api/remix-video")
+@guard_manual_video_render
 async def remix_video_endpoint(req: VideoRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     res = await execute_smart_video_remix(
         post_id=req.post_id,
@@ -896,26 +1041,18 @@ async def full_auto_pipeline_endpoint(req: VideoRequest, user: User = Depends(re
             except Exception:
                 db.rollback()
 
-    # 2. Step 2: Extract Clean Voiceover & Persist to post.edited_text
+    _require_ai_result(raw_script)
+    # Narration belongs to the generation draft; editorial text changes only
+    # through an explicit reviewed save.
     from app.services.voice_studio import clean_voiceover_script
     clean_voiceover = clean_voiceover_script(raw_script)
-    if clean_voiceover.strip():
-        post.edited_text = clean_voiceover.strip()
-        db.commit()
-    else:
+    if not clean_voiceover.strip():
         clean_voiceover = raw_script.strip()
 
     # 3. Step 3: Visual Scene Breakdown from HÌNH ẢNH GỢI Ý
-    scenes = await analyze_script_scenes(raw_script, aspect_ratio=ratio, user_id=user.id)
+    scenes = await _checked_scene_breakdown(raw_script, ratio, user.id, post.id)
     if not scenes:
-        # Fallback scene if LLM returns empty
-        scenes = [{
-            "scene_id": 1,
-            "timestamp_estimate": "00:00 - 00:10",
-            "spoken_text": clean_voiceover[:120],
-            "scene_description": post.title or "Bản tin thời sự",
-            "ai_prompt": f"High resolution news documentary editorial photography, 8k: {post.title or 'News'}"
-        }]
+        raise HTTPException(status_code=502, detail="AI chưa trả phân cảnh hợp lệ; kịch bản đã được giữ lại để thử lại.")
 
     # 4. Step 4: Automated Image Generation for ALL Scenes
     from app.services.ai_image import generate_image
@@ -998,7 +1135,7 @@ async def video_editor_script_endpoint(req: PostIdRequest, user: User = Depends(
     if not post:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
     content = post.resolved_text or post.title or ""
-    res = await run_ai_action("video_script", content, user_id=user.id)
+    res = _require_ai_result(await run_ai_action("video_script", content, user_id=user.id))
     from app.services.voice_studio import clean_voiceover_script
     clean_voice = clean_voiceover_script(res)
     hook_title = post.title or ""
@@ -1017,7 +1154,7 @@ async def video_editor_script_endpoint(req: PostIdRequest, user: User = Depends(
 async def video_editor_voiceover_endpoint(req: EditorVoiceoverRequest, user: User = Depends(require_editor)):
     out_dir = settings.outputs_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"voiceover_editor_{int(datetime.now().timestamp())}.mp3"
+    out_file = out_dir / f"voiceover_editor_{uuid.uuid4().hex}.mp3"
     spoken_text = req.voiceover_text or req.text or ""
     if not spoken_text.strip():
         raise HTTPException(status_code=400, detail="Vui lòng cung cấp nội dung giọng đọc")
@@ -1027,7 +1164,7 @@ async def video_editor_voiceover_endpoint(req: EditorVoiceoverRequest, user: Use
     if not ok or not out_file.exists():
         raise HTTPException(status_code=500, detail="Không thể tạo voiceover")
     from app.services.video_remixer import get_media_duration_seconds
-    dur = get_media_duration_seconds(out_file)
+    dur = await asyncio.to_thread(get_media_duration_seconds, out_file)
     v_url = f"/media/download?path={quote(str(out_file))}"
     return {
         "ok": True,
@@ -1075,8 +1212,6 @@ async def prepare_auto_video_studio(
     clean_voiceover = clean_voiceover_script(raw_script).strip()
     if len(clean_voiceover) < 20:
         raise HTTPException(status_code=422, detail="Không tách được lời bình có thể đọc từ kịch bản")
-    post.edited_text = clean_voiceover
-    db.commit()
 
     voice_key = req.voice_key or get_default_video_voice(db)
     if ":" not in voice_key and not voice_key.startswith(("profile:", "clone:")):
@@ -1096,11 +1231,11 @@ async def prepare_auto_video_studio(
     ok = await synthesize_to_file(clean_voiceover, voice_key, voice_path, req.voice_speed or 1.0)
     if not ok or not voice_path.is_file():
         raise HTTPException(status_code=502, detail="Không tạo được tệp TTS; video chưa được xuất")
-    voice_duration = get_media_duration_seconds(str(voice_path))
+    voice_duration = await asyncio.to_thread(get_media_duration_seconds, str(voice_path))
     if voice_duration <= 0:
         raise HTTPException(status_code=502, detail="Không đọc được thời lượng của tệp TTS")
 
-    scenes = await analyze_script_scenes(raw_script, aspect_ratio=aspect, user_id=user.id)
+    scenes = await _checked_scene_breakdown(raw_script, aspect, user.id, post.id)
     if not scenes:
         raise HTTPException(status_code=502, detail="AI chưa tạo được danh sách phân cảnh")
     for index, scene in enumerate(scenes, start=1):
@@ -1208,10 +1343,11 @@ async def prepare_auto_video_studio(
 
 
 @router.post("/api/video-editor/render")
+@guard_manual_video_render
 async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     out_dir = settings.outputs_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"custom_video_{int(datetime.now().timestamp())}.mp4"
+    out_file = out_dir / f"custom_video_{uuid.uuid4().hex}.mp4"
 
     extracted_images: List[str] = []
     if req.media_paths:
@@ -1226,12 +1362,7 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
         extracted_images.append(str(_resolve_input_media(str(req.background_asset), "ảnh nền")))
 
     stored_layers = []
-    if req.layers:
-        from app.services.studio_store import store_layers
-        from app.services.video_editor_service import FRAME_SIZES
-        frame_w, frame_h = FRAME_SIZES.get(req.aspect_ratio or "9:16", (1080, 1920))
-        layer_dir = out_dir / f"layers_{int(datetime.now().timestamp() * 1000)}"
-        stored_layers = store_layers(req.layers, frame_w, frame_h, layer_dir)
+    layer_dir = None
 
     # Generate or resolve voiceover audio
     resolved_audio_inputs: List[Path] = []
@@ -1245,7 +1376,7 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
     if req.voiceover_text and req.voiceover_text.strip():
         v_voice = req.voice_key or req.voice or "edge:vi-VN-HoaiMyNeural"
         v_speed = req.voice_speed or 1.0
-        voiceover_file = out_dir / f"voiceover_editor_{int(datetime.now().timestamp())}.mp3"
+        voiceover_file = out_dir / f"voiceover_editor_{uuid.uuid4().hex}.mp3"
         synthesized = await synthesize_to_file(req.voiceover_text.strip(), v_voice, voiceover_file, v_speed)
         if not synthesized or not voiceover_file.is_file():
             raise HTTPException(status_code=502, detail="Không tạo được tệp TTS; video chưa được xuất")
@@ -1257,7 +1388,9 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
         try:
             from app.services import studio_store
             studio_store.save_project(req.project, user.username, req.post_id)
-        except Exception:
+        except Exception as exc:
+            if req.require_library_save:
+                raise HTTPException(status_code=500, detail="Không lưu được thiết kế Studio; video chưa được xuất") from exc
             pass
 
     from app.services.video_editor_service import render_custom_edited_video
@@ -1285,14 +1418,63 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
         "source_media": extracted_images,
         "scene_timeline": scene_timeline,
         "voiceover_audio": str(voiceover_file) if voiceover_file and voiceover_file.exists() else None,
-        "layers": stored_layers if stored_layers else None,
+        "layers": stored_layers if req.layers is not None else None,
+        "studio_canvas": bool(req.project is not None and req.layers is not None),
+        "background_color": (req.project or {}).get("bg", {}).get("color") or "#0F172A",
+        "background_source": req.background or (req.project or {}).get("bg", {}).get("source", "color"),
+        "framing": req.framing,
         "start_time": req.start_time or 0.0,
         "end_time": req.end_time,
         "voice_volume": req.voice_volume if req.voice_volume is not None else 1.0,
         "original_volume": req.original_volume if req.original_volume is not None else 0.2,
         "output_path": str(out_file)
     }
-    rendered_path = await asyncio.to_thread(render_custom_edited_video, spec)
+    if not spec["studio_canvas"]:
+        spec["subtitles_srt"] = subtitles_text
+    if spec["studio_canvas"] and spec["background_source"] == "post":
+        post = db.query(RawPost).filter_by(id=req.post_id).first()
+        if post:
+            media = [m for m in post.media_items if m.media_type in ("photo", "video")]
+            resolved = []
+            for item in media:
+                if item.local_path and not str(item.local_path).startswith("http"):
+                    try:
+                        resolved.append(str(_resolve_input_media(str(item.local_path), "nền bài viết")))
+                    except HTTPException:
+                        continue
+            spec["post_background_media"] = resolved
+            from app.services.video_remixer import get_media_duration_seconds
+            video_background = next((p for p in resolved if Path(p).suffix.lower() in (".mp4", ".mov", ".avi", ".mkv", ".webm")), None)
+            if video_background:
+                spec["post_background_media"] = [video_background]
+            elif resolved and voiceover_file:
+                photos = [p for p in resolved if Path(p).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+                duration = await asyncio.to_thread(get_media_duration_seconds, str(voiceover_file))
+                per_image = max(2.5, duration / max(1, len(photos)))
+                scene_timeline = []
+                cursor = 0.0
+                for photo in photos:
+                    if cursor >= duration:
+                        break
+                    end = min(duration, cursor + per_image)
+                    scene_timeline.append({"path": photo, "start": cursor, "end": end})
+                    cursor = end
+                spec["scene_timeline"] = scene_timeline
+    try:
+        if req.layers:
+            from app.services.studio_store import store_layers
+            from app.services.video_editor_service import FRAME_SIZES
+            frame_w, frame_h = FRAME_SIZES.get(req.aspect_ratio or "9:16", (1080, 1920))
+            layer_dir = out_dir / f"layers_{uuid.uuid4().hex}"
+            stored_layers = store_layers(req.layers, frame_w, frame_h, layer_dir)
+            spec["layers"] = stored_layers
+        from app.services.tasks import run_blocking
+        rendered_path = await run_blocking(render_custom_edited_video, spec)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        if layer_dir is not None:
+            shutil.rmtree(layer_dir, ignore_errors=True)
     if not rendered_path.is_file() or rendered_path.stat().st_size < 1000:
         raise HTTPException(status_code=502, detail="FFmpeg không tạo được video hoàn chỉnh")
     from app.services.proc import FFPROBE_BIN, CREATE_NO_WINDOW
@@ -1307,7 +1489,7 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
         }
         if sys.platform == "win32":
             probe_kwargs["creationflags"] = CREATE_NO_WINDOW
-        probe = subprocess.run(
+        probe = await asyncio.to_thread(subprocess.run,
             [FFPROBE_BIN, "-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name", "-of", "json", str(rendered_path)],
             **probe_kwargs,
         )
@@ -1331,10 +1513,13 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
     subtitles_path = None
     if subtitles_text.strip():
         subtitles_path = rendered_path.with_suffix(".srt")
-        subtitles_path.write_text(subtitles_text, encoding="utf-8")
+        from app.services.video_editor_service import trim_subtitles_srt
+        render_start = float(req.start_time or 0.0)
+        subtitles_path.write_text(trim_subtitles_srt(subtitles_text, render_start,
+                                                     render_start + verified_duration), encoding="utf-8")
 
     vid_id = None
-    if req.post_id:
+    if req.post_id and not req.defer_library_save:
         try:
             rec = GeneratedVideo(
                 raw_post_id=req.post_id,
@@ -1347,8 +1532,10 @@ async def custom_video_render_endpoint(req: CustomVideoRenderRequest, user: User
             db.commit()
             db.refresh(rec)
             vid_id = rec.id
-        except Exception:
+        except Exception as exc:
             db.rollback()
+            if getattr(req, "require_library_save", False):
+                raise HTTPException(status_code=500, detail="Video đã xuất nhưng chưa lưu được vào Kho video; hãy thử lại") from exc
 
     dur = verified_duration
     v_url = f"/media/download?path={quote(str(rendered_path))}"
@@ -1395,24 +1582,33 @@ async def ai_media_free_endpoint(req: AiMediaRequest, user: User = Depends(requi
 # POST /api/image-search - Search for real images from web
 @router.post("/api/image-search")
 async def image_search_endpoint(req: ImageSearchRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from app.services.web_image_search import SEARCH_ENGINES
     query = req.query
-    engines = req.engines or ["bing", "duckduckgo"]
-    max_results = req.max_results or 20
-    
+    engines = list(dict.fromkeys(engine.strip().lower() for engine in (req.engines or ["bing", "duckduckgo"])))
+    max_results = req.max_results if req.max_results is not None else 20
     if not query or not query.strip():
         raise HTTPException(status_code=400, detail="Cần có truy vấn tìm kiếm")
-    
-    try:
-        results = await search_images_multi_engine(query, engines, max_results)
-        return {
-            "success": True,
-            "results": results,
-            "query": query,
-            "engines": engines,
-            "count": len(results)
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi khi tìm kiếm ảnh: {str(e)}")
+    if any(engine not in SEARCH_ENGINES for engine in engines):
+        raise HTTPException(status_code=422, detail="Nguồn tìm ảnh không được hỗ trợ; chọn bing, duckduckgo hoặc google.")
+    if not 1 <= max_results <= 100:
+        raise HTTPException(status_code=422, detail="Số ảnh cần tìm phải từ 1 đến 100.")
+    engine_errors = []
+    results = await search_images_multi_engine(query, engines, max_results, engine_errors=engine_errors)
+    unavailable = {error["engine"] for error in engine_errors}
+    all_unavailable = not results and all(engine in unavailable for engine in engines)
+    response = {
+        "success": not all_unavailable,
+        "results": results,
+        "query": query,
+        "engines": engines,
+        "count": len(results),
+        "engine_errors": engine_errors,
+    }
+    if all_unavailable:
+        response["error"] = "Các nguồn đã chọn chưa cung cấp kết quả tìm ảnh."
+        response["message"] = " ".join(error["message"] for error in engine_errors)
+        return JSONResponse(status_code=503, content=response)
+    return response
 
 
 # POST /api/image-search/download - Download an image
@@ -1506,30 +1702,274 @@ async def download_image_endpoint(req: ImageDownloadRequest, user: User = Depend
 @router.get("/api/publish-targets")
 def get_publish_targets(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     targets = db.query(PublishTarget).filter_by(is_active=True).all()
-    return {"ok": True, "targets": [{"id": t.id, "name": t.name, "platform": t.platform} for t in targets]}
+    return {"ok": True, "targets": [get_publish_target_metadata(t) for t in targets]}
+
+
+def _require_publishable_post(post):
+    if post.deleted_at is not None or post.status in ("duplicate", "rejected") or post.workflow_status not in ("approved", "completed"):
+        raise HTTPException(status_code=403, detail="Chỉ xuất bản video của bài đã duyệt hoặc hoàn thành, chưa bị xóa hay từ chối.")
+
+
+def _selected_publish_video(db, post_id, video_id=None, supplied_path=None):
+    query = db.query(GeneratedVideo).filter_by(raw_post_id=post_id, status="ready")
+    if video_id is not None:
+        video = query.filter_by(id=video_id).first()
+    elif supplied_path:
+        supplied = resolve_media_path(supplied_path, media_only=True)
+        video = None
+        if supplied:
+            for candidate in query.order_by(GeneratedVideo.id.desc()).all():
+                resolved = resolve_media_path(candidate.file_path, media_only=True)
+                if resolved and resolved.resolve() == supplied.resolve():
+                    video = candidate
+                    break
+    else:
+        video = query.order_by(GeneratedVideo.id.desc()).first()
+    if video is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy video đã hoàn tất thuộc bài viết này.")
+    if has_path_traversal(video.file_path):
+        raise HTTPException(status_code=403, detail="Đường dẫn video không hợp lệ.")
+    path = resolve_media_path(video.file_path, media_only=True)
+    if not path or not path.is_file() or path.stat().st_size == 0:
+        raise HTTPException(status_code=404, detail="Tệp video không tồn tại.")
+    if supplied_path:
+        supplied = resolve_media_path(supplied_path, media_only=True)
+        if not supplied or supplied.resolve() != path.resolve():
+            raise HTTPException(status_code=422, detail="Tệp video không khớp video đã chọn.")
+    return video, path
+
+
+def _publication_selection(req, user, db):
+    post = db.query(RawPost).filter_by(id=req.post_id).first()
+    if not post:
+        raise HTTPException(404, "Không tìm thấy bài viết")
+    _require_publishable_post(post)
+    if not req.target_ids:
+        raise HTTPException(400, "Cần chủ động chọn ít nhất một kênh trước khi xem lại.")
+    if len(req.target_ids) != len(set(req.target_ids)) or any(value <= 0 for value in req.target_ids):
+        raise HTTPException(422, "Danh sách kênh không hợp lệ hoặc trùng lặp.")
+    if req.video_id is None:
+        raise HTTPException(422, "Cần chọn đúng video trong Kho video trước khi xem lại.")
+    video, path = _selected_publish_video(db, post.id, req.video_id, req.video_rel_path or req.video_path)
+    targets = db.query(PublishTarget).filter(PublishTarget.id.in_(req.target_ids), PublishTarget.is_active.is_(True)).all()
+    if len(targets) != len(req.target_ids):
+        raise HTTPException(404, "Một kênh đã tắt hoặc không còn tồn tại; hãy chọn lại đích đăng.")
+    if any(target.platform not in PUBLISH_PLATFORMS for target in targets):
+        raise HTTPException(422, "Có kênh thuộc nền tảng chưa được hỗ trợ.")
+    by_id = {target.id: target for target in targets}
+    return post, video, path, [by_id[value] for value in req.target_ids]
+
+
+@router.post("/api/publish-video/preflight")
+def publication_preflight(req: PublishVideoRequest, request: Request, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    """Read-only local review. No upload, paid provider probe or publish log."""
+    from app.web.routes.settings_routes import _require_publish_origin
+    from app.services.publication_review import build_review, issue_review
+    _require_publish_origin(request)
+    post, video, path, targets = _publication_selection(req, user, db)
+    review, fingerprint = build_review(db, req, user, post, video, path, targets)
+    return {"ok": True, "success": True, "review": review,
+            "review_token": issue_review(user.id, fingerprint), "expires_in_seconds": 900,
+            "notice": "Đã kiểm cấu hình cục bộ. Kết nối và tài khoản nhà cung cấp chưa được xác minh bằng bước này."}
+
+
+class PublishTargetGroupRequest(BaseModel):
+    name: str
+    target_ids: List[int]
+
+
+@router.get("/api/publish-target-groups")
+def publish_target_groups(user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from app.models import AppSetting
+    row = db.query(AppSetting).filter_by(key=f"publish_target_groups:{user.id}").first()
+    try: groups = json.loads(row.value) if row else {}
+    except (TypeError, ValueError): groups = {}
+    return {"ok": True, "groups": groups if isinstance(groups, dict) else {}}
+
+
+@router.post("/api/publish-target-groups")
+def save_publish_target_group(req: PublishTargetGroupRequest, request: Request,
+                              user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from app.models import AppSetting
+    from app.web.routes.settings_routes import _require_publish_origin
+    _require_publish_origin(request)
+    name = req.name.strip()
+    if not name or len(name) > 80 or not req.target_ids or len(req.target_ids) != len(set(req.target_ids)):
+        raise HTTPException(422, "Cần tên nhóm (tối đa 80 ký tự) và các kênh được chọn rõ ràng.")
+    targets = db.query(PublishTarget.id).filter(PublishTarget.id.in_(req.target_ids), PublishTarget.is_active.is_(True)).all()
+    if len(targets) != len(req.target_ids): raise HTTPException(404, "Nhóm có kênh đã tắt hoặc không còn tồn tại.")
+    key = f"publish_target_groups:{user.id}"
+    row = db.query(AppSetting).filter_by(key=key).first()
+    try: groups = json.loads(row.value) if row else {}
+    except (TypeError, ValueError): groups = {}
+    if not isinstance(groups, dict): groups = {}
+    if name not in groups and len(groups) >= 30: raise HTTPException(422, "Đã có 30 nhóm; hãy cập nhật một nhóm đã lưu.")
+    groups[name] = req.target_ids
+    encoded = json.dumps(groups, ensure_ascii=False)
+    if row: row.value = encoded
+    else: db.add(AppSetting(key=key, value=encoded))
+    db.commit()
+    return {"ok": True, "success": True, "groups": groups}
+
+
+@router.get("/api/posts/{post_id}/publish-package/{target_id}")
+def download_publish_package(post_id: int, target_id: int, video_id: Optional[int] = None,
+                             user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    import tempfile
+    import zipfile
+    post = db.query(RawPost).filter_by(id=post_id).first()
+    target = db.query(PublishTarget).filter_by(id=target_id, is_active=True).first()
+    if post is None or target is None or target.platform not in PUBLISH_PLATFORMS:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết hoặc kênh xuất bản.")
+    _require_publishable_post(post)
+    video, video_path = _selected_publish_video(db, post_id, video_id)
+    from app.services.publication_review import package_content
+    title, caption = package_content(post, video)
+    spec = PUBLISH_PLATFORMS[target.platform]
+    package = tempfile.TemporaryFile()
+    try:
+        with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.write(video_path, "video" + video_path.suffix.lower())
+            archive.writestr("title.txt", title)
+            archive.writestr("caption.txt", caption)
+            archive.writestr("metadata.json", json.dumps({"post_id": post.id, "video_id": video.id,
+                "platform": target.platform, "channel_name": target.name, "title": title,
+                "upload_url": spec["upload_url"], "status": "manual_ready"}, ensure_ascii=False, indent=2))
+            archive.writestr("README.txt", f"Đăng thủ công lên {spec['display_name']}\n\n1. Mở {spec['upload_url']} và đăng nhập đúng tài khoản.\n2. Tải video trong gói này lên, sao chép title.txt và caption.txt.\n3. Kiểm tra quyền riêng tư và hoàn tất trên nền tảng.\n\nGói tải này chưa đăng video lên nền tảng và không chứa thông tin cấp quyền.\n")
+        package.seek(0)
+    except Exception:
+        package.close()
+        raise
+    def chunks():
+        try:
+            while True:
+                chunk = package.read(1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            package.close()
+    return StreamingResponse(chunks(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="publish-{post.id}-{target.platform}.zip"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/api/publish-targets/{target_id}/creator-info")
+async def publish_creator_info(target_id: int, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from app.services.security_crypto import decrypt_secret
+    from app.services.platform_uploads import get_tiktok_creator_info, parse_access_token
+    target = db.query(PublishTarget).filter_by(id=target_id, is_active=True).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Kênh không còn tồn tại.")
+    if target.platform != "tiktok" or not target.access_token:
+        raise HTTPException(status_code=400, detail="Kênh chưa có thông tin cấp quyền TikTok.")
+    try:
+        token, _ = parse_access_token(decrypt_secret(target.access_token))
+        creator = await get_tiktok_creator_info(token)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Chưa lấy được thông tin tài khoản TikTok. Kiểm tra token và quyền Content Posting.") from None
+    return {"ok": True, "creator": creator}
+
+
+@router.post("/api/publish-logs/{log_id}/status")
+async def check_publish_status(log_id: int, request: Request, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from app.web.routes.settings_routes import _require_publish_origin
+    from app.services.platform_uploads import get_upload_status
+    from app.services.security_crypto import decrypt_secret
+    _require_publish_origin(request)
+    log = db.query(PublishLog).filter_by(id=log_id).first()
+    if log is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lượt xuất bản.")
+    target = db.query(PublishTarget).filter_by(id=log.publish_target_id).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kênh.")
+    if log.status != "processing":
+        return {"ok": True, "result": {"status": log.status, "success": log.status == "success", "name": target.name,
+            "log_id": log.id, "target_id": target.id,
+            "platform": target.platform, "url": log.published_url if log.status == "success" else "",
+            "upload_url": PUBLISH_PLATFORMS.get(target.platform, {}).get("upload_url", ""),
+            "message": "Đã xác nhận trên nền tảng." if log.status == "success" else "Lượt xuất bản chưa sẵn sàng kiểm tra hoặc đang được kiểm tra."}}
+    # A continuation may create a Zalo article after video conversion. Review
+    # permission can be revoked while the provider is processing the video.
+    post = db.query(RawPost).filter_by(id=log.raw_post_id).first()
+    if post is None or not target.is_active:
+        raise HTTPException(status_code=403, detail="Bài hoặc kênh không còn được phép tiếp tục xuất bản.")
+    _require_publishable_post(post)
+    if not target.access_token:
+        raise HTTPException(status_code=400, detail="Kênh chưa có thông tin cấp quyền.")
+    try:
+        state = json.loads(log.error_message or "{}")
+        if not isinstance(state, dict):
+            state = {}
+    except (TypeError, ValueError):
+        state = {}
+    claimed = db.execute(update(PublishLog).where(PublishLog.id == log_id, PublishLog.status == "processing").values(status="checking").execution_options(synchronize_session=False))
+    db.commit()
+    if claimed.rowcount != 1:
+        raise HTTPException(status_code=409, detail="Lượt xuất bản đang được kiểm tra ở cửa sổ khác.")
+    try:
+        result = await get_upload_status(target.platform, decrypt_secret(target.access_token), log.platform_post_id,
+                                         options={"resume_state": state.get("resume_state")})
+        resume = result.pop("resume_state", None)
+        if not resume and result.get("status") in ("processing", "checking"):
+            resume = state.get("resume_state")
+        log.status = result.get("status", "processing")
+        log.platform_post_id = result.get("platform_post_id") or log.platform_post_id
+        log.published_url = result.get("published_url") or None
+        log.error_message = json.dumps({"message": result.get("message", ""), "resume_state": resume}) if resume else result.get("message")
+        if log.status == "success" or (log.status == "failed" and not result.get("indeterminate")):
+            from app.models import AppSetting
+            db.query(AppSetting).filter_by(key=f"publish_upload_lock:{log.raw_post_id}:{target.id}").delete(synchronize_session=False)
+            db.query(AppSetting).filter_by(key=f"auto_publish_dispatch:{log.raw_post_id}:{target.id}").delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        # A status lookup can complete an asynchronous provider operation. Keep
+        # the checking marker on unknown outcomes; never silently send again.
+        db.rollback()
+        raise HTTPException(status_code=502, detail="Chưa xác nhận được trạng thái. Hãy kiểm tra trực tiếp trên nền tảng trước khi gửi lại.") from None
+    return {"ok": True, "result": {"status": log.status, "success": log.status == "success", "name": target.name,
+        "target_id": target.id,
+        "platform": target.platform, "url": log.published_url if log.status == "success" else "",
+        "message": result.get("message", ""), "log_id": log.id,
+        "upload_url": PUBLISH_PLATFORMS.get(target.platform, {}).get("upload_url", "")}}
 
 
 @router.post("/api/publish-video")
-async def publish_video_endpoint(req: PublishVideoRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
-    post = db.query(RawPost).filter_by(id=req.post_id).first()
-    if not post:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
-    v_path_str = req.video_rel_path or req.video_path or ""
-    if has_path_traversal(v_path_str):
-        raise HTTPException(status_code=403, detail="Đường dẫn không hợp lệ")
-    video_abs = resolve_media_path(v_path_str, media_only=True)
-    if not video_abs or not video_abs.exists():
-        raise HTTPException(status_code=404, detail="Tệp video không tồn tại")
-
-    if not req.target_ids:
-        raise HTTPException(status_code=400, detail="Cần chọn ít nhất một nền tảng xuất bản")
+async def publish_video_endpoint(req: PublishVideoRequest, request: Request, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from app.web.routes.settings_routes import _require_publish_origin
+    from app.services.publication_review import build_review, require_review, freeze_dispatch_intent
+    _require_publish_origin(request)
+    post, selected_video, video_abs, selected_targets = _publication_selection(req, user, db)
+    # Recompute the review immediately before dispatch. Changes to the file,
+    # caption, article approval or target config require another human review.
+    review, fingerprint = await asyncio.to_thread(build_review, db, req, user, post, selected_video, video_abs, selected_targets)
+    require_review(req.review_token, user.id, fingerprint)
+    reviewed_intent = freeze_dispatch_intent(req, user, post, selected_video, video_abs, selected_targets, review)
+    # The dispatcher independently reloads every target immediately before I/O.
+    db.commit()
     results = await dispatch_video_to_targets(
         post_id=req.post_id,
         video_path=video_abs,
         target_ids=req.target_ids,
-        script_data=req.script_data or req.script
+        script_data=req.script_data or req.script,
+        reviewed_intent=reviewed_intent,
     )
-    return {"ok": True, "success": True, "results": results}
+    names = {t.id: t.name for t in selected_targets}
+    for result in results:
+        status = result.get("status") or ("success" if result.get("ok") else "failed")
+        result["status"] = status
+        result["success"] = status == "success" and bool(result.get("ok"))
+        result["published"] = result["success"]
+        result["name"] = names.get(result.get("target_id"), "Kênh")
+        result["url"] = result.get("published_url", "") if result["success"] else ""
+        result.setdefault("upload_url", PUBLISH_PLATFORMS.get(result.get("platform"), {}).get("upload_url", ""))
+        if status == "manual_ready":
+            result["package_url"] = f"/api/posts/{post.id}/publish-package/{result['target_id']}?video_id={selected_video.id}"
+            result["upload_url"] = PUBLISH_PLATFORMS.get(result.get("platform"), {}).get("upload_url", "")
+    confirmed = sum(1 for result in results if result["published"])
+    return {"ok": True, "success": True, "published": bool(results) and confirmed == len(results),
+            "confirmed_count": confirmed, "results": results,
+            "notice": "Chỉ mục được nền tảng xác nhận mới tính là đã đăng. Đang xử lý và gói thủ công chưa phải bài đã đăng."}
 
 
 @router.post("/api/open-in-finder")

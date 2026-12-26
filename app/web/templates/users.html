@@ -3,6 +3,12 @@
 {% block title %}Quản Lý Nhân Viên — iNew{% endblock %}
 
 {% block content %}
+{% if notice %}
+<div role="status" class="mb-4 p-3 rounded-xl bg-white border border-blue-200 text-blue-700 text-sm">{{ notice }}</div>
+{% endif %}
+{% if error %}
+<div role="alert" class="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">{{ error }}</div>
+{% endif %}
 <div class="space-y-6">
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -104,6 +110,14 @@
                                 <form action="/users/{{ u.id }}/toggle" method="POST">
                                     <button type="submit" class="text-[11px] px-2 py-1 rounded bg-[#EFEFF4] border border-[#D9D9DE] hover:bg-[#E5E5EA]">
                                         {{ 'Khóa tài khoản' if u.is_active else 'Mở khóa' }}
+                                    </button>
+                                </form>
+                                <form action="/users/{{ u.id }}/delete" method="POST"
+                                    data-confirm="Xóa tài khoản &quot;{{ u.username }}&quot;?&#10;&#10;Thao tác này không thể hoàn tác. Tài khoản sẽ không thể đăng nhập; bài viết và lịch sử thao tác được giữ lại."
+                                    onsubmit="return confirm(this.dataset.confirm);">
+                                    <input type="hidden" name="confirm_username" value="{{ u.username }}">
+                                    <button type="submit" class="text-[11px] px-2 py-1 rounded bg-red-50 hover:bg-red-800/40 text-red-700 border border-red-200">
+                                        Xóa tài khoản
                                     </button>
                                 </form>
                                 {% endif %}

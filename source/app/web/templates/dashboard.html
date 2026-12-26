@@ -3,6 +3,17 @@
 {% block title %}Tổng quan — iNew{% endblock %}
 
 {% block content %}
+<style>
+    .dashboard-automation-switch { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; border: 0; padding: 2px 0; background: transparent; color: var(--ios-ink); font: inherit; font-weight: 600; cursor: pointer; }
+    .dashboard-automation-track { display: inline-block; position: relative; width: 36px; height: 22px; border-radius: 11px; background: #8A8A8E; transition: background .15s ease; }
+    .dashboard-automation-thumb { display: block; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; transition: transform .15s ease; }
+    .dashboard-automation-switch[aria-checked="true"] .dashboard-automation-track { background: #059669; }
+    .dashboard-automation-switch[aria-checked="true"] .dashboard-automation-thumb { transform: translateX(14px); }
+    .dashboard-automation-switch:focus-visible { outline: 2px solid var(--ios-blue); outline-offset: 4px; border-radius: 4px; }
+    .dashboard-automation-switch:disabled { opacity: .6; cursor: not-allowed; }
+    [data-automation-message]:not([hidden]) { margin-top: 7px; line-height: 1.5; overflow-wrap: anywhere; }
+    [data-automation-message][data-error="true"] { color: #e11d48; }
+</style>
 <div class="space-y-6">
     <!-- Page Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -140,11 +151,11 @@
                     </div>
                     <div class="flex flex-col items-end space-y-1.5 flex-shrink-0">
                         <span class="px-2 py-0.5 rounded-md text-[11px] font-medium 
-                            {% if post.workflow_status == 'new' %}bg-blue-50 text-blue-700 border border-blue-200
-                            {% elif post.workflow_status == 'claimed' %}bg-indigo-50 text-indigo-700 border border-indigo-200
-                            {% elif post.workflow_status == 'approved' %}bg-emerald-50 text-emerald-700 border border-emerald-200
+                            {% if post.workflow_display_status == 'new' %}bg-blue-50 text-blue-700 border border-blue-200
+                            {% elif post.workflow_display_status == 'claimed' %}bg-indigo-50 text-indigo-700 border border-indigo-200
+                            {% elif post.workflow_display_status == 'approved' %}bg-emerald-50 text-emerald-700 border border-emerald-200
                             {% else %}bg-[#EFEFF4] text-[#8A8A8E]{% endif %}">
-                            {{ post.workflow_status | upper }}
+                            {{ post.workflow_display_status | upper }}
                         </span>
                         <a href="/posts/{{ post.id }}" class="text-xs text-blue-700 hover:underline font-medium">Chi tiết</a>
                     </div>
@@ -208,14 +219,32 @@
                         {{ badge(False, 'Chưa có', warn=True) }}
                         {% endif %}
                     </div>
-                    <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/70 border border-[#ECECEE]">
-                        <span class="text-[#3C3C43]">Tự tạo video nháp</span>
-                        {{ badge(True, 'Bật' if health.auto_video else 'Tắt', warn=not health.auto_video) }}
+                    {% set can_manage_automation = current_user and current_user.role and current_user.role.slug == 'admin' %}
+                    {% for feature, label, enabled in [('auto-video', 'Tự tạo video nháp', health.auto_video), ('auto-publish', 'Tự động xuất bản', health.auto_publish)] %}
+                    <div class="p-2.5 rounded-xl bg-white/70 border border-[#ECECEE]" data-automation-row>
+                        <div class="flex items-center justify-between gap-3">
+                            <span id="automation-label-{{ feature }}" class="text-[#3C3C43]">{{ label }}</span>
+                            <button type="button" role="switch" class="dashboard-automation-switch"
+                                data-automation-feature="{{ feature }}"
+                                aria-labelledby="automation-label-{{ feature }}"
+                                aria-describedby="automation-message-{{ feature }}"
+                                aria-checked="{{ 'true' if enabled else 'false' }}"
+                                {% if not can_manage_automation %}disabled title="Chỉ quản trị viên có thể thay đổi cài đặt tự động"{% endif %}>
+                                <span class="dashboard-automation-track" aria-hidden="true"><span class="dashboard-automation-thumb"></span></span>
+                                <span data-automation-state>{{ 'Bật' if enabled else 'Tắt' }}</span>
+                            </button>
+                        </div>
+                        <p id="automation-message-{{ feature }}" data-automation-message role="status" aria-live="polite" hidden></p>
                     </div>
-                    <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/70 border border-[#ECECEE]">
-                        <span class="text-[#3C3C43]">Tự động xuất bản</span>
-                        <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-semibold" title="Bảo vệ Tòa soạn: Cần phê duyệt thủ công trước khi xuất bản">Bảo vệ Tòa soạn (Duyệt tay)</span>
-                    </div>
+                    {% endfor %}
+                    <p class="text-[#8A8A8E] leading-relaxed">
+                        {% if can_manage_automation %}
+                        Bật để chạy theo <a href="/settings/ai" class="text-blue-700 hover:underline">cài đặt và kênh đầu ra</a> đã lưu.
+                        Telegram/Facebook có thể tự đăng khi đã cấu hình; YouTube, TikTok, Douyin và Zalo chuẩn bị gói để tải lên thủ công.
+                        {% else %}
+                        Quản trị viên quản lý các chế độ tự động này.
+                        {% endif %}
+                    </p>
                 </div>
             </div>
 
@@ -224,9 +253,10 @@
                 <div class="font-semibold text-[#1C1C1E] text-sm">💡 Quy trình làm việc nhanh</div>
                 <p>1. Xem tin mới và bấm <b class="text-blue-700">[Nhận xử lý]</b> để khóa bài cho riêng bạn.</p>
                 <p>2. Dùng <b class="text-indigo-700">AI Copilot</b> để dịch, tóm tắt hoặc tạo kịch bản video.</p>
-                <p>3. Gửi duyệt bài viết để Chủ biên phê duyệt trước khi xuất bản thủ công.</p>
+                <p>3. Gửi duyệt bài viết để Chủ biên phê duyệt trước khi xuất bản. Khi bật tự động xuất bản, video sẵn sàng của bài đã duyệt sẽ được chuyển tới kênh đầu ra đang bật.</p>
             </div>
         </div>
     </div>
 </div>
+<script src="/static/js/dashboard_automation.js?v={{ app_version }}" defer></script>
 {% endblock %}

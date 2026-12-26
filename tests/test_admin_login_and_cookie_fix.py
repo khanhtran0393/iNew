@@ -2,8 +2,12 @@
 Test suite for admin login resiliency, strict verification, and flow cookie parsing.
 """
 import os
+import json
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath("."))
 sys.dont_write_bytecode = True
@@ -14,6 +18,9 @@ from app.database import SessionLocal
 from app.models import User, Role
 from app.init_db import hash_password, verify_password
 from app.services.flow_service import parse_cookie_input, delete_account
+from app.services import flow_service
+from app.web.auth import get_db
+from tests.test_harness import IsolatedDatabaseHarness
 
 STRONG_TEST_PW = "StrongAdminSecret!2026"
 WEAK_BACKDOOR_PASSWORDS = [
@@ -28,8 +35,30 @@ WEAK_BACKDOOR_PASSWORDS = [
 
 
 class TestAdminLoginAndCookieFix(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.harness = IsolatedDatabaseHarness()
+        app.dependency_overrides.clear()
+
+        def override_get_db():
+            db = cls.harness.get_session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+
+    @classmethod
+    def tearDownClass(cls):
+        app.dependency_overrides.clear()
+        cls.harness.teardown()
+
     def setUp(self):
-        self.client = TestClient(app, follow_redirects=False)
+        self.client = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+
+    def tearDown(self):
+        self.client.close()
 
     def _with_strong_admin_password(self, fn):
         db = SessionLocal()
@@ -129,7 +158,8 @@ class TestAdminLoginAndCookieFix(unittest.TestCase):
             session_token = login_resp.cookies.get("inew_session")
             self.assertIsNotNone(session_token)
 
-            dash_resp = self.client.get("/dashboard", cookies={"inew_session": session_token})
+            self.client.cookies.set("inew_session", session_token)
+            dash_resp = self.client.get("/dashboard")
             self.assertEqual(dash_resp.status_code, 200)
 
         self._with_strong_admin_password(_run)
@@ -145,6 +175,7 @@ class TestAdminLoginAndCookieFix(unittest.TestCase):
             self.assertIsNotNone(session_token)
 
             # Wrong old password must fail
+            self.client.cookies.set("inew_session", session_token)
             bad_resp = self.client.post(
                 "/users/me/password",
                 data={
@@ -152,12 +183,12 @@ class TestAdminLoginAndCookieFix(unittest.TestCase):
                     "new_password": "UpdatedAdminSecret!2026",
                     "new_password_confirm": "UpdatedAdminSecret!2026",
                 },
-                cookies={"inew_session": session_token},
             )
             self.assertEqual(bad_resp.status_code, 303)
             self.assertIn("err=", bad_resp.headers.get("location", ""))
 
             # Correct old password must succeed
+            self.client.cookies.set("inew_session", session_token)
             change_resp = self.client.post(
                 "/users/me/password",
                 data={
@@ -165,12 +196,13 @@ class TestAdminLoginAndCookieFix(unittest.TestCase):
                     "new_password": "UpdatedAdminSecret!2026",
                     "new_password_confirm": "UpdatedAdminSecret!2026",
                 },
-                cookies={"inew_session": session_token},
             )
             self.assertEqual(change_resp.status_code, 303)
             self.assertIn("ok=", change_resp.headers.get("location", ""))
 
             # Revert back
+            session_token = change_resp.cookies["inew_session"]
+            self.client.cookies.set("inew_session", session_token)
             revert_resp = self.client.post(
                 "/users/me/password",
                 data={
@@ -178,7 +210,6 @@ class TestAdminLoginAndCookieFix(unittest.TestCase):
                     "new_password": STRONG_TEST_PW,
                     "new_password_confirm": STRONG_TEST_PW,
                 },
-                cookies={"inew_session": session_token},
             )
             self.assertEqual(revert_resp.status_code, 303)
             self.assertIn("ok=", revert_resp.headers.get("location", ""))
@@ -202,35 +233,58 @@ class TestAdminLoginAndCookieFix(unittest.TestCase):
         self.assertEqual(len(cookies_dict), 2)
 
     def test_api_flow_add_cookie_endpoint(self):
-        resp = self.client.post(
+        # The route is admin-only; verify the unauthenticated boundary and then
+        # exercise the successful path with the real admin session flow.
+        denied = self.client.post(
             "/api/flow/accounts/cookie",
-            json={"cookies": "__Secure-1PSID=ep_val_1; SID=ep_val_2", "email": "ep_test@gmail.com"},
+            json={"cookies": "__Secure-1PSID=denied; SID=denied", "email": "denied@example.test"},
         )
-        self.assertEqual(resp.status_code, 200)
-        data = resp.json()
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["email"], "ep_test@gmail.com")
-        acc_id = data.get("id")
-        if acc_id:
-            delete_account(acc_id)
+        self.assertEqual(denied.status_code, 401, denied.text)
 
-        resp_list = self.client.post(
-            "/api/flow/accounts/cookie",
-            json={
-                "cookies": [
-                    {"name": "__Secure-1PSID", "value": "ep_list_val_1"},
-                    {"name": "SID", "value": "ep_list_val_2"},
-                ],
-                "email": "ep_list_test@gmail.com",
-            },
-        )
-        self.assertEqual(resp_list.status_code, 200)
-        data_list = resp_list.json()
-        self.assertTrue(data_list["ok"])
-        self.assertEqual(data_list["email"], "ep_list_test@gmail.com")
-        acc_id_list = data_list.get("id")
-        if acc_id_list:
-            delete_account(acc_id_list)
+        def _run(_db, _admin, _expected_hash):
+            login = self.client.post(
+                "/auth/login",
+                data={"username": "admin", "password": STRONG_TEST_PW},
+                headers={"host": "127.0.0.1"},
+            )
+            self.assertEqual(login.status_code, 303, login.text)
+            self.assertTrue(self.client.cookies.get("inew_session"))
+
+            with tempfile.TemporaryDirectory() as data_dir:
+                temp_root = Path(data_dir)
+                accounts_file = temp_root / "flow_accounts.json"
+                accounts_file.write_text(json.dumps({"accounts": []}), encoding="utf-8")
+                with patch.object(flow_service, "DATA_DIR", temp_root), \
+                        patch.object(flow_service, "FLOW_ACCOUNTS_FILE", accounts_file):
+                    resp = self.client.post(
+                        "/api/flow/accounts/cookie",
+                        json={"cookies": "__Secure-1PSID=ep_val_1; SID=ep_val_2", "email": "ep_test@gmail.com"},
+                    )
+                    self.assertEqual(resp.status_code, 200, resp.text)
+                    data = resp.json()
+                    self.assertTrue(data["ok"])
+                    self.assertEqual(data["email"], "ep_test@gmail.com")
+                    self.assertEqual(data["account"]["cookies"][0]["name"], "__Secure-1PSID")
+                    delete_account(data["id"])
+
+                    resp_list = self.client.post(
+                        "/api/flow/accounts/cookie",
+                        json={
+                            "cookies": [
+                                {"name": "__Secure-1PSID", "value": "ep_list_val_1"},
+                                {"name": "SID", "value": "ep_list_val_2"},
+                            ],
+                            "email": "ep_list_test@gmail.com",
+                        },
+                    )
+                    self.assertEqual(resp_list.status_code, 200, resp_list.text)
+                    data_list = resp_list.json()
+                    self.assertTrue(data_list["ok"])
+                    self.assertEqual(data_list["email"], "ep_list_test@gmail.com")
+                    self.assertEqual(data_list["account"]["cookies"][0]["name"], "__Secure-1PSID")
+                    delete_account(data_list["id"])
+
+        self._with_strong_admin_password(_run)
 
 
 if __name__ == "__main__":

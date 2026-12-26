@@ -59,6 +59,14 @@ def apply_saved_config() -> None:
                 settings.AI_MODEL = v
             elif k == "tts_voice" and v:
                 settings.TTS_VOICE = v
+            elif k == "telegram_api_id":
+                settings.TELEGRAM_API_ID = v
+            elif k == "telegram_api_hash":
+                settings.TELEGRAM_API_HASH = v
+            elif k == "telegram_bot_token":
+                settings.TELEGRAM_BOT_TOKEN = v
+            elif k == "public_base_url" and v:
+                settings.PUBLIC_BASE_URL = v
             elif k == "dedup_threshold" and v:
                 try:
                     settings.DEDUP_FUZZY_THRESHOLD = int(v)

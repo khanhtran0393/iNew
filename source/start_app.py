@@ -10,9 +10,26 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 import time
 import subprocess
 import urllib.request
+import json
 import atexit
+import socket
 
-PORT = 8000
+DEFAULT_PORT = 8000
+
+
+def configured_port(environ=None):
+    values = os.environ if environ is None else environ
+    for name in ("INEW_PORT", "PORT"):
+        try:
+            port = int(values.get(name))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            return port
+    return DEFAULT_PORT
+
+
+PORT = configured_port()
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_SCRIPT = os.path.join(BACKEND_DIR, "app", "launcher.py")
 
@@ -41,20 +58,45 @@ def cleanup():
 
 atexit.register(cleanup)
 
-def check_backend_alive(port, timeout=12):
+def is_expected_health(status_code, body, expected_build_id):
+    return (
+        status_code == 200
+        and isinstance(body, dict)
+        and body.get("status") == "ok"
+        and body.get("app") == "iNew"
+        and body.get("build_id") == expected_build_id
+    )
+
+
+def check_backend_alive(port, expected_build_id, timeout=12, process=None):
     start = time.time()
-    url = f"http://127.0.0.1:{port}/health/live"
+    url = f"http://127.0.0.1:{port}/health/info"
     while time.time() - start < timeout:
+        if process is not None and process.poll() is not None:
+            return False
         try:
             with urllib.request.urlopen(url, timeout=1) as resp:
-                if resp.status in (200, 301, 302, 303, 404):
+                body = json.loads(resp.read().decode("utf-8"))
+                if is_expected_health(resp.status, body, expected_build_id) and (
+                    process is None or process.poll() is None
+                ):
                     return True
         except Exception:
             time.sleep(0.5)
     return False
 
+
+def port_is_occupied(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
 def main():
     global backend_proc
+    from app.version import BUILD_ID
+
     print("=" * 65)
     print("      REA APPLICATION ORCHESTRATOR & RUNTIME LAUNCHER")
     print("=" * 65)
@@ -67,17 +109,28 @@ def main():
         with open(env_example, "r", encoding="utf-8") as f_in, open(env_file, "w", encoding="utf-8") as f_out:
             f_out.write(f_in.read())
 
+    if check_backend_alive(PORT, BUILD_ID, timeout=1):
+        print(f"[✓] Đang dùng iNew build {BUILD_ID} đã chạy trên cổng {PORT}.")
+        return 0
+    if port_is_occupied(PORT):
+        print(f"[!] Cổng {PORT} đang được tiến trình khác sử dụng; iNew chưa được khởi chạy.")
+        return 3
+
     # 2. Khởi chạy Backend (enforce -B and PYTHONDONTWRITEBYTECODE)
     child_env = os.environ.copy()
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    child_env["INEW_PORT"] = str(PORT)
+    child_env["PORT"] = str(PORT)
     b_cmd = [sys.executable, "-B", "-m", "app.launcher"]
     print(f"[*] Khởi chạy iNew Launcher trên cổng {PORT}...")
     backend_proc = subprocess.Popen(b_cmd, cwd=BACKEND_DIR, env=child_env)
 
     # 3. Chờ Backend sẵn sàng
     print(f"[*] Đang thẩm định trạng thái cổng {PORT}...")
-    if check_backend_alive(PORT, timeout=12):
+    if check_backend_alive(PORT, BUILD_ID, timeout=12, process=backend_proc):
         print(f"[✓] Backend đã kích hoạt thành công trên http://127.0.0.1:{PORT}!")
+    elif backend_proc.poll() is not None:
+        print(f"[!] Backend đã dừng sớm với mã lỗi {backend_proc.returncode}.")
     else:
         print(f"[!] Cảnh báo: Backend chưa phản hồi sau 12s, vẫn tiến hành theo dõi tiến trình.")
 
@@ -87,6 +140,7 @@ def main():
         pass
 
     print("[*] Phiên làm việc kết thúc.")
+    return backend_proc.returncode
 
 if __name__ == "__main__":
     main()

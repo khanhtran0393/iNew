@@ -1,6 +1,8 @@
 import os
+import asyncio
 import re
 import json
+import threading
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Any, Optional
@@ -138,6 +140,18 @@ def _log_copilot_usage(
         db.close()
 
 
+_TEXT_SLOTS = threading.BoundedSemaphore(2)
+
+
+async def _bounded_complete(**kwargs):
+    while not _TEXT_SLOTS.acquire(blocking=False):
+        await asyncio.sleep(.1)
+    try:
+        return await complete(**kwargs)
+    finally:
+        _TEXT_SLOTS.release()
+
+
 async def _complete_with_fallback(
     candidates: List[Dict[str, Any]],
     prompt: str,
@@ -145,21 +159,32 @@ async def _complete_with_fallback(
     image_path: Optional[str] = None,
     task: str = "rewrite",
     user_id: Optional[int] = None,
+    validate_response=None,
+    response_path: Optional[str] = None,
+    raise_on_failure: bool = False,
     **kwargs
 ) -> str:
     errors = []
     for cand in candidates:
         try:
-            res = await complete(
+            res = await _bounded_complete(
                 provider=cand["provider"],
                 api_key=cand["api_key"],
                 model=cand.get("model"),
                 prompt=prompt,
                 max_tokens=max_tokens,
                 base_url=cand.get("base_url"),
+                custom_system_instruction=cand.get("custom_system_instruction"),
                 image_path=image_path,
                 **kwargs
             )
+            if not res or not res.strip():
+                raise LLMError("AI provider returned an empty response")
+            if response_path:
+                from pathlib import Path
+                Path(response_path).write_text(res, encoding="utf-8")
+            if validate_response:
+                validate_response(res)
             if cand.get("key_id"):
                 record_key_usage(cand["key_id"], success=True)
             if res:
@@ -174,12 +199,17 @@ async def _complete_with_fallback(
                 )
             return res
         except Exception as e:
+            if response_path and getattr(e, "response_text", None):
+                from pathlib import Path
+                Path(response_path).write_text(e.response_text, encoding="utf-8")
             errors.append(f"{cand.get('provider')}: {e}")
             if cand.get("key_id"):
                 trip_circuit_breaker(cand["key_id"], cooldown_seconds=60.0)
             continue
     if errors:
         logger.warning(f"All AI candidates failed: {' | '.join(errors)}")
+        if raise_on_failure:
+            raise LLMError(" | ".join(errors))
     return ""
 
 
@@ -304,7 +334,7 @@ async def post_text_for_ai(post_id: int) -> str:
         db.close()
 
 
-def get_length_instruction(script_length: str, custom_minutes: float = 1.0) -> str:
+def get_length_instruction(script_length: str, custom_minutes: float = 1.0, language: str = "vi") -> str:
     if script_length == "shorts_60s":
         return (
             "- THỜI LƯỢNG MỤC TIÊU: Dưới 60 giây (tương đương 130 - 150 từ nói).\n"
@@ -314,8 +344,14 @@ def get_length_instruction(script_length: str, custom_minutes: float = 1.0) -> s
             "  + KÊU GỌI HÀNH ĐỘNG (5 - 10 giây): Câu hỏi tranh luận hoặc kêu gọi đăng ký kênh."
         )
     elif script_length == "youtube_3_5m":
+        # Actual Vietnamese Nam Minh output reads about 230-240 space-separated
+        # syllables per minute, rather than the English word rate used before.
+        word_budget = ("850 - 1050 đơn vị cách nhau bằng dấu cách trong RIÊNG phần LỜI BÌNH; "
+                       "không tính tiêu đề, 5W1H và hashtags" if language.lower() == "vi" else "550 - 750 từ")
         return (
-            "- THỜI LƯỢNG MỤC TIÊU: 3 đến 5 phút (khoảng 550 - 750 từ).\n"
+            f"- THỜI LƯỢNG MỤC TIÊU: 3 đến 5 phút (khoảng {word_budget}).\n"
+            "- Chỉ diễn giải đầy đủ thông tin đã có trong nguồn. Không bịa số liệu, trích dẫn, "
+            "bối cảnh hay diễn biến; không thêm sự kiện chỉ để đủ độ dài.\n"
             "- CẤU TRÚC BẮT BUỘC:\n"
             "  + Mở đầu hấp dẫn đặt vấn đề (30 giây).\n"
             "  + Thân bài chia thành 3 luận điểm sâu sắc có số liệu, dẫn chứng thực tế.\n"
@@ -332,7 +368,7 @@ def get_length_instruction(script_length: str, custom_minutes: float = 1.0) -> s
             "  5. Thông điệp kết thúc và góc nhìn suy ngẫm."
         )
     else:
-        mins = max(0.5, float(custom_minutes or 1.0))
+        mins = max(0.25, float(custom_minutes or 1.0))
         target_words = int(mins * 140)
         return (
             f"- THỜI LƯỢNG MỤC TIÊU: Khoảng {mins} phút (tương đương khoảng {target_words} từ nói, tốc độ ~140 từ/phút).\n"
@@ -351,6 +387,88 @@ def get_headline_style_name(style_code: str) -> str:
     return styles.get(style_code, "Hấp dẫn, thời sự và chuẩn xác")
 
 
+def _fit_vietnamese_narration(text, final=False):
+    """Select complete AI-written sentences; never pad or cut a sentence."""
+    from app.services.voice_studio import clean_voiceover_script
+    text = clean_voiceover_script(text).strip()
+    if 290 <= len(text.split()) <= 360:
+        return text
+    sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?。！？])\s+", text) if sentence.strip()]
+    outro = sentences[-1:] if final else []
+    prefix = sentences[:-1] if final else sentences
+    candidates = []
+    for end in range(1, len(prefix) + 1):
+        result = " ".join(prefix[:end] + outro)
+        count = len(result.split())
+        if 290 <= count <= 360:
+            candidates.append((abs(count - 330), result))
+        elif count > 360:
+            break
+    if not candidates:
+        raise LLMError("Lời bình AI chưa có đủ câu hoàn chỉnh để giữ khoảng 330 đơn vị; cần tạo lại phần này")
+    return min(candidates, key=lambda item: item[0])[1]
+
+
+async def _generate_vietnamese_youtube_script(text, candidates, headline_instruction, aspect_ratio, user_id,
+                                             response_path=None):
+    """Keep each provider response small while writing a complete Vietnamese narration."""
+    metadata_prompt = (
+        "Bạn là biên tập viên bản tin. Chỉ dùng thông tin trong NỘI DUNG NGUỒN bên dưới; "
+        "không bịa số liệu, trích dẫn, bối cảnh hoặc diễn biến. Chưa viết lời bình ở lượt này. "
+        f"Chuẩn bị bản tin tiếng Việt khung hình {aspect_ratio}, tiêu đề {headline_instruction}. "
+        "Trả gọn tối đa 300 đơn vị cách nhau bằng dấu cách, đúng các mục:\n"
+        "# 🏷️ 5 GỢI Ý TIÊU ĐỀ\n1. ...\n2. ...\n3. ...\n4. ...\n5. ...\n"
+        "# 📑 TỔNG HỢP 5W1H & SA-PÔ CỐT LÕI\n"
+        "Sáu yếu tố và sa-pô ngắn, ghi rõ điểm nguồn chưa cung cấp.\n"
+        "# DÀN Ý BA PHẦN\n1. Mở đầu và thông tin chính.\n"
+        "2. Các chi tiết bổ sung từ nguồn, tránh nhắc lại phần một.\n"
+        "3. Các chi tiết còn lại và kết luận thận trọng, tránh lặp hai phần trước.\n"
+        "# 🔖 HASHTAGS ĐỀ XUẤT\nCác hashtags phù hợp nguồn.\n\nNỘI DUNG NGUỒN:\n" + text)
+    from pathlib import Path
+    def output_path(suffix):
+        path = Path(response_path) if response_path else None
+        return str(path.with_name(path.stem + suffix)) if path else None
+    metadata = await _complete_with_fallback(candidates, metadata_prompt, max_tokens=1500,
+        response_path=output_path(".metadata.txt"), task="auto_video", user_id=user_id, raise_on_failure=True)
+    parts = []
+    for index in range(1, 4):
+        previous = "\n\n".join(parts) if parts else "Chưa có phần trước."
+        prompt = (
+            f"Viết PHẦN {index}/3 của LỜI BÌNH cho một bản tin tiếng Việt dài 3 đến 5 phút. "
+            "MỖI phần nhắm 320 đến 340 đơn vị cách nhau bằng dấu cách; tổng ba phần 900 đến 1050. "
+            "Chỉ trả lời đọc liên tục, không tiêu đề, không nhãn phần, không markdown, không hashtags. "
+            "Viết số và chữ viết tắt thành cách đọc tự nhiên. Chỉ diễn giải các dữ kiện trong nguồn; "
+            "không bịa số liệu, trích dẫn, sự kiện, nguyên nhân, dự báo hay khuyến cáo. "
+            "Không lặp dữ kiện hay câu đã viết trong phần trước. Nguồn không có thông tin thì "
+            "không tự bổ sung. Liên kết câu và giải thích cách hiểu thận trọng mà không thêm tuyên bố. "
+            + ("Mở đầu cuốn hút rồi đưa thông tin quan trọng nhất theo tháp ngược. " if index == 1 else
+               "Tiếp nối tự nhiên, không chào lại và không tóm tắt lại phần trước. ")
+            + ("Kết thúc bản tin thận trọng, không thêm dự báo ngoài nguồn. " if index == 3 else
+               "Để phần tiếp theo tiếp tục, chưa kết luận toàn bản tin. ")
+            + "\n\nNỘI DUNG NGUỒN DUY NHẤT:\n" + text
+            + "\n\nDÀN Ý VÀ THÔNG TIN BIÊN TẬP:\n" + metadata
+            + "\n\nLỜI ĐỌC ĐÃ VIẾT (chỉ để tránh lặp, không phải nguồn dữ kiện mới):\n" + previous)
+        from app.services.voice_studio import clean_voiceover_script
+        def validate_part(raw):
+            _fit_vietnamese_narration(raw, final=index == 3)
+        raw = await _complete_with_fallback(candidates, prompt, max_tokens=1500, validate_response=validate_part,
+            response_path=output_path(f".part-{index:03d}.txt"),
+            task="auto_video", user_id=user_id, raise_on_failure=True)
+        part = _fit_vietnamese_narration(raw, final=index == 3)
+        parts.append(part)
+        logger.info("Vietnamese narration part %s/3: raw_units=%s kept_units=%s complete_sentences=True",
+                    index, len(clean_voiceover_script(raw).strip().split()), len(part.split()))
+    narration = "\n\n".join(parts)
+    units = len(narration.split())
+    if not 850 <= units <= 1050:
+        raise LLMError(f"AI trả lời bình {units} đơn vị, ngoài mục tiêu 850 đến 1050 cho bản tin 3 đến 5 phút")
+    metadata_parts = re.split(r"(?mi)^#{1,6}\s*(?:🔖\s*)?HASHTAGS[^\n]*\n", metadata, maxsplit=1)
+    intro = metadata_parts[0].strip()
+    hashtags = metadata_parts[1].strip() if len(metadata_parts) > 1 else ""
+    return (intro + "\n\n---\n# 🎙️ LỜI BÌNH KỊCH BẢN VOICE-OVER (SẴN SÀNG CHO PHÁT THANH / TTS)\n"
+            + narration + "\n\n---\n# 🔖 HASHTAGS ĐỀ XUẤT\n" + hashtags)
+
+
 async def generate_integrated_script(
     text: str,
     language: str = "vi",
@@ -358,7 +476,8 @@ async def generate_integrated_script(
     custom_minutes: float = 1.0,
     headline_style: str = "sensational",
     aspect_ratio: str = "9:16",
-    user_id: Optional[int] = None
+    user_id: Optional[int] = None,
+    response_path: Optional[str] = None,
 ) -> str:
     """
     Sinh kịch bản phát thanh/video kết hợp 5W1H + Tháp Ngược + 4 Mức độ dài + 5 Kiểu Tít + Tỉ lệ khung hình.
@@ -376,7 +495,7 @@ async def generate_integrated_script(
         "es": "Español (Tiếng Tây Ban Nha)"
     }
     lang_label = lang_name_map.get(language.lower(), "Tiếng Việt")
-    length_instruction = get_length_instruction(script_length, custom_minutes)
+    length_instruction = get_length_instruction(script_length, custom_minutes, language)
     headline_instruction = get_headline_style_name(headline_style)
 
     system_prompt = f"""Bạn là Tổng biên tập và Chuyên gia biên kịch video/phát thanh hàng đầu.
@@ -427,8 +546,12 @@ YÊU CẦU ĐỊNH DẠNG ĐẦU RA (Rõ ràng, chuyên nghiệp, dễ sử dụ
     if not candidates:
         return "Chưa cấu hình API key AI. Vui lòng vào mục Cài đặt AI để thêm key (Google Gemini, OpenAI, Claude hoặc DeepSeek)."
 
+    if language.lower() == "vi" and script_length == "youtube_3_5m":
+        return await _generate_vietnamese_youtube_script(text, candidates, headline_instruction, aspect_ratio, user_id,
+                                                        response_path=response_path)
+
     prompt_full = f"{system_prompt}\n\nNỘI DUNG NGUỒN CẦN XỬ LÝ:\n{text}"
-    max_tokens = 4096 if script_length in ("podcast_10_15m", "custom") else 2048
+    max_tokens = 4096 if script_length in ("youtube_3_5m", "podcast_10_15m", "custom") else 2048
     res = await _complete_with_fallback(candidates, prompt_full, max_tokens=max_tokens, task="auto_video", user_id=user_id)
     return res or "Lỗi kết nối tới nhà cung cấp AI."
 
@@ -458,10 +581,118 @@ def _parse_scenes_from_structured_script(text: str, aspect_ratio: str = "9:16") 
     return scenes
 
 
+def _classic_pollinations_candidate(candidate: Dict[str, Any]) -> bool:
+    from urllib.parse import urlsplit
+    root = candidate.get("base_url") or "https://text.pollinations.ai/openai"
+    return ((candidate.get("provider") or "").lower() == "pollinations"
+            and urlsplit(root).hostname == "text.pollinations.ai"
+            and str(candidate.get("api_key") or "").lower() in {"", "free", "none", "anonymous"})
+
+
+def _exact_narration_segments(narration: str) -> List[str]:
+    """Keep complete source sentences and their whitespace; never ask AI to retype narration."""
+    segments, current = [], ""
+    for sentence in re.findall(r".+?(?:[.!?。！？](?:\s+|$)|$)", narration, re.S):
+        if current and (len((current + sentence).split()) > 90 or len(current + sentence) > 600):
+            segments.append(current)
+            current = ""
+        current += sentence
+    if current:
+        segments.append(current)
+    if not segments or "".join(segments) != narration:
+        raise ValueError("Không chia được nguyên vẹn lời đọc để tạo prompt ảnh")
+    return segments
+
+
+async def _analyze_classic_scene_batches(narration, aspect_ratio, candidates, user_id, response_path):
+    """Bound every provider's reply to three prompts and preserve exact narration.
+
+    Keep the existing helper name for callers; the batching now applies to all
+    providers, including compatible gateways that reject large output budgets.
+    """
+    from pathlib import Path
+    segments = _exact_narration_segments(narration)
+    scenes = []
+    for first in range(0, len(segments), 3):
+        batch = [{"scene_id": index + 1, "narration": segments[index]}
+                 for index in range(first, min(first + 3, len(segments)))]
+        expected_ids = [item["scene_id"] for item in batch]
+        parsed = []
+
+        def validate(raw):
+            candidate = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw.strip(), flags=re.I)
+            result = json.loads(candidate)
+            if (not isinstance(result, list) or len(result) != len(batch)
+                    or any(not isinstance(item, dict) for item in result)
+                    or [item.get("scene_id") for item in result] != expected_ids):
+                raise ValueError("AI phải trả đúng mỗi mã cảnh trong lượt, theo thứ tự")
+            for item in result:
+                prompt = str(item.get("ai_prompt") or "").strip()
+                if not 40 <= len(prompt.split()) <= 90 or not str(item.get("scene_description") or "").strip():
+                    raise ValueError("Mỗi cảnh cần mô tả và prompt ảnh tiếng Anh từ 40 đến 90 từ")
+            parsed[:] = result
+
+        prompt = (
+            "Bạn là đạo diễn hình ảnh tin tức. Chỉ trả một mảng JSON hoàn chỉnh, không markdown. "
+            "Với MỖI đoạn lời đọc được đánh mã dưới đây, viết đúng một đối tượng theo thứ tự: "
+            '{"scene_id": số đã cho, "scene_description": "mô tả ngắn bằng tiếng Việt", '
+            '"ai_prompt": "40 đến 70 từ tiếng Anh mô tả ảnh phóng sự chi tiết"}. '
+            "Chỉ minh họa sự kiện trong đoạn tương ứng, không thêm tình tiết hay tuyên bố. "
+            f"Bố cục {aspect_ratio}, cinematic editorial photojournalism, realistic natural lighting, "
+            "no text, no watermark, no logo. Không chép lại lời đọc; không chia thêm cảnh. "
+            "Đóng đủ mọi dấu ngoặc và dấu nháy.\n\n" + json.dumps(batch, ensure_ascii=False)
+        )
+        raw_path = str(Path(response_path).with_name(
+            f"{Path(response_path).stem}.batch-{first // 3 + 1:03d}.txt")) if response_path else None
+        logger.info("AI scene batch %s/%s: scenes %s", first // 3 + 1, (len(segments) + 2) // 3, expected_ids)
+        reused = False
+        if raw_path:
+            import hashlib
+            from urllib.parse import urlsplit
+            signature = json.dumps({"prompt": prompt, "max_tokens": 1500, "candidates": candidates},
+                                   ensure_ascii=False, sort_keys=True, default=str)
+            request_hash = hashlib.sha256(signature.encode("utf-8")).hexdigest()
+            receipt_path = Path(raw_path).with_suffix(".request.json")
+            try:
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                receipt = {}
+            if (receipt.get("request_sha256") == request_hash and Path(raw_path).is_file()
+                    and receipt.get("response_sha256") == hashlib.sha256(Path(raw_path).read_bytes()).hexdigest()):
+                try:
+                    validate(Path(raw_path).read_text(encoding="utf-8"))
+                    reused = True
+                    logger.info("Using verified original AI scene response for batch %s", first // 3 + 1)
+                except (ValueError, TypeError, KeyError):
+                    pass
+            if not reused and Path(raw_path).is_file():
+                previous_hash = hashlib.sha256(Path(raw_path).read_bytes()).hexdigest()[:12]
+                Path(raw_path).replace(Path(raw_path).with_suffix(f".previous-{previous_hash}.txt"))
+            receipt = {"request_sha256": request_hash, "scene_ids": expected_ids,
+                "provider_hosts": [urlsplit(c.get("base_url") or "https://text.pollinations.ai/openai").hostname
+                                   for c in candidates], **({"response_sha256": receipt["response_sha256"]} if reused else {})}
+            receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+        if not reused:
+            await _complete_with_fallback(candidates, prompt, max_tokens=1500, task="video_summary", user_id=user_id,
+                                          validate_response=validate, response_path=raw_path, raise_on_failure=True)
+            if raw_path:
+                receipt["response_sha256"] = hashlib.sha256(Path(raw_path).read_bytes()).hexdigest()
+                receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+        for item in parsed:
+            scenes.append({**item, "spoken_text": segments[item["scene_id"] - 1]})
+    if "".join(scene["spoken_text"] for scene in scenes) != narration:
+        raise ValueError("Phân cảnh không bảo toàn nguyên vẹn lời đọc")
+    if response_path:
+        Path(response_path).write_text(json.dumps(scenes, ensure_ascii=False, indent=2), encoding="utf-8")
+    return scenes
+
+
 async def analyze_script_scenes(
     script_text: str,
     aspect_ratio: str = "9:16",
-    user_id: Optional[int] = None
+    user_id: Optional[int] = None,
+    narration_text: Optional[str] = None,
+    response_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Phân tích kịch bản thành các phân cảnh trực quan (Scene Breakdown).
@@ -469,59 +700,22 @@ async def analyze_script_scenes(
     ƯU TIÊN sử dụng trực tiếp các mục 'HÌNH ẢNH GỢI Ý' có sẵn trong kịch bản đề xuất.
     """
     # 1. Ưu tiên trích xuất trực tiếp nếu kịch bản đã có sẵn cấu trúc HÌNH ẢNH GỢI Ý / LỜI BÌNH
-    if "HÌNH ẢNH GỢI Ý" in script_text or "LỜI BÌNH" in script_text:
+    if "HÌNH ẢNH GỢI Ý" in script_text and narration_text is None:
         direct_scenes = _parse_scenes_from_structured_script(script_text, aspect_ratio)
         if direct_scenes:
             return direct_scenes
-    system_prompt = f"""Bạn là Đạo diễn hình ảnh và Giám đốc nghệ thuật (Art Director) chuyên nghiệp.
-Hãy đọc kỹ kịch bản sau và phân tách thành danh sách các phân cảnh hình ảnh minh họa trải dài theo mạch nội dung.
-
-Tỉ lệ khung hình mục tiêu: {aspect_ratio}.
-
-QUY TẮC CỐT LÕI VỀ HÌNH ẢNH GỢI Ý:
-1. Nếu trong kịch bản đầu vào ĐÃ CÓ SẴN các mục "HÌNH ẢNH GỢI Ý" (hoặc Visual suggestions, mô tả hình ảnh), bạn BẮT BUỘC PHẢI ƯU TIÊN SỬ DỤNG TRỰC TIẾP các gợi ý hình ảnh đó làm "scene_description".
-2. Từ "scene_description", bạn chuyển dịch và tối ưu hóa thành "ai_prompt" bằng tiếng Anh chi tiết, phong cách nhiếp ảnh phóng sự tài liệu chuẩn điện ảnh (cinematic editorial photojournalism) để tạo ảnh AI chất lượng cao.
-3. Ghép nối chính xác 1-1 giữa "spoken_text" (lời đọc thoại của phân cảnh đó) và "scene_description" (hình ảnh gợi ý tương ứng).
-
-YÊU CẦU BẮT BUỘC:
-Trả về ĐÚNG VÀ DUY NHẤT một mảng JSON nằm trong khối ```json ... ``` theo cấu trúc:
-[
-  {{
-    "scene_id": 1,
-    "timestamp_estimate": "00:00 - 00:08",
-    "spoken_text": "Câu văn hoặc lời bình thoại trong phân cảnh này",
-    "scene_description": "Mô tả ngắn gọn bằng tiếng Việt cảnh quay trực quan (lấy trực tiếp từ HÌNH ẢNH GỢI Ý của kịch bản)",
-    "ai_prompt": "Detailed cinematic editorial photojournalism prompt in English, ultra-realistic, natural lighting, professional photography, 8k, aspect ratio {aspect_ratio}, no text, no watermark, no logo"
-  }}
-]
-"""
     candidates = _collect_ai_candidates("video_summary")
     if not candidates:
-        return []
+        raise LLMError("Chưa cấu hình kết nối AI phù hợp để phân cảnh")
+    # The same bounded, validated path must serve both Studio and one-click.
+    # A single huge response used to truncate and become a successful empty list.
+    if narration_text is None:
+        from app.services.voice_studio import clean_voiceover_script
+        narration_text = clean_voiceover_script(script_text).strip()
+    if not narration_text.strip():
+        raise ValueError("Kịch bản chưa có lời đọc để phân cảnh")
+    return await _analyze_classic_scene_batches(narration_text, aspect_ratio, candidates, user_id, response_path)
 
-    prompt_full = f"{system_prompt}\n\nKỊCH BẢN ĐẦU VÀO:\n{script_text}"
-    raw = await _complete_with_fallback(candidates, prompt_full, max_tokens=3000, task="video_summary", user_id=user_id)
-    if not raw:
-        return []
-
-    # Extract JSON array
-    try:
-        json_candidate = None
-        match = re.search(r"```(?:json)?\s*(\[[\s\S]*?\])\s*```", raw, re.IGNORECASE)
-        if match:
-            json_candidate = match.group(1)
-        else:
-            match2 = re.search(r"(\[[\s\S]*?\])", raw)
-            if match2:
-                json_candidate = match2.group(1)
-        if json_candidate:
-            cleaned_json = re.sub(r",\s*([}\]])", r"\1", json_candidate)
-            parsed = json.loads(cleaned_json)
-            if isinstance(parsed, list):
-                return [item for item in parsed if isinstance(item, dict)]
-    except Exception as e:
-        logger.warning(f"Failed to parse scenes JSON: {e}. Raw: {raw[:200]}")
-    return []
 
 
 async def run_ai_action(action: str, text: str, user_id: Optional[int] = None, **kwargs) -> str:

@@ -51,7 +51,7 @@
         <label class="flex items-center gap-1.5 text-[#3C3C43]"><input type="checkbox" name="media" value="yes" {{ 'checked' if f.media == 'yes' else '' }} class="rounded bg-white border-[#D9D9DE]"> Có ảnh/video</label>
         <div class="flex gap-2 col-span-2 md:col-span-1 lg:col-span-2">
             <button type="submit" class="flex-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold">Lọc</button>
-            <a href="/feed" class="px-3 py-2 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] text-[#3C3C43]">Xóa lọc</a>
+            <a href="/feed?reset=1" class="px-3 py-2 rounded-xl bg-[#EFEFF4] border border-[#D9D9DE] text-[#3C3C43]">Xóa lọc</a>
         </div>
     </form>
 
@@ -69,16 +69,16 @@
                 <!-- Status Badges -->
                 <div class="flex flex-wrap items-center gap-1.5 mb-2.5">
                     <span class="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider
-                        {% if post.workflow_status == 'new' %}bg-blue-50 text-blue-700 border border-blue-200
-                        {% elif post.workflow_status == 'claimed' %}bg-indigo-50 text-indigo-700 border border-indigo-200
-                        {% elif post.workflow_status == 'verifying' %}bg-amber-50 text-amber-700 border border-amber-200
-                        {% elif post.workflow_status == 'editing' %}bg-purple-50 text-purple-700 border border-purple-200
-                        {% elif post.workflow_status == 'reviewing' %}bg-yellow-50 text-yellow-700 border border-yellow-200
-                        {% elif post.workflow_status == 'approved' %}bg-emerald-50 text-emerald-700 border border-emerald-200
-                        {% elif post.workflow_status == 'completed' %}bg-emerald-100 text-emerald-700 border border-emerald-700
-                        {% elif post.workflow_status in ['skipped', 'archived'] %}bg-[#EFEFF4] text-[#8A8A8E] border border-[#D9D9DE]
+                        {% if post.workflow_display_status == 'new' %}bg-blue-50 text-blue-700 border border-blue-200
+                        {% elif post.workflow_display_status == 'claimed' %}bg-indigo-50 text-indigo-700 border border-indigo-200
+                        {% elif post.workflow_display_status == 'verifying' %}bg-amber-50 text-amber-700 border border-amber-200
+                        {% elif post.workflow_display_status == 'editing' %}bg-purple-50 text-purple-700 border border-purple-200
+                        {% elif post.workflow_display_status == 'reviewing' %}bg-yellow-50 text-yellow-700 border border-yellow-200
+                        {% elif post.workflow_display_status == 'approved' %}bg-emerald-50 text-emerald-700 border border-emerald-200
+                        {% elif post.workflow_display_status == 'completed' %}bg-emerald-100 text-emerald-700 border border-emerald-700
+                        {% elif post.workflow_display_status in ['skipped', 'archived'] %}bg-[#EFEFF4] text-[#8A8A8E] border border-[#D9D9DE]
                         {% else %}bg-rose-100 text-rose-700 border border-rose-200{% endif %}">
-                        {{ status_labels.get(post.workflow_status, post.workflow_status) }}
+                        {{ status_labels.get(post.workflow_display_status, post.workflow_display_status) }}
                     </span>
 
                     {% if post.has_media %}
@@ -116,7 +116,7 @@
                     {% endif %}
                 </div>
                 <div class="flex items-center space-x-1.5">
-                    {% if post.workflow_status == 'new' and can_claim %}
+                    {% if post.workflow_display_status == 'new' and can_claim %}
                     <form action="/posts/{{ post.id }}/claim" method="POST" class="inline">
                         <button type="submit" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-[11px] transition">
                             Nhận xử lý
@@ -142,4 +142,6 @@
         {% if has_next %}<a href="/feed?{{ page_qs(page + 1) }}" class="px-3 py-2 rounded-xl bg-white border border-[#D9D9DE]">Trang sau ›</a>{% else %}<span></span>{% endif %}
     </div>
 </div>
+<script id="feed-context-config" type="application/json">{{ {"userId": current_user.id, "postIds": posts|map(attribute='id')|list, "nextPage": ('/feed?' ~ page_qs(page + 1)) if has_next else None}|tojson }}</script>
+<script src="/static/js/editorial_navigation.js?v=1" defer></script>
 {% endblock %}

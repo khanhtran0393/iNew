@@ -13,6 +13,9 @@ import os
 import sys
 sys.dont_write_bytecode = True
 
+import asyncio
+import shutil
+import tempfile
 import time
 import json
 import base64
@@ -40,11 +43,17 @@ from app.services.ai_copilot import _complete_with_fallback, run_ai_action, desc
 from app.web.auth import create_session_token, verify_session_token, set_session_cookie, SESSION_TTL_SECONDS
 from app.web.routes.setup_routes import setup_admin, setup_telegram_api, setup_bot, setup_finish
 import app.services.licensing as licensing_module
+from tests.test_harness import IsolatedDatabaseHarness, create_sample_png_bytes
 
 
 class TestMilestone3AiSecurity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._original_data_root = settings.DATA_ROOT_PATH
+        cls._temporary_data_root_context = tempfile.TemporaryDirectory(prefix="inew_m3_data_")
+        cls._temporary_data_root = Path(cls._temporary_data_root_context.name)
+        settings.DATA_ROOT_PATH = cls._temporary_data_root
+        cls.harness = IsolatedDatabaseHarness()
         cls.client = TestClient(app, raise_server_exceptions=False)
         cls.db = SessionLocal()
         # Ensure standard roles exist in test DB
@@ -91,7 +100,12 @@ class TestMilestone3AiSecurity(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.db.close()
+        try:
+            cls.db.close()
+            cls.harness.teardown()
+        finally:
+            settings.DATA_ROOT_PATH = cls._original_data_root
+            cls._temporary_data_root_context.cleanup()
 
     # =========================================================================
     # F12: AI Specialized Tasks Resolution & Exception Fix
@@ -267,6 +281,8 @@ class TestMilestone3AiSecurity(unittest.TestCase):
 
         editor_token = create_session_token(self.editor_user.id)
         self.client.cookies.set("inew_session", editor_token)
+        media_path = settings.outputs_dir / "m3_ai_media.png"
+        media_path.write_bytes(create_sample_png_bytes())
 
         async def mock_describe_media(*args, **kwargs):
             return {
@@ -284,7 +300,8 @@ class TestMilestone3AiSecurity(unittest.TestCase):
                 json={
                     "post_id": post.id,
                     "action": "image_describe",
-                    "prompt": "Mô tả ảnh và trích xuất chữ OCR"
+                    "prompt": "Mô tả ảnh và trích xuất chữ OCR",
+                    "media_path": str(media_path),
                 }
             )
             self.assertEqual(resp.status_code, 200, f"Error: {resp.text}")
@@ -380,8 +397,8 @@ class TestMilestone3AiSecurity(unittest.TestCase):
         """set_session_cookie must set httponly=True, samesite='lax', path='/'."""
         from fastapi import Response
         res = Response()
-        user_mock = MagicMock(id=99)
-        set_session_cookie(res, user_mock)
+        user = User(id=99, password_hash=hash_password("CookieFlagsSecret2026!"))
+        set_session_cookie(res, user)
 
         raw_cookie = res.headers.get("set-cookie", "")
         self.assertIn("inew_session=", raw_cookie)
@@ -504,6 +521,7 @@ class TestMilestone3AiSecurity(unittest.TestCase):
         session_token = login_resp.cookies.get("inew_session")
 
         # Test changing password
+        self.client.cookies.set("inew_session", session_token)
         change_resp = self.client.post(
             "/users/me/password",
             data={
@@ -511,13 +529,14 @@ class TestMilestone3AiSecurity(unittest.TestCase):
                 "new_password": "NewSecretAdminPassword2026!",
                 "new_password_confirm": "NewSecretAdminPassword2026!",
             },
-            cookies={"inew_session": session_token},
             follow_redirects=False
         )
         self.assertEqual(change_resp.status_code, 303)
         self.assertIn("ok=", change_resp.headers.get("location", ""))
 
         # Restore original password
+        session_token = change_resp.cookies["inew_session"]
+        self.client.cookies.set("inew_session", session_token)
         revert_resp = self.client.post(
             "/users/me/password",
             data={
@@ -525,7 +544,6 @@ class TestMilestone3AiSecurity(unittest.TestCase):
                 "new_password": "SuperSecretAdminPassword2026!",
                 "new_password_confirm": "SuperSecretAdminPassword2026!",
             },
-            cookies={"inew_session": session_token},
             follow_redirects=False
         )
         self.assertEqual(revert_resp.status_code, 303)
@@ -539,11 +557,11 @@ class TestMilestone3AiSecurity(unittest.TestCase):
             self.assertEqual(ctx1.exception.status_code, 403)
 
             with self.assertRaises(HTTPException) as ctx2:
-                setup_telegram_api(api_id="123", api_hash="abc", next="/setup", db=self.db)
+                asyncio.run(setup_telegram_api(api_id="123", api_hash="abc", next="/setup", db=self.db))
             self.assertEqual(ctx2.exception.status_code, 403)
 
             with self.assertRaises(HTTPException) as ctx3:
-                setup_bot(bot_token="tok", public_base_url="", next="/setup", db=self.db)
+                asyncio.run(setup_bot(bot_token="tok", public_base_url="", next="/setup", db=self.db))
             self.assertEqual(ctx3.exception.status_code, 403)
 
             with self.assertRaises(HTTPException) as ctx4:

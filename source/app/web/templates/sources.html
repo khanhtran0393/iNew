@@ -3,6 +3,8 @@
 {% block title %}Quản Lý Nguồn Tin — iNew{% endblock %}
 
 {% block content %}
+{% if source_notice %}<div class="p-3 mb-4 rounded-xl bg-blue-50 text-blue-700 text-sm">{{ source_notice }}</div>{% endif %}
+{% if source_error %}<div class="p-3 mb-4 rounded-xl bg-amber-50 text-amber-700 text-sm">{{ source_error }}</div>{% endif %}
 <div class="space-y-6">
     {% if request.query_params.get('msg') %}
     <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">✓ {{ request.query_params.get('msg') }}</div>
@@ -168,25 +170,24 @@
                             {% endif %}
                         </td>
                         <td class="py-3 px-3 text-right space-x-1.5 whitespace-nowrap">
-                            <form action="/sources/{{ s.id }}/sync" method="POST" class="inline">
-                                <button type="submit" title="Quét cập nhật nguồn này ngay" class="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px]">
-                                    Quét
-                                </button>
-                            </form>
                             {% if current_user.role.slug == 'admin' %}
                             {% set pc = post_counts.get(s.id, (0, 0)) %}
+                            {% if s.source_type == 'archived' %}
+                            <span class="text-xs text-amber-700">Chỉ giữ liên kết lịch sử</span>
+                            {% else %}
                             <form action="/sources/{{ s.id }}/toggle" method="POST" class="inline">
                                 <button type="submit" class="px-2 py-1 rounded bg-[#EFEFF4] hover:bg-[#E5E5EA] text-[#3C3C43] border border-[#D9D9DE] text-[11px]">
                                     {% if s.enabled %}Tắt{% else %}Bật{% endif %}
                                 </button>
                             </form>
                             <form action="/sources/{{ s.id }}/delete" method="POST" class="inline"
-                                  data-confirm="Xóa nguồn &quot;{{ s.title }}&quot;?&#10;&#10;- {{ pc[0] - pc[1] }} tin chưa ai xử lý sẽ bị xóa cùng ảnh/video.&#10;- {{ pc[1] }} tin nhân viên đã làm (đang biên tập, đã duyệt, đã đăng, bị bác bỏ...) được giữ lại.&#10;&#10;Muốn chỉ ngừng thu thập thì bấm Tắt thay vì Xóa."
+                                  data-confirm="Lưu trữ nguồn &quot;{{ s.title }}&quot; và dừng thu thập?&#10;&#10;Toàn bộ bài, ảnh/video và lịch sử được giữ nguyên. Nguồn có địa chỉ gốc có thể bật lại."
                                   onsubmit="return confirm(this.dataset.confirm);">
                                 <button type="submit" class="px-2 py-1 rounded bg-red-50 hover:bg-red-800/40 text-red-700 border border-red-200 text-[11px]">
-                                    Xóa
+                                    Lưu trữ
                                 </button>
                             </form>
+                            {% endif %}
                             {% endif %}
                         </td>
                     </tr>
