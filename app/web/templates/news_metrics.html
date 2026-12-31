@@ -1,0 +1,206 @@
+{% extends "layout.html" %}
+{% block title %}Lịch và chi phí · iNew{% endblock %}
+{% block content %}
+<style>
+#nm {display:grid;gap:16px;font-size:14px;min-width:0}
+#nm section {background:var(--ios-card);padding:18px;border-radius:18px;min-width:0;border:1px solid var(--ios-sep)}
+#nm h1{font-size:24px;font-weight:750} #nm h2{font-size:18px;font-weight:650;margin-bottom:8px}
+#nm .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#nm :is(input,button,select,.btn){border-radius:9px;background:var(--ios-bg);padding:7px 10px;color:inherit;border:1px solid var(--ios-sep);max-width:100%}
+#nm button,#nm .btn{background:#095ec5;color:white;cursor:pointer}
+#nm .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:10px}
+#nm .tiles strong{display:block;font-size:22px}
+#nm p{font-size:13px;opacity:.78;margin:6px 0}
+#nm table{width:100%;font-size:13px;text-align:left} #nm :is(td,th){padding:8px;border-bottom:1px solid var(--ios-sep)}
+#nm .paper{overflow:auto} #nm td input{width:105px}
+#nm .gridweek{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:14px}
+#nm .day{padding:6px;border-radius:8px;background:var(--ios-bg);min-height:68px;overflow-wrap:anywhere}
+#nm .today{outline:2px solid var(--ios-blue)}
+#nm .day small{display:block;font-size:11px}
+#nm .entry{padding:8px 0;border-bottom:1px solid var(--ios-sep);overflow-wrap:anywhere}
+#nm .entry a{color:var(--ios-blue)}
+#nm summary{cursor:pointer;font-weight:bold;margin:10px 0}
+#nm .alert{color:#be4b13;font-weight:bold}
+</style>
+<div id="nm">
+ <header><a href="/newsroom">← Tòa soạn</a><h1>Lịch và chi phí</h1><p>Tháng {{ first.strftime('%m/%Y') }} · Giờ Việt Nam · {% if post %}Tin #{{ post }}{% else %}Tất cả các tin{% endif %}</p></header>
+ {% if current_user.is_admin %}
+ <section><h2>Hạn mức chung cho AI từ xa</h2>
+ <form class="bar" action="/newsroom/budget" method="post">
+ <label>Ngân sách quy ước/ngày (đ) <input type="number" name="maximum" min="0" required value="{{budget.maximum}}"></label>
+ {% for field,label in [('unit','Văn bản'),('image','Ảnh'),('voice','Giọng đọc'),('video','Video')] %}
+ <label>{{label}} (đ/lượt) <input type="number" name="{{field}}" min="0" max="1000000000000" required value="{{budget[field]}}"></label>
+ {% endfor %}
+ <button>Lưu hạn mức</button></form>
+ <p class="{{'alert' if budget.maximum and budget.spent>=budget.maximum*0.8}}">Đã phân bổ hôm nay {{budget.spent}} đ{% if budget.maximum %} / {{budget.maximum}} đ · Còn {{[0, budget.maximum-budget.spent]|max}} đ{% if budget.spent>=budget.maximum*0.8 %} · Đã dùng từ 80% hạn mức{% endif %}{% endif %}</p>
+ <div class="bar">{% for label, stats in reservations %}<span>{{label|capitalize}} · {{stats.calls}} lượt · {{stats.amount}} đ</span>{% endfor %}</div>
+ <p>Đặt ngân sách ngày bằng 0 để tắt. Khi bật, mỗi lần thử tạo văn bản, ảnh, từng đoạn giọng Edge hoặc video Flow đều giữ một suất, kể cả khi lỗi, thử lại hoặc dùng dịch vụ miễn phí. Chặn trước khi vượt hạn mức. Không tính tải kết quả, VieNeu và dựng phim tại máy.</p>
+ <p>Đặt lại lúc 0 giờ Việt Nam. Chi tiết từng loại tính từ khi bật phiên bản này. Đây là mức quy ước nội bộ, tách biệt với ước tính theo nhật ký bên dưới và hóa đơn thực tế.</p></section>
+ {% endif %}
+ <form class="bar" action="/newsroom/metrics">
+  {% set suffix = '&post=' ~ post if post else '' %}
+  <a class="btn" href="?month={{ prev.strftime('%Y-%m') }}{{ suffix }}">‹ Tháng trước</a>
+  <input aria-label="Tháng" type="month" name="month" value="{{ first.strftime('%Y-%m') }}">
+  <input aria-label="Mã tin" type="number" min="1" placeholder="Mã tin" value="{{ post or '' }}" onchange="this.name=this.value?'post':''" {% if post %}name="post"{% endif %}>
+  <button>Lọc</button><a class="btn" href="?month={{ after.strftime('%Y-%m') }}{{ suffix }}">Tháng sau ›</a><a href="/newsroom/metrics">Đặt lại</a>
+ </form>
+ <div class="tiles">
+  <section>Đăng thành công<strong>{{ successes }}</strong></section>
+  <section>Đăng thủ công<strong>{{ pending }}</strong></section>
+  <section>Lượt gọi AI<strong>{{ calls }}</strong></section>
+  <section>Chi phí ước tính<strong id="nm-cost">—</strong><small id="nm-coverage"></small></section>
+ </div>
+ <section>
+  <h2>Chi phí AI theo tác vụ</h2>
+  <p>Nhập đơn giá đồng Việt Nam cho mỗi lượt ghi nhận, hoặc cho một triệu token vào và ra. Giá theo lượt có ưu tiên cao hơn. Bỏ trống nếu chưa có giá. Bao gồm cả lượt lỗi.</p>
+  <div class="paper"><table>
+   <thead><tr><th>Nhà cung cấp / mô hình</th><th>Tác vụ</th><th>Lượt / lỗi</th><th>Thiếu token</th><th>đ/lượt</th><th>đ/triệu vào</th><th>đ/triệu ra</th><th>Tạm tính</th></tr></thead>
+   <tbody>{% for key, label in rates.items() %}
+   <tr data-rate="{{ key }}"><td>{{ label[0] }}<br>{{ label[1] }}</td><td>{{ label[2] }}</td><td></td><td></td>
+    {% for field in ['lượt','triệu vào','triệu ra'] %}<td><input aria-label="{{ label|join(' ') }} đồng mỗi {{ field }}" type="number" min="0" step="any"></td>{% endfor %}
+    <td></td></tr>
+   {% else %}<tr><td colspan="8">Không có lượt AI trong kỳ này.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="bar"><label>Ngưỡng nhắc mỗi ngày (đ) <input id="nm-budget" type="number" min="1" step="1"></label></div>
+  <p>Chỉ nhắc trên trang này từ 80% ngưỡng, theo bộ lọc hiện tại. Chưa bao gồm phần thiếu dữ liệu. Số tiền thực tế do nhà cung cấp quyết định.</p>
+  <div id="nm-alert" class="alert" role="status"></div>
+  <p id="nm-storage">Đơn giá, ngưỡng và kế hoạch chỉ lưu trong trình duyệt này theo tài khoản.</p>
+ </section>
+ <section>
+  <h2>Lịch biên tập</h2>
+  {% if current_user.is_admin %}
+  <details><summary>Hẹn giờ sớm nhất cho bài tự động</summary>
+  <p>Chỉ trì hoãn bài đủ điều kiện trong luồng tự đăng đang bật. Không tự bật xuất bản. Giờ Việt Nam.</p>
+  <form class="bar" action="/newsroom/hold" method="post">
+    <input type="number" name="pid" required min="1" placeholder="Mã tin">
+    <select name="target" required>{% for tid,name,platform in targets %}<option value="{{tid}}">{{name}} · {{platform}}</option>{% endfor %}</select>
+    <input type="datetime-local" name="due" required>
+    <button>Hẹn giờ</button><button name="paused" value="1" formnovalidate>Tạm giữ vô thời hạn</button>
+  </form>
+  {% for h in holds %}<div class="entry"><a href="/posts/{{h.pid}}">#{{h.pid}}</a> · {{h.name}} · {{'Tạm giữ' if h.paused else h.due|replace('T',' ')}}</div>{% endfor %}
+  </details>
+  {% endif %}
+  <p>Chọn ngày để xem chi tiết. Dấu ✓ là số lượt đăng thành công, + là số kế hoạch. Chi phí theo ngày là ước tính.</p>
+  <form class="bar" id="nm-plan">
+    <input aria-label="Ngày giờ dự kiến" type="datetime-local" required name="when" min="{{ first }}T00:00" max="{{ days[-1] }}T23:59">
+    <input aria-label="Mã tin dự kiến" name="pid" type="number" min="1" required placeholder="Mã tin" value="{{ post or '' }}" {% if post %}readonly{% endif %}>
+    <select aria-label="Kênh" name="target"><option>Chưa chọn kênh</option>{% for tid,name,platform in targets %}<option>{{ name }} · {{ platform }} #{{ tid }}</option>{% endfor %}</select>
+    <button>Thêm lịch nhắc</button>
+  </form>
+  <p>Lịch nhắc dành cho biên tập viên, không tự đăng bài. Kiểm tra mã tin trước khi lưu.</p>
+  <div class="gridweek">
+   {% for label in ['T2','T3','T4','T5','T6','T7','CN'] %}<b>{{ label }}</b>{% endfor %}
+   {% for day in days %}
+   <a class="day {{ 'today' if day == today }}" href="#nm-{{ day }}" data-day="{{ day }}" {% if loop.first %}style="grid-column:{{ first.weekday()+1 }}"{% endif %}>
+    <b>{{ day.day }}</b><small>{% if calendar.get(day) %}✓ {{ calendar[day]|selectattr('2','equalto','success')|list|length }}{% endif %}</small><small class="plans"></small><small class="daily"></small>
+   </a>{% endfor %}
+  </div>
+  <div id="nm-details">{% for day in days %}
+  <details id="nm-{{ day }}" {% if not calendar.get(day) %}hidden{% endif %}>
+   <summary>{{ day.strftime('%d/%m') }} · {{ calendar.get(day, [])|length }} lượt ghi nhận</summary>
+   <div class="reminders"></div>
+   {% for clock,pid,status,channel,title in calendar.get(day,[]) %}
+   <div class="entry">{{ clock }} · {{ channel }} · {{ {'success':'Thành công','manual_ready':'Sẵn sàng đăng thủ công','failed':'Lỗi'}.get(status,status) }} · <a href="/posts/{{ pid }}">#{{ pid }} {{ (title or '')[:100] }}</a></div>
+   {% endfor %}
+  </details>
+  {% endfor %}</div>
+ </section>
+ <section><h2>Hiệu quả xuất bản theo kênh</h2>
+  <p>Lượt đăng lấy từ nhật ký. Nhập số liệu thực từ nền tảng để bổ sung điểm chủ đề cho kênh. Bỏ trống nếu chưa có dữ liệu.</p>
+  {% for e in entries %}
+  <form class="bar entry" action="/newsroom/feedback" method="post">
+  <a href="/posts/{{e.pid}}">#{{e.pid}} · {{e.name}}</a>
+  <input type="hidden" name="pid" value="{{e.pid}}"><input type="hidden" name="target" value="{{e.tid}}"><input type="hidden" name="month" value="{{first.strftime('%Y-%m')}}">
+  <label>Xem <input type="number" name="views" min="0" required value="{{e.stats.get('views','')}}"></label>
+  <label>Tương tác <input type="number" name="interactions" min="0" required value="{{e.stats.get('interactions','')}}"></label>
+  {% if e.stats.views %}{{(100*e.stats.interactions/e.stats.views)|round(2)}}%{% endif %}
+  <button>Lưu số liệu</button></form>
+  {% endfor %}
+  <div class="paper"><table><thead><tr><th>Kênh</th><th>Thành công</th><th>Đăng thủ công</th><th>Trạng thái khác</th><th>Tin riêng biệt</th></tr></thead><tbody>
+  {% for name, counts in channels.items() %}
+  <tr><td>{{ name }}</td><td>{{ counts.success }}</td><td>{{ counts.manual_ready }}</td><td>{% for key,val in counts.items() if key not in ['success','manual_ready'] %}{{ key }} × {{ val }} {% else %}—{% endfor %}</td><td>{{ distinct_posts[name] }}</td></tr>
+  {% else %}<tr><td colspan="5">Chưa có lượt xuất bản trong kỳ này.</td></tr>{% endfor %}
+  </tbody></table></div>
+ </section>
+</div>
+<script>
+(() => {
+ const query = sel => document.querySelector('#nm ' + sel)
+ const key = 'inew.metrics.v1.' + {{ current_user.id|tojson }}
+ const usage = {{ usage|tojson }}, post = {{ post|tojson }}
+ const money = n => n.toLocaleString('vi-VN',{maximumFractionDigits:2})+'đ'
+ let state = {rates:{}, reminders:[], budget:''}
+ function warn(){query('#nm-storage').textContent='Không thể lưu cấu hình vào trình duyệt.'}
+ try {const saved=JSON.parse(localStorage.getItem(key)); if(saved && saved.rates && Array.isArray(saved.reminders)) state=saved} catch {warn()}
+ function save(){try {localStorage.setItem(key,JSON.stringify(state))} catch {warn()}}
+ const budget=query('#nm-budget'), rows=[...document.querySelectorAll('#nm tr[data-rate]')]
+ budget.value=state.budget
+ for(const row of rows){
+   const values=state.rates[row.dataset.rate]||[]
+   row.querySelectorAll('input').forEach((e,i)=>e.value=values[i]??'')
+ }
+ function compute(){
+   let total=0, covered=0
+   const daily={}
+   for(const row of rows){
+     const rates=state.rates[row.dataset.rate]=Array.from(row.querySelectorAll('input'),e=>e.validity.valid?e.value:'')
+     const [flat,inRate,outRate]=rates
+     let cost=0, count=0, failed=0, missing=0, priced=0
+     for(const item of usage.filter(x=>x.key===row.dataset.rate)){
+       count+=item.calls; failed+=item.failed; missing+=item.unknown
+       if(flat==='' && (inRate==='' || outRate==='')) continue
+       const n=flat!==''?item.calls:item.calls-item.unknown
+       if(n===0) continue
+       const amount=flat!==''?flat*n:(inRate*item.prompt+outRate*item.output)/1e6
+       priced+=n; cost+=amount; daily[item.day]=(daily[item.day]||0)+amount
+     }
+     row.cells[2].textContent=count+' / '+failed
+     row.cells[3].textContent=missing
+     row.cells[7].textContent=priced?money(cost):'—'
+     total+=cost; covered+=priced
+   }
+   query('#nm-cost').textContent=covered?money(total):'—'
+   query('#nm-coverage').textContent=covered+'/{{ calls }} lượt có giá'
+   state.budget=budget.value
+   const warnings=[]
+   for(const cell of document.querySelectorAll('#nm [data-day]')){
+     const day=cell.dataset.day, amount=daily[day]
+     cell.querySelector('.daily').textContent=amount===undefined?'':money(amount)
+     if(state.budget>0 && amount>=state.budget*0.8) warnings.push(day+' · '+money(amount))
+   }
+   query('#nm-alert').textContent=warnings.length?'Đạt từ 80% ngưỡng ngày · '+warnings.join(' / '):''
+ }
+ for(const e of document.querySelectorAll('#nm [data-rate] input,#nm-budget')) e.oninput=()=>{compute();save()}
+ function reminders(){
+   for(const cell of document.querySelectorAll('#nm [data-day]')){
+     const day=cell.dataset.day, detail=query('#nm-'+day), list=detail.querySelector('.reminders')
+     const selected=state.reminders.filter(x=>x.when.startsWith(day)&&(!post||+x.pid===post)).sort((a,b)=>a.when.localeCompare(b.when))
+     cell.querySelector('.plans').textContent=selected.length?'+'+selected.length:''
+     list.replaceChildren()
+     for(const item of selected){
+       const line=document.createElement('div'), a=document.createElement('a'), remove=document.createElement('button'), ics=document.createElement('a')
+       line.className='entry bar'
+       a.href='/posts/'+Number(item.pid);a.textContent='#'+item.pid
+       remove.textContent='Xóa lịch nhắc'
+       remove.onclick=()=>{state.reminders=state.reminders.filter(x=>x!==item);save();reminders()}
+       const stamp=t=>t.toISOString().replace(/[-:]/g,'').slice(0,15)+'Z'
+       const content=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//iNew//VI','BEGIN:VEVENT','UID:'+item.id+'@inew','DTSTAMP:'+stamp(new Date()),'DTSTART:'+stamp(new Date(item.when+':00+07:00')),'SUMMARY:iNew #'+Number(item.pid),'END:VEVENT','END:VCALENDAR',''].join('\r\n')
+       ics.href='data:text/calendar;charset=utf-8,'+encodeURIComponent(content);ics.download='iNew-'+item.pid+'.ics';ics.textContent='Tải lịch'
+       line.append(item.when.slice(11)+' · '+item.target,a,ics,remove);list.append(line)
+     }
+     detail.hidden=!selected.length&&!detail.querySelector(':scope > .entry')
+     cell.onclick=()=>{detail.hidden=false;detail.open=true}
+   }
+ }
+ query('#nm-plan').onsubmit=e=>{
+   e.preventDefault()
+   const data=Object.fromEntries(new FormData(e.target))
+   if(state.reminders.some(x=>x.when===data.when&&x.target===data.target&&x.pid===data.pid)){alert('Lịch nhắc đã có.');return}
+   state.reminders.push({...data,id:Date.now()})
+   save();reminders()
+   const detail=query('#nm-'+data.when.slice(0,10));detail.open=true;detail.scrollIntoView()
+ }
+ compute(); reminders()
+})()
+</script>
+{% endblock %}

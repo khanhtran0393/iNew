@@ -166,6 +166,8 @@
                 <div class="text-[11px] text-[#8A8A8E] truncate">{{ v.raw_post.source.title if v.raw_post and v.raw_post.source else '' }}</div>
                 <div class="mt-auto flex flex-wrap gap-1.5 pt-1">
                     {% if v.status == 'ready' and v.local_media_available %}
+                    {% if can_edit %}<form method="post" action="/newsroom/video/{{v.id}}">
+                    <button class="px-2 py-1.5 rounded-lg bg-indigo-700 text-white text-[11px]" title="ZIP chứa MP4 dọc, ngang, vuông và kết quả kiểm tra. Tối đa 30 phút.">Xuất 3 tỷ lệ</button></form>{% endif %}
                     <a href="/media/download?path={{ v.file_path | urlencode }}&download=1"
                         class="flex-1 text-center px-2 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold">⬇️ Tải về</a>
                     {% endif %}

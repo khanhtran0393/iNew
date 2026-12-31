@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import settings
+from app.services.news_budget import charge_media
 from app.database import SessionLocal
 from app.models import AppSetting, User, VoiceJob, VoiceProfile
 from app.services.proc import FFMPEG_BIN, FFPROBE_BIN, run as proc_run
@@ -820,6 +821,7 @@ async def _synthesize_edge_audio(text: str, edge_voice: str, output_path: Path, 
             c_timeout = max(25.0, len(chunk.split()) / 1.5 + 15.0)
             last_exc: Optional[Exception] = None
             for attempt in range(3):
+                await charge_media("voice")
                 try:
                     # Word timing is supported by the selected voice and also avoids
                     # the intermittent empty SentenceBoundary response from Edge.
@@ -1158,6 +1160,40 @@ def start_job(
         _job_tasks[job.id] = task
         task.add_done_callback(lambda _: _job_tasks.pop(job.id, None))
     return job
+
+
+def can_restart_local(job,uid):
+    return bool(job and job.user_id==uid and job.status in ("failed","interrupted","cancelled")
+                and job.voice_key.startswith("vieneu:") and job.text.strip()
+                and job.voice_key.split(":",1)[1] in _load_vieneu_presets_meta()
+                and resolve_voice(job.voice_key).get("type")=="vieneu")
+
+
+def restart_local_job(db,job_id,uid):
+    from app.services import job_registry as registry
+    from app.services.tasks import spawn
+    key=registry.job_key("voice",job_id)
+    previous=registry.get(key)
+    job=db.get(VoiceJob,job_id)
+    if not can_restart_local(job,uid) or not previous or previous["user_id"]!=uid:
+        raise registry.JobConflict("Chỉ dựng lại bản đọc VieNeu cục bộ của chính bạn.")
+    registry.claim(key,resume=True)
+    try:
+        job.status="queued"
+        job.progress=0
+        job.error_message=None
+        job.finished_at=None
+        db.commit()
+        task=spawn(_run_job(job_id),job_key=key,claimed=True)
+    except Exception:
+        db.rollback()
+        db.query(VoiceJob).filter_by(id=job_id,status="queued").update({"status":previous["status"]})
+        db.commit()
+        registry.rollback_claim(key,previous)
+        raise
+    _job_tasks[job_id]=task
+    task.add_done_callback(lambda _: _job_tasks.pop(job_id,None))
+    return task
 
 
 async def _run_job(job_id: int) -> None:

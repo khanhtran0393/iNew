@@ -42,7 +42,18 @@ def jobs_list(user: User = Depends(require_editor),
     """
     result = registry.list_jobs(user.id, privileged(user), limit, offset, status,
                                 updated_since=since, updated_key=since_key, active_only=active_only)
+    from app.models import VoiceJob
+    from app.database import SessionLocal
+    from app.services.voice_studio import can_restart_local
+    candidates={int(r["ref"]) for r in result["jobs"] if r["kind"]=="voice" and r["ref"].isdecimal()
+                and r["user_id"]==user.id and r["status"] in ("interrupted","cancelled","failed") and r["resume_count"]<3}
+    eligible=set()
+    if candidates:
+        with SessionLocal() as db:
+            eligible={str(j.id) for j in db.query(VoiceJob).filter(VoiceJob.id.in_(candidates)) if can_restart_local(j,user.id)}
     for row in result["jobs"]:
+        if row["kind"]=="voice" and row["ref"] in eligible:
+            row["can_resume"]=True
         row["can_resume"] = row["can_resume"] and row["user_id"] == user.id
     return {"ok": True, **result}
 
@@ -68,6 +79,13 @@ def cancel(key: str, user: User = Depends(require_editor)):
 @router.post("/api/jobs/{key}/resume")
 async def resume(key: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     row = owned(key, user)
+    if row["kind"]=="voice" and row["user_id"]==user.id and row["ref"].isdecimal():
+        from app.services.voice_studio import restart_local_job
+        try:
+            restart_local_job(db,int(row["ref"]),user.id)
+        except (registry.JobConflict,RuntimeError) as exc:
+            raise HTTPException(409,str(exc)) from exc
+        return {"ok":True,"message":"Đã xếp hàng dựng lại giọng đọc tại máy."}
     if row["kind"] != "one_click" or row["user_id"] != user.id:
         raise HTTPException(409, "Hãy mở trang gốc và tạo lại với cài đặt đã lưu; tác vụ này chưa có checkpoint tiếp tục an toàn")
     # This calls the real finite checkpoint implementation. It never publishes,

@@ -13,6 +13,7 @@ import httpx
 import urllib.parse
 
 from app.config import settings
+from app.services.news_budget import BudgetExceeded, charge_media
 from app.services.ai_key_router import resolve_candidates, record_key_usage
 from app.services.llm_providers import GEMINI_ROOT, LLMError, http_client
 from app.services.security_crypto import decrypt_secret
@@ -105,6 +106,7 @@ async def _gemini(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
             "imageConfig": {"aspectRatio": g_aspect}
         }
     }
+    await charge_media("image", url)
     resp = await client.post(url, headers=headers, json=body, timeout=TIMEOUT_S)
     if resp.status_code != 200:
         if _refusal(resp.text):
@@ -184,6 +186,7 @@ async def _xkiro_image_job(client: httpx.AsyncClient, api_key: str, root: str,
         context["job_id"] = job_id
         logger.info("Resuming XKiro image job %s", job_id)
     else:
+        await charge_media("image", root)
         response = await client.post(f"{root}/images/generations", headers=headers, json=body, timeout=TIMEOUT_S)
         if response.status_code not in (200, 202):
             if _refusal(response.text):
@@ -258,7 +261,7 @@ async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
             async with asyncio.timeout(300):
                 data = await _xkiro_image_job(client, api_key, root, headers, body, job_path, context)
                 return await _openai_image_bytes(client, data)
-        except ImageJobError:
+        except (ImageJobError, BudgetExceeded):
             raise
         except TimeoutError as exc:
             if context.get("job_id"):
@@ -268,6 +271,7 @@ async def _openai(client: httpx.AsyncClient, api_key: str, model: str, prompt: s
             if context.get("job_id"):
                 raise ImageJobPendingError(f"XKiro job {context['job_id']}: kết nối hoặc tải ảnh gián đoạn ({type(exc).__name__}); tác vụ đã giữ để Thử lại mà không tạo lại") from exc
             raise
+    await charge_media("image", url)
     resp = await client.post(url, headers=headers, json=body, timeout=TIMEOUT_S)
     if resp.status_code != 200:
         if _refusal(resp.text):
@@ -318,6 +322,7 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
             "response_format": "b64_json"
         }
         try:
+            await charge_media("image", url)
             resp = await client.post(url, headers=headers, json=payload, timeout=TIMEOUT_S)
             if resp.status_code == 200:
                 data = resp.json()
@@ -326,6 +331,8 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
                     raw_bytes = base64.b64decode(items[0]["b64_json"])
                     if validate_image_bytes(raw_bytes):
                         return raw_bytes
+        except BudgetExceeded:
+            raise
         except Exception as e:
             logger.debug(f"Pollinations REST API failed: {e}, trying direct free endpoint...")
 
@@ -333,6 +340,7 @@ async def _pollinations(client: httpx.AsyncClient, api_key: str, model: str, pro
     import urllib.parse
     encoded = urllib.parse.quote(prompt.strip()[:350])
     direct_url = f"https://image.pollinations.ai/prompt/{encoded}?width={w}&height={h}&nologo=true"
+    await charge_media("image", direct_url)
     resp = await client.get(direct_url, timeout=TIMEOUT_S)
     if resp.status_code == 200 and validate_image_bytes(resp.content):
         return resp.content
@@ -541,7 +549,7 @@ async def generate_standard(
                         raise ImageJobPendingError("XKiro đã nhận tác vụ nhưng tệp tải về chưa phải ảnh hợp lệ; giữ mã tác vụ để tải lại")
                     errors.append(f"{provider}/{m}: invalid image bytes received")
                     record_key_usage(key_id, success=False)
-                except ImageJobError:
+                except (ImageJobError, BudgetExceeded):
                     # Poll/download retries must stay with this accepted job.
                     raise
                 except Exception as e:
@@ -586,6 +594,8 @@ async def generate_standard(
                             continue
                         if validate_image_bytes(fdata):
                             return fdata
+                    except BudgetExceeded:
+                        raise
                     except Exception as fe:
                         errors.append(f"fallback/{f_prov}/{fm}: {fe}")
                         continue
@@ -620,13 +630,15 @@ async def _generate_selected(
                 try:
                     logger.info(f"Generating image via Google Flow pipeline (model={target_model})...")
                     return await generate_flow_image(prompt, aspect=aspect, model=target_model, **({"strict": True} if strict else {}))
+                except BudgetExceeded:
+                    raise
                 except Exception as fe:
                     if strict:
                         raise ImageAIError(f"Google Flow: {fe}") from fe
                     logger.warning(f"Google Flow image generation error: {fe}, falling back to standard providers...")
             elif engine == "flow":
                 raise ImageAIError("Chưa có tài khoản Google Flow nào được kích hoạt để tạo ảnh.")
-    except ImageAIError:
+    except (ImageAIError, BudgetExceeded):
         raise
     except Exception as e:
         if strict:

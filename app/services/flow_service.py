@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 import httpx
 from app.config import settings
+from app.services.news_budget import BudgetExceeded, charge_media, require_media
 
 logger = logging.getLogger("inew.flow_service")
 
@@ -1428,6 +1429,7 @@ async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model:
 
     def _run() -> bytes:
         budget.check("profile_lock")
+        require_media("image")
         fb, lock = _FLOW_BROWSER_POOL.acquire(profile_dir, timeout=180, cookies=cookies,
                                                request_budget=budget)
         try:
@@ -1440,7 +1442,7 @@ async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model:
                 budget.check("generation")
                 result = fb.generate_image(prompt, project_id,
                                            aspect_ratio=ratio_key, model=flow_model, count=1)
-            except (FlowRequestCancelled, FlowRequestTimeout):
+            except (FlowRequestCancelled, FlowRequestTimeout, BudgetExceeded):
                 raise
             except Exception as e1:
                 if strict:
@@ -1449,6 +1451,7 @@ async def _generate_flow_image_browser(prompt: str, aspect: str = "16:9", model:
                                type(e1).__name__)
                 alt_prompt = _flow_prompt_english_fallback(prompt)
                 budget.check("generation_retry")
+                require_media("image")
                 result = fb.generate_image(alt_prompt, project_id,
                                            aspect_ratio=ratio_key, model=flow_model, count=1)
 
@@ -1562,7 +1565,7 @@ async def _generate_flow_image_request(prompt, aspect, model, strict, budget) ->
                 )
                 if data:
                     return data
-            except (FlowRequestCancelled, FlowRequestTimeout):
+            except (FlowRequestCancelled, FlowRequestTimeout, BudgetExceeded):
                 raise
             except Exception as e:
                 last_error = str(e).split(":", 1)[0] if str(e).startswith("FLOW_") else type(e).__name__
@@ -1621,6 +1624,7 @@ async def _generate_flow_image_request(prompt, aspect, model, strict, budget) ->
         url = f"https://aisandbox-pa.googleapis.com/v1/projects/{project_id}/flowMedia:batchGenerateImages"
         async with httpx.AsyncClient(timeout=budget.limit(45)) as client:
             try:
+                await charge_media("image")
                 resp = await client.post(url, headers=headers, json=body)
                 budget.check()
                 logger.info("Flow request=%s account_id=%s direct_http_status=%s",
@@ -1637,7 +1641,7 @@ async def _generate_flow_image_request(prompt, aspect, model, strict, budget) ->
                             budget.check()
                             if img_resp.status_code == 200:
                                 return img_resp.content
-            except (FlowRequestCancelled, FlowRequestTimeout):
+            except (FlowRequestCancelled, FlowRequestTimeout, BudgetExceeded):
                 raise
             except Exception as e:
                 last_error = type(e).__name__
@@ -1664,6 +1668,7 @@ async def _generate_flow_image_request(prompt, aspect, model, strict, budget) ->
                 "x-nova-token": token
             }
             async with httpx.AsyncClient(timeout=budget.limit(45)) as client:
+                await charge_media("image")
                 br_resp = await client.post(bridge_url, headers=headers_bridge, json={
                     "action": "browser.eval",
                     "params": {"prompt": prompt, "model": model_name},
@@ -1675,6 +1680,8 @@ async def _generate_flow_image_request(prompt, aspect, model, strict, budget) ->
                         dl = await client.get(r_data["url"])
                         if dl.status_code == 200:
                             return dl.content
+        except BudgetExceeded:
+            raise
         except Exception as e:
             logger.warning(f"Studio bridge call failed: {e}")
 
@@ -1749,6 +1756,7 @@ async def generate_flow_video(prompt: str, aspect: str = "9:16", model: Optional
     url = f"https://aisandbox-pa.googleapis.com/v1/projects/{project_id}/flowMedia:batchGenerateVideos"
     async with httpx.AsyncClient(timeout=45.0) as client:
         try:
+            await charge_media("video")
             resp = await client.post(url, headers=headers, json=body)
             if resp.status_code == 200:
                 data = resp.json()
@@ -1760,6 +1768,8 @@ async def generate_flow_video(prompt: str, aspect: str = "9:16", model: Optional
                         video_resp = await client.get(video_url)
                         if video_resp.status_code == 200:
                             return video_resp.content
+        except BudgetExceeded:
+            raise
         except Exception as e:
             logger.warning(f"Flow direct request failed: {e}")
 
@@ -1779,6 +1789,7 @@ async def generate_flow_video(prompt: str, aspect: str = "9:16", model: Optional
                 "x-nova-token": token
             }
             async with httpx.AsyncClient(timeout=45.0) as client:
+                await charge_media("video")
                 br_resp = await client.post(bridge_url, headers=headers_bridge, json={
                     "action": "browser.eval",
                     "params": {"prompt": prompt, "model": model_name},
@@ -1790,6 +1801,8 @@ async def generate_flow_video(prompt: str, aspect: str = "9:16", model: Optional
                         dl = await client.get(r_data["url"])
                         if dl.status_code == 200:
                             return dl.content
+        except BudgetExceeded:
+            raise
         except Exception as e:
             logger.warning(f"Studio bridge call failed: {e}")
 

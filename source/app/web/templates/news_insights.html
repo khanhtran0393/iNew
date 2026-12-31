@@ -1,0 +1,72 @@
+{% extends "layout.html" %}
+{% block title %}Độ phủ nội dung · iNew{% endblock %}
+{% block content %}
+<style>
+#ni {display:grid;gap:16px;font-size:14px;min-width:0}
+#ni section {background:var(--ios-card);padding:18px;border-radius:18px;min-width:0;border:1px solid var(--ios-sep)}
+#ni h1{font-size:24px;font-weight:750} #ni h2{font-size:18px;font-weight:650;margin-bottom:8px}
+#ni .bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+#ni :is(input,button,select){border-radius:9px;background:var(--ios-bg);padding:7px 10px;color:inherit;border:1px solid var(--ios-sep);max-width:100%}
+#ni button{background:#095ec5;color:white;cursor:pointer}
+#ni p{font-size:13px;opacity:.8;margin:6px 0}
+#ni table{width:100%;font-size:13px;text-align:left} #ni :is(td,th){padding:9px;border-bottom:1px solid var(--ios-sep)}
+#ni .paper{overflow:auto;max-height:410px} #ni a{color:#146bc8}
+#ni article{padding:10px 0;border-bottom:1px solid var(--ios-sep);overflow-wrap:anywhere}
+#ni progress{max-width:100px;accent-color:#0b937b}
+</style>
+<div id="ni">
+ <header><div class="bar"><a href="/newsroom">← Tòa soạn</a><a href="/newsroom/metrics">Lịch và chi phí</a><a href="#sync">Đồng bộ tương tác</a></div>
+ <h1>Độ phủ nội dung</h1>
+ <p>So sánh tin từ các nguồn đã thu thập với nhật ký đăng thành công của bạn. Các sự kiện được gom theo tin trùng và mức tương đồng tiêu đề.</p>
+ </header>
+ <form class="bar" action="/newsroom/insights">
+  <select aria-label="Kênh" name="target"><option value="0">Tất cả kênh của tôi</option>
+   {% for o in options %}<option value="{{o.id}}" {% if target==o.id %}selected{% endif %}>{{o.name}} · {{o.platform}}</option>{% endfor %}
+  </select>
+  <label>Trong <input type="number" name="hours" value="{{hours}}" min="1" max="2160"> giờ</label>
+  <label>Tối thiểu <input type="number" name="minimum" value="{{minimum}}" min="1" max="100"> nguồn</label>
+  <button>So sánh</button>
+ </form>
+ <section>
+  <h2>{{total}} sự kiện từ {{scanned}} tin đã rà soát</h2>
+  <p>Rà tối đa 20.000 tin mới nhất trong kỳ, trừ tin đã lưu trữ hoặc xóa. Một sự kiện có thể xuất hiện ở nhiều nguồn. Chọn một nguồn để lọc danh sách bên dưới.</p>
+  <div class="paper"><table>
+   <thead><tr><th>Nguồn so sánh</th><th>Sự kiện</th><th>Chỉ nguồn này đưa</th><th>Đã đăng</th><th>Chưa đăng</th><th>Độ phủ</th></tr></thead>
+   <tbody>{% for s in sources %}
+    <tr><td><a href="?target={{target}}&hours={{hours}}&minimum={{minimum}}&source={{s.id}}#gap">{{'✓ ' if source==s.id}}{{s.title}}</a></td><td>{{s.total}}</td><td>{{s.unique}}</td><td>{{s.covered}}</td><td><b>{{s.gap}}</b></td><td><progress max="{{s.total}}" value="{{s.covered}}"></progress> {{(100*s.covered/s.total)|round(1)}}%</td></tr>
+   {% else %}<tr><td colspan="6">Chưa có nguồn phù hợp. Hãy tăng khoảng thời gian hoặc giảm số nguồn tối thiểu.</td></tr>{% endfor %}</tbody>
+  </table></div>
+ </section>
+ <section id="gap">
+  <h2>{{gap_count}} sự kiện chưa thấy trong nhật ký đăng</h2>
+  {% if source %}<a href="?target={{target}}&hours={{hours}}&minimum={{minimum}}#gap">Bỏ lọc nguồn #{{source}}</a>{% endif %}
+  <p>Tối đa 40 gợi ý theo điểm biên tập. Kiểm tra các bài đã xuất bản ngoài iNew trước khi làm tiếp.</p>
+  {% for e in gaps %}
+   <article><b>{{e.score}}/100</b> · <a href="/newsroom/event/{{e.id}}?hours={{hours}}&target={{target}}">{{e.title}}</a>
+   <p>{{e.sources}} nguồn · {{e.rows[0].channel or 'Không rõ nguồn'}} · {{'Có tư liệu' if e.media else 'Chưa có tư liệu'}}</p></article>
+  {% endfor %}
+ </section>
+ <section id="sync">
+  <h2>Đồng bộ tương tác video</h2>
+  <p>Quản trị viên bật riêng từng kênh. Khi bật, iNew dùng kết nối của kênh để đọc lượt xem, lượt thích và bình luận của tối đa 20 lượt đăng thành công mới nhất có mã video mỗi 6 giờ. Lần đầu trong vòng 5 phút. Truy vấn có thể tiêu hao hạn mức API của nền tảng.</p>
+  <p>Chỉ lưu kết quả đủ dữ liệu, ưu tiên số liệu đã nhập thủ công. Tương tác là tổng lượt thích và bình luận. TikTok cần quyền video.list riêng. Facebook chỉ dùng được nếu API trả đủ chỉ số. Đổi thông tin kết nối cần bật lại.</p>
+  {% for o in options %}
+   <article class="bar">
+    <b>{{o.name}} · {{o.platform}}</b>
+    {% if o.eligible %}
+     <span>{{'Đang bật' if o.enabled else 'Đang tắt'}}</span>
+     {% if current_user.is_admin %}
+      <form method="post" action="/newsroom/insights/sync">
+       <input type="hidden" name="target" value="{{o.id}}">
+       <button name="enabled" value="{{'false' if o.enabled else 'true'}}">{{'Tắt đồng bộ' if o.enabled else 'Bật đọc thống kê'}}</button>
+      </form>
+     {% endif %}
+     {% if o.stats.last %}
+      <p>{{o.stats.last[:16]|replace('T',' ')}} UTC · {{o.stats.logs}} lượt đủ điều kiện · {{o.stats.updated}} cập nhật · {{o.stats.skipped}} giữ nguyên số nhập tay · {{o.stats.errors}} lỗi</p>
+     {% endif %}
+    {% else %}<span>Chưa hỗ trợ, kênh đang tắt hoặc thiếu kết nối</span>{% endif %}
+   </article>
+  {% else %}<p>Chưa có kênh.</p>{% endfor %}
+ </section>
+</div>
+{% endblock %}

@@ -15,9 +15,12 @@
     <option value="cancelled">Đã dừng</option><option value="done">Hoàn tất</option>
   </select><span id="jobs-count" class="text-sm text-gray-500"></span>
 </div>
+<div class="flex flex-wrap gap-3 mb-4 text-sm text-blue-700">
+<a href="/newsroom/flow#flow-jobs">Quy trình biên tập</a><a href="/newsroom/video-digest">Hàng đợi video bản tin</a>
+<a href="/newsroom?mode=recovery">Phục hồi bằng MP3 và SRT</a></div>
 <p id="jobs-message" role="status" class="text-sm mb-4"></p>
 <div id="jobs-list" class="space-y-3" aria-live="polite"></div>
 <div class="flex justify-between mt-5"><button id="jobs-previous" class="rounded-xl border px-4 py-2">Trang trước</button>
 <button id="jobs-next" class="rounded-xl border px-4 py-2">Trang sau</button></div>
-<script src="/static/js/jobs.js" defer></script>
+<script src="/static/js/jobs.js?v=2" defer></script>
 {% endblock %}

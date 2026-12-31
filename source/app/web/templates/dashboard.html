@@ -3,6 +3,7 @@
 {% block title %}Tổng quan — iNew{% endblock %}
 
 {% block content %}
+<a href="/newsroom" class="block rounded-xl p-3 mb-4 bg-white border text-sm text-blue-700 font-semibold">Mở Tòa soạn · Radar tin nóng, đề xuất và bản tin theo lịch →</a>
 <style>
     .dashboard-automation-switch { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; border: 0; padding: 2px 0; background: transparent; color: var(--ios-ink); font: inherit; font-weight: 600; cursor: pointer; }
     .dashboard-automation-track { display: inline-block; position: relative; width: 36px; height: 22px; border-radius: 11px; background: #8A8A8E; transition: background .15s ease; }
@@ -220,7 +221,7 @@
                         {% endif %}
                     </div>
                     {% set can_manage_automation = current_user and current_user.role and current_user.role.slug == 'admin' %}
-                    {% for feature, label, enabled in [('auto-video', 'Tự tạo video nháp', health.auto_video), ('auto-publish', 'Tự động xuất bản', health.auto_publish)] %}
+                    {% for feature, label, enabled in [('auto-video', 'Tự tạo video nháp', health.auto_video), ('auto-publish', 'Tự động xuất bản', health.auto_publish), ('auto-post', 'Tự động đăng lên kênh đã kết nối', health.auto_post)] %}
                     <div class="p-2.5 rounded-xl bg-white/70 border border-[#ECECEE]" data-automation-row>
                         <div class="flex items-center justify-between gap-3">
                             <span id="automation-label-{{ feature }}" class="text-[#3C3C43]">{{ label }}</span>
@@ -239,8 +240,14 @@
                     {% endfor %}
                     <p class="text-[#8A8A8E] leading-relaxed">
                         {% if can_manage_automation %}
-                        Bật để chạy theo <a href="/settings/ai" class="text-blue-700 hover:underline">cài đặt và kênh đầu ra</a> đã lưu.
-                        Telegram/Facebook có thể tự đăng khi đã cấu hình; YouTube, TikTok, Douyin và Zalo chuẩn bị gói để tải lên thủ công.
+                        {% if health.automation_error %}<span class="block text-amber-700">Lỗi 1-Click gần nhất · {{ health.automation_error }}</span>{% endif %}
+                        Bật một trong hai nút đầu để chạy 🚀 1-Click cho tin mới và tin cũ, mới nhất trước. Bật cả hai vẫn chỉ dựng một lần.
+                        <br>Chỉ nút thứ ba cho phép đăng video 1-Click kèm nội dung của bài đã duyệt lên kênh đã kết nối.
+                        <br><a href="/settings/ai#publish-channels" class="text-blue-700 hover:underline">{{ health.automatic_targets }} kênh đủ cấu hình đăng tự động · Quản lý kênh</a>
+                        {% for channel_id, platform, issues in health.channel_checks if issues %}
+                        <a class="block text-amber-800 hover:underline mt-1" href="/settings/ai#publish-channel-{{ channel_id }}">{{ platform|upper }} · {{ issues|join(' ') }}</a>
+                        {% endfor %}
+                        <br>Tắt tạo video sẽ không hủy lượt đang dựng.
                         {% else %}
                         Quản trị viên quản lý các chế độ tự động này.
                         {% endif %}
@@ -253,7 +260,7 @@
                 <div class="font-semibold text-[#1C1C1E] text-sm">💡 Quy trình làm việc nhanh</div>
                 <p>1. Xem tin mới và bấm <b class="text-blue-700">[Nhận xử lý]</b> để khóa bài cho riêng bạn.</p>
                 <p>2. Dùng <b class="text-indigo-700">AI Copilot</b> để dịch, tóm tắt hoặc tạo kịch bản video.</p>
-                <p>3. Gửi duyệt bài viết để Chủ biên phê duyệt trước khi xuất bản. Khi bật tự động xuất bản, video sẵn sàng của bài đã duyệt sẽ được chuyển tới kênh đầu ra đang bật.</p>
+                <p>3. Gửi duyệt bài viết để Chủ biên phê duyệt trước khi xuất bản. Bật “Tự động đăng lên kênh đã kết nối” để gửi video 1-Click của bài đã duyệt.</p>
             </div>
         </div>
     </div>

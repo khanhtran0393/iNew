@@ -151,6 +151,13 @@ async def lifespan(app: FastAPI):
     _background_tasks.append(asyncio.create_task(registry_worker_loop(), name="job_ownership"))
 
     # Core background tasks
+    from app.services.newsroom import worker as newsroom_worker
+    from app.services.digest_video import worker as digest_worker
+    from app.services.news_insights import worker as insights_worker
+    from app.services.editorial_flow import worker as editorial_worker
+    for task, name in ((digest_worker,"local_bulletins"), (insights_worker,"channel_metrics"), (editorial_worker,"editorial_drafts")):
+        _background_tasks.append(asyncio.create_task(task(), name=name))
+    _background_tasks.append(asyncio.create_task(newsroom_worker(),name="newsroom_digest"))
     _background_tasks.append(asyncio.create_task(outbox_worker_loop()))
     _background_tasks.append(asyncio.create_task(rss_sync_worker_loop()))
     _background_tasks.append(asyncio.create_task(start_bot()))
@@ -370,6 +377,16 @@ def _include_routes():
 
     app.include_router(auth_router)
     app.include_router(dashboard_router)
+    from app.web.routes.newsroom import router as newsroom_router
+    from app.web.routes.news_metrics import router as metrics_router
+    from app.web.routes.digest_video import router as digest_router
+    from app.web.routes.news_insights import router as insights_router
+    from app.web.routes.editorial_flow import router as editorial_router
+    app.include_router(digest_router)
+    app.include_router(insights_router)
+    app.include_router(editorial_router)
+    app.include_router(newsroom_router)
+    app.include_router(metrics_router)
     app.include_router(posts_router)
     app.include_router(sources_router)
     app.include_router(license_router)

@@ -1,0 +1,60 @@
+{% extends "layout.html" %}
+{% block title %}Video bản tin · iNew{% endblock %}
+{% block content %}
+<div class="max-w-4xl mx-auto space-y-5">
+  <a class="text-blue-700" href="/newsroom?target={{ target }}">← Tòa soạn</a>
+  <h1 class="text-2xl font-bold">Video điểm tin</h1>
+  <p>VieNeu đọc tiêu đề tiếng Việt trên máy. Mỗi sự kiện có một thẻ tin và phụ đề. Video chỉ lưu bản nháp, không tự đăng.</p>
+  <form class="flex gap-3 items-center" method="get">
+    <label>Kênh
+      <select class="p-2 rounded-lg border" name="target">
+        <option value="0">Tổng hợp</option>
+        {% for id, name in channels %}<option value="{{ id }}" {% if id == target %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="px-4 py-2 rounded-lg border">Xem kênh</button>
+  </form>
+  <form class="rounded-2xl bg-white p-5 space-y-4 border" method="post">
+    <input type="hidden" name="target" value="{{ target }}">
+    <div class="flex flex-wrap gap-4">
+      <label>Giọng đọc
+        <select class="p-2 rounded-lg border" name="voice" required>
+          {% for v in voices %}<option {% if v == config.get('voice', 'Hải Đăng') %}selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Khung hình
+        <select class="p-2 rounded-lg border" name="aspect">
+          {% for a in ['9:16', '16:9', '1:1'] %}<option {% if a == config.aspect %}selected{% endif %}>{{ a }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Tối đa <input class="w-20 rounded-lg border p-2" type="number" min="1" max="10" name="count" value="{{ config.get('count', 5) }}" required> tin</label>
+    </div>
+    {% if not voices %}<p class="text-red-700">Chưa có giọng VieNeu trên máy.</p>{% endif %}
+    <label class="block"><input type="checkbox" name="extended" {{'checked' if config.get('extended',true)}}> Đọc thêm câu dẫn từ nguồn khi có câu đầy đủ phù hợp</label>
+    <button name="action" value="draft" class="rounded-lg bg-blue-600 text-white px-4 py-2">Dựng nháp ngay</button>
+    <p>Lịch tự dựng {{ 'đang bật' if config.enabled else 'đang tắt' }} · {{ slots|join(' · ') or 'Chưa có giờ tạo bản tin trong hồ sơ kênh' }}</p>
+    {% if current_user.is_admin %}
+    <button name="action" value="enable" class="rounded-lg border px-4 py-2">Lưu và bật theo lịch kênh</button>
+    {% if config.enabled %}<button name="action" value="disable" class="rounded-lg border px-4 py-2">Tắt lịch</button>{% endif %}
+    {% endif %}
+  </form>
+  <div class="flex justify-between items-center"><h2 class="font-bold text-lg">Bản nháp gần đây</h2>
+    <a class="text-blue-700" href="/newsroom/video-digest?target={{ target }}">Làm mới</a>
+  </div>
+  {% for j in jobs %}
+    <article class="rounded-2xl border bg-white p-5 space-y-3">
+      <p class="text-gray-500 text-sm">{{ j.created[:16]|replace('T',' ') }} UTC · {{ j.aspect }} · {{ j.voice }}</p>
+      <strong>{{ j.note }}</strong>
+      {% if j.parts %}<details><summary>Lời đọc</summary>{% for idx,text in j.parts %}<p>{{text}}</p>{% endfor %}</details>{% endif %}
+      <ol>{% for line in j.lines %}<li>{{ loop.index }}. {{ line }}</li>{% endfor %}</ol>
+      {% if j.state == 'done' %}
+        <p>{{ j.quality.duration|round(2) }} giây · {{ j.quality.size|join(' × ') }}</p>
+        {% for warning in j.quality.warnings %}<p class="text-amber-700">{{ warning }}</p>{% endfor %}
+        <div class="flex gap-4 text-blue-700"><a href="/newsroom/video-digest/{{ j.key }}/mp4">Tải video MP4</a><a href="/newsroom/video-digest/{{ j.key }}/srt">Tải phụ đề SRT</a></div>
+      {% elif j.state == 'failed' %}
+        <form method="post" action="/newsroom/video-digest/{{ j.key }}/retry"><button class="text-blue-700">Thử lại từ đoạn đã lưu</button></form>
+      {% endif %}
+    </article>
+  {% else %}<p>Chưa có bản nháp.</p>{% endfor %}
+</div>
+{% endblock %}

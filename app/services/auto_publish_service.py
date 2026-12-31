@@ -26,7 +26,7 @@ from app.models import (
 )
 
 logger = logging.getLogger("inew.auto_publish")
-_ENABLED_KEY = "auto_publish_enabled"
+_ENABLED_KEY = "auto_post_enabled"
 _CLAIM_PREFIX = "auto_publish_claim:"
 _DISPATCH_MARKER_PREFIX = "auto_publish_dispatch:"
 _ATTEMPTS_PREFIX = "auto_publish_attempts:"
@@ -214,6 +214,11 @@ def _claim_token(value: str) -> Optional[str]:
         return None
 
 
+def is_automatic_target(target):
+    from app.services.publish_platforms import automatic_post_issues
+    return not automatic_post_issues(target)
+
+
 def _eligible_ids(db: Session) -> List[Tuple[int, int, int]]:
     posts = (
         db.query(RawPost)
@@ -226,13 +231,14 @@ def _eligible_ids(db: Session) -> List[Tuple[int, int, int]]:
         .all()
     )
     targets = db.query(PublishTarget).filter(PublishTarget.is_active.is_(True)).order_by(PublishTarget.id.asc()).all()
+    targets = [target for target in targets if is_automatic_target(target)]
     if not posts or not targets:
         return []
 
     post_ids = [post.id for post in posts]
     videos = (
         db.query(GeneratedVideo)
-        .filter(GeneratedVideo.raw_post_id.in_(post_ids), GeneratedVideo.status == "ready")
+        .filter(GeneratedVideo.raw_post_id.in_(post_ids), GeneratedVideo.status == "ready", GeneratedVideo.mode.in_(("one_click", "one_click_auto")))
         .order_by(GeneratedVideo.created_at.desc(), GeneratedVideo.id.desc())
         .all()
     )
@@ -262,7 +268,10 @@ def _claim_candidate_once(post_id: int, video_id: int, target_id: int) -> Option
         video = db.query(GeneratedVideo).filter_by(id=video_id, raw_post_id=post_id, status="ready").first()
         target = db.query(PublishTarget).filter_by(id=target_id, is_active=True).first()
         video_path = _video_file_path(video) if video else None
-        if not _post_is_eligible(post) or not target or video_path is None:
+        if not _post_is_eligible(post) or not is_automatic_target(target) or video_path is None or video.mode not in ("one_click", "one_click_auto"):
+            return None
+        from app.services.newsroom import allows_publication
+        if not allows_publication(db, post, target_id, _script_data(video)):
             return None
         if _completed_log_exists(db, post_id, target_id):
             return None
@@ -355,9 +364,13 @@ def _record_attempt(post_id: int, video_id: int, target_id: int, claim_value: st
             claim is None
             or not _post_is_eligible(post)
             or _video_file_path(video) is None
-            or target is None
+            or not is_automatic_target(target)
+            or video.mode not in ("one_click", "one_click_auto")
             or _completed_log_exists(db, post_id, target_id)
         ):
+            return False
+        from app.services.newsroom import allows_publication
+        if not allows_publication(db, post, target_id, _script_data(video)):
             return False
         attempts, filtered = _attempts_for(db, post_id, target_id, now)
         if attempts is None:

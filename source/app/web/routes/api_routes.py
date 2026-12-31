@@ -1864,6 +1864,8 @@ async def publish_creator_info(target_id: int, user: User = Depends(require_edit
     if target.platform != "tiktok" or not target.access_token:
         raise HTTPException(status_code=400, detail="Kênh chưa có thông tin cấp quyền TikTok.")
     try:
+        from app.services.social_oauth import refresh_if_needed
+        await refresh_if_needed(db, target)
         token, _ = parse_access_token(decrypt_secret(target.access_token))
         creator = await get_tiktok_creator_info(token)
     except Exception:
@@ -1897,6 +1899,11 @@ async def check_publish_status(log_id: int, request: Request, user: User = Depen
     _require_publishable_post(post)
     if not target.access_token:
         raise HTTPException(status_code=400, detail="Kênh chưa có thông tin cấp quyền.")
+    try:
+        from app.services.social_oauth import refresh_if_needed
+        await refresh_if_needed(db, target)
+    except Exception:
+        raise HTTPException(400, "Không thể gia hạn quyền. Hãy kết nối lại kênh.") from None
     try:
         state = json.loads(log.error_message or "{}")
         if not isinstance(state, dict):

@@ -58,3 +58,49 @@ def validate_target_fields(name: str, platform: str, target_id: str, mode: str) 
     if mode == "automatic" and platform in ("telegram", "facebook") and not target_id:
         raise ValueError("Cần nhập ID kênh để đăng tự động lên " + PUBLISH_PLATFORMS[platform]["display_name"] + ".")
     return name, platform, target_id
+
+
+def automatic_post_issues(target):
+    """Local checks shared by the dashboard, channel settings and background worker."""
+    from app.services.platform_uploads import parse_access_token, _public_https_url
+    from app.services.security_crypto import decrypt_secret
+
+    if not target or not target.is_active or target_options(target).get("archived"):
+        return ["Kênh đã tắt hoặc lưu trữ."]
+    meta = get_publish_target_metadata(target)
+    platform = meta["platform"]
+    channel = (target.target_id or "").strip()
+    if platform not in PUBLISH_PLATFORMS:
+        return ["Nền tảng chưa được hỗ trợ."]
+    if meta["configured_mode"] == "manual":
+        return ["Đang chọn đăng thủ công. Chọn đăng qua API để cấp quyền."]
+    issues = []
+    if platform in ("telegram", "facebook") and not channel:
+        issues.append("Thiếu ID kênh.")
+    if platform == "youtube" and channel and (len(channel) != 24 or not channel.startswith("UC")):
+        issues.append("Kiểm tra Channel ID YouTube (UC và 22 ký tự). Nếu ID bị khóa, tạo kênh mới.")
+    if platform in ("tiktok", "douyin"):
+        issues.append("Cần xác nhận từng video ở màn hình xuất bản.")
+    options = {}
+    if not meta["has_credentials"]:
+        issues.append({"facebook": "Thiếu Page Access Token.", "youtube": "Thiếu OAuth token có quyền youtube.upload và youtube.readonly.",
+                       "zalo": "Thiếu OA Access Token."}.get(platform, "Thiếu Access Token."))
+    elif target.access_token:
+        raw = decrypt_secret(target.access_token)
+        try:
+            token, options = parse_access_token(raw)
+            if not token or (raw == target.access_token and raw.startswith("gAAAA")):
+                issues.append("Không đọc được token. Hãy cấp quyền lại.")
+            if options.get("client") and not options.get("refresh_token") and options.get("expires_at"):
+                import time
+                if float(options["expires_at"]) <= time.time() + 120:
+                    issues.append("Quyền truy cập sắp hết hạn hoặc đã hết hạn. Hãy kết nối lại.")
+            if platform == "youtube" and token.startswith("AIza"):
+                issues.append("YouTube cần OAuth Access Token thay cho API key.")
+            if platform == "youtube" and options.get("privacy_status", "private") not in ("private", "public", "unlisted"):
+                issues.append("Kiểm tra privacy_status của YouTube.")
+        except (TypeError, ValueError):
+            issues.append("Token hoặc JSON cấp quyền không hợp lệ.")
+    if platform == "zalo" and not _public_https_url(options.get("avatar_url")):
+        issues.append("Cần avatar_url HTTPS công khai trong JSON cấp quyền.")
+    return issues

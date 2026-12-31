@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Any
-from sqlalchemy import delete, insert, update
+from sqlalchemy import exists, delete, insert, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -38,10 +38,16 @@ def request_auto_video_cycle() -> None:
         loop.call_soon_threadsafe(event.set)
 
 
-def set_auto_video_enabled(db: Session, enabled: bool) -> None:
+def set_auto_video_enabled(db: Session, enabled: bool, *, user_id=None, publish=False) -> None:
     """Change only the enabled flag, preserving the user's saved limits and filters."""
-    _set(db, "auto_video_enabled", "true" if enabled else "false")
+    if enabled and user_id:
+        _set(db, "one_click_automation_user", str(user_id))
+    _set(db, "auto_publish_enabled" if publish else "auto_video_enabled", "true" if enabled else "false")
     request_auto_video_cycle()
+
+
+def automation_enabled(db):
+    return any(_get(db, key).lower() == "true" for key in ("auto_video_enabled", "auto_publish_enabled"))
 
 
 def _claim_timestamp(value: str) -> Optional[datetime]:
@@ -71,11 +77,11 @@ def _fresh_auto_video_claims(db: Session) -> List[int]:
 
 def _auto_video_budget_available(db: Session) -> bool:
     cfg = get_auto_video_config(db)
-    if not cfg["enabled"] or cfg["max_per_hour"] <= 0:
+    if not automation_enabled(db) or cfg["max_per_hour"] <= 0:
         return False
     one_hour_ago = _utcnow() - timedelta(hours=1)
     count = db.query(GeneratedVideo).filter(
-        GeneratedVideo.mode == "auto",
+        GeneratedVideo.mode.in_(("auto", "one_click_auto")),
         GeneratedVideo.created_at >= one_hour_ago,
     ).count()
     return count < cfg["max_per_hour"]
@@ -94,7 +100,7 @@ def _claim_auto_video_post_once(post_id: int) -> Optional[str]:
             or post.deleted_at is not None
             or post.status in (RawPostStatus.DUPLICATE.value, RawPostStatus.REJECTED.value)
             or post.workflow_status == WorkflowStatus.REJECTED.value
-            or post.created_at < now - timedelta(hours=24)
+            or post.workflow_status in ("skipped", "archived") or post.status == "archived"
             or (get_auto_video_config(db)["only_with_media"] and not post.has_media)
             or db.query(GeneratedVideo.id).filter_by(raw_post_id=post_id).first()
         ):
@@ -233,8 +239,8 @@ def recover_pending_video_jobs() -> int:
         return count
 
 DEFAULTS = {
-    "auto_video_enabled": "true",
-    "auto_video_only_with_media": "true",
+    "auto_video_enabled": "false",
+    "auto_video_only_with_media": "false",
     "auto_video_max_per_hour": "60"
 }
 
@@ -272,31 +278,35 @@ def get_auto_video_config(db: Session) -> Dict[str, Any]:
     }
 
 
-def set_auto_video_config(db: Session, enabled: bool, only_with_media: bool, max_per_hour: int) -> None:
-    _set(db, "auto_video_enabled", "true" if enabled else "false")
+def set_auto_video_config(db: Session, enabled: bool, only_with_media: bool, max_per_hour: int, *, user_id=None) -> None:
     _set(db, "auto_video_only_with_media", "true" if only_with_media else "false")
     _set(db, "auto_video_max_per_hour", str(max(0, min(1000, max_per_hour))))
+    set_auto_video_enabled(db, enabled, user_id=user_id)
 
 
 def pick_auto_video_candidates(db: Session, only_with_media: bool = True, limit: int = 5) -> List[int]:
-    already = [r[0] for r in db.query(GeneratedVideo.raw_post_id).all()]
-    since = _utcnow() - timedelta(hours=24)
     q = db.query(RawPost.id).filter(
-        RawPost.created_at >= since,
+        ~exists().where(GeneratedVideo.raw_post_id == RawPost.id),
+        RawPost.workflow_status.notin_(("archived", "skipped")),
+        RawPost.status != "archived",
         RawPost.status != RawPostStatus.DUPLICATE,
         RawPost.status != RawPostStatus.REJECTED,
         RawPost.workflow_status != WorkflowStatus.REJECTED,
         RawPost.deleted_at.is_(None)
     )
-    if already:
-        q = q.filter(RawPost.id.notin_(already))
     claimed = _fresh_auto_video_claims(db)
+    for row in db.query(AppSetting).filter(AppSetting.key.startswith("auto_video_retry:")):
+        try:
+            if datetime.fromisoformat(row.value).timestamp() > time.time() - 3600:
+                claimed.append(int(row.key.split(":")[-1]))
+        except (TypeError, ValueError):
+            continue
     if claimed:
         q = q.filter(RawPost.id.notin_(claimed))
     if only_with_media:
         q = q.filter(RawPost.has_media.is_(True))
 
-    q = q.order_by(RawPost.id.desc()).limit(limit)
+    q = q.order_by(RawPost.created_at.desc(), RawPost.id.desc()).limit(limit)
     return [r[0] for r in q.all()]
 
 
@@ -420,7 +430,7 @@ async def run_auto_video_cycle(db: Optional[Session] = None) -> None:
                 if not owns_db:
                     active_db.expire_all()
                 cfg = get_auto_video_config(active_db)
-                if not cfg["enabled"]:
+                if not automation_enabled(active_db):
                     return
                 if not _auto_video_budget_available(active_db):
                     return
@@ -461,12 +471,13 @@ async def run_auto_video_cycle(db: Optional[Session] = None) -> None:
                 return
             logger.info(f"Auto video for post #{pid}: Start")
             try:
-                res = await create_video_for_post(pid, mode="auto", require_auto_enabled=True)
+                from app.services.automatic_studio import produce
+                res = await produce(pid)
             finally:
                 _release_global_auto_video_render(render_lease)
                 _release_auto_video_claim(pid, lease_value)
             logger.info("Auto video for post #%s: %s", pid, "OK" if res.get("ok") else res.get("error"))
-            if res.get("cancelled"):
+            if not res.get("ok"):
                 return
 
 
@@ -488,7 +499,7 @@ async def auto_video_worker_loop():
         except Exception as e:
             logger.error(f"Auto video worker error: {e}")
         try:
-            await asyncio.wait_for(event.wait(), timeout=60)
+            await asyncio.wait_for(event.wait(), timeout=30)
         except asyncio.CancelledError:
             break
         except asyncio.TimeoutError:

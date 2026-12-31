@@ -1,0 +1,108 @@
+{% extends "layout.html" %}
+{% block title %}Trợ lý biên tập · iNew{% endblock %}
+{% block content %}
+<style>
+#flow{display:grid;gap:16px;font-size:14px;min-width:0;overflow-wrap:anywhere}
+#flow section,#flow .lane{padding:16px;border:1px solid var(--ios-sep);background:var(--ios-card);border-radius:16px;min-width:0}
+#flow h1{font-size:24px;font-weight:750}#flow h2{font-size:16px;font-weight:650}
+#flow :is(button,select,input,textarea){border:1px solid var(--ios-sep);border-radius:9px;background:var(--ios-bg);padding:8px 10px;max-width:100%;color:inherit}
+#flow :is(button,summary,a){cursor:pointer}
+#flow .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#flow .stack{display:grid;gap:12px;min-width:0}
+#flow .branch{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr));gap:10px}
+#flow .lane{background:var(--ios-bg)}#flow .lane ol{min-height:36px;display:grid;gap:6px}
+#flow .lane li{background:var(--ios-card);border-radius:9px;display:flex;align-items:center;gap:5px;cursor:grab;padding:8px}
+#flow .lane li button{padding:2px 8px}
+#flow .primary{background:#086a60;color:white}#flow a{color:var(--ios-blue)}
+#flow .grow{flex:1 1 200px}#flow .muted{font-size:13px;opacity:.8}
+#flow article{padding:10px 0;border-top:1px solid var(--ios-sep)}#flow pre{font:inherit;white-space:pre-wrap}
+</style>
+<div id="flow">
+<div class="row"><div class="grow"><a href="/newsroom?target={{target}}">← Tòa soạn</a><h1>Trợ lý biên tập</h1></div>
+<form><select name="target" aria-label="Kênh"><option value="0">Tổng hợp</option>{% for i,name in channels %}<option value="{{i}}" {{'selected' if target==i}}>{{name}}</option>{% endfor %}</select> <button>Mở kênh</button></form></div>
+<section class="stack">
+<h2>Giao việc bằng tiếng Việt</h2>
+<textarea id="command" rows="2" maxlength="600" placeholder="Chọn 5 tin trong 24 giờ qua chưa đăng, có ít nhất 2 nguồn, viết Facebook và tạo video"></textarea>
+<div class="row"><button id="interpret" class="primary">Lập quy trình</button><label><input type="checkbox" id="local"> Dùng Ollama cục bộ</label>
+<span class="muted">Mặc định dùng mẫu câu. Bạn xem và chỉnh các bước trước khi chạy.</span></div>
+</section>
+<section class="stack">
+<h2>1. Chọn tin</h2><div class="row"><input class="grow" id="query" placeholder="Từ khóa tiêu đề">
+<label>Số tin <input type="number" id="count" min="1" max="10"></label>
+<label>Trong <input type="number" id="hours" min="1" max="2160"> giờ</label>
+<label><input type="checkbox" id="media"> Có tư liệu</label><label><input type="checkbox" id="gap"> Chưa đăng</label></div>
+<h2>2. Sắp xếp các bước</h2><p class="muted">Kéo thả giữa các nhánh, hoặc dùng mũi tên để đổi thứ tự. Bước “Bỏ qua” chỉ đứng một mình trong một nhánh.</p>
+{% macro lane(id,name) %}<div class="lane stack" data-lane="{{id}}"><strong>{{name}}</strong><ol></ol><div class="row"><select aria-label="{{name}}">{% for key,label in actions.items() %}<option value="{{key}}">{{label}}</option>{% endfor %}</select><button>+ Thêm</button></div></div>{% endmacro %}
+{{lane('common','Mọi tin')}}
+<div class="row"><strong>↓ Nếu</strong><select id="condition">{% for k,v in conditions.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
+<label>Nguồn tối thiểu <input id="minimum" type="number" min="1" max="50"></label>
+<label>Điểm tối thiểu <input id="score" type="number" min="0" max="100"></label></div>
+<div class="branch">{{lane('yes','✓ Đạt điều kiện')}}{{lane('no','↳ Còn lại')}}</div>
+<div class="row"><label>Giọng tại máy <select id="voice">{% for v in voices %}<option>{{v}}</option>{% endfor %}</select></label>
+<select id="aspect" aria-label="Tỷ lệ">{% for a in ['9:16','16:9','1:1'] %}<option>{{a}}</option>{% endfor %}</select></div>
+<p class="muted">Chỉ tạo bản nháp nội bộ. Video tổng hợp đọc tiêu đề các tin được chọn. Không tự đăng, không gọi AI tính phí.</p>
+<div class="row"><button data-action="save">Lưu cấu hình</button><button data-action="preview">Xem danh sách tin</button><button data-action="run" class="primary">Chạy tại máy</button></div>
+<div id="flow-msg" role="status"></div><div id="matches" class="stack"></div>
+</section>
+<section class="stack" id="flow-jobs"><div class="row"><h2 class="grow">Kết quả gần đây</h2><a href="/newsroom/video-digest?target={{target}}">Kho video bản tin</a><button onclick="location.reload()">Làm mới</button></div>
+{% for job in jobs %}<details {{'open' if loop.first}}><summary>{{job.created[:16]}} UTC · {{job['items']|length}} tin · {{ {'queued':'Đang chờ','running':'Đang chạy','done':'Đã xử lý','failed':'Cần kiểm tra'}.get(job.state) }}</summary>
+{% if job.error %}<p>{{job.error}}</p>{% endif %}
+{% if job.state=='failed' %}<form action="/newsroom/flow/retry/{{job.id}}" method="post"><button>Tiếp tục từ bước đã lưu</button></form>{% endif %}
+{% if job.video %}<a href="/newsroom/video-digest?target={{target}}">Xem trạng thái dựng video →</a>{% endif %}
+{% for i in job['items'] %}<article class="stack"><a href="/posts/{{i.id}}">#{{i.id}} · {{i.title}}</a>
+<p>{{'Bỏ qua' if i.skipped else 'Chờ duyệt nội bộ' if i.review else 'Đã chuẩn bị' if i.complete else 'Đang chờ'}} · {{'Đạt' if i.branch=='yes' else 'Còn lại' if i.branch else ''}}</p>
+{% for k,v in i.outputs.items() %}<details><summary>{{actions[k]}}</summary><pre>{{v}}</pre></details>{% endfor %}</article>{% endfor %}</details>
+{% else %}<p>Chưa có quy trình đã chạy cho kênh này.</p>{% endfor %}
+</section></div>
+<script>
+(()=>{
+const $=id=>document.getElementById(id), labels={{actions|tojson}}, lanes=['common','yes','no'];
+let plan={{plan|tojson}},drag;
+let changed=false;
+$('flow').addEventListener('input',()=>changed=true);
+{% if jobs and jobs[0].state in ['running','queued'] %}setTimeout(()=>{if(!changed&&!document.hidden&&location.hash==='#flow-jobs')location.reload()},5000);{% endif %}
+const msg=t=>$('flow-msg').textContent=t;
+function render(){
+ for(const key of lanes){
+  const lane=document.querySelector('[data-lane="'+key+'"]'), list=lane.querySelector('ol');
+  list.replaceChildren();
+  lane.querySelector('button:last-child').onclick=()=>{const v=lane.querySelector('select').value;if(!plan[key].includes(v))plan[key].push(v);render()};
+  lane.ondragover=e=>e.preventDefault();
+  lane.ondrop=e=>{e.preventDefault();changed=true;if(!drag)return;const [from,i]=drag;drag=null;const v=plan[from][i];if(from!==key&&plan[key].includes(v))return;const at=e.target.closest('li');plan[from].splice(i,1);plan[key].splice(at?Number(at.dataset.i):plan[key].length,0,v);render()};
+  plan[key].forEach((v,i)=>{
+   const li=document.createElement('li'), name=document.createElement('span');
+   name.textContent=(i+1)+'. '+labels[v];name.className='grow';li.append(name);li.draggable=true;li.dataset.i=i;
+   li.ondragstart=e=>{drag=[key,i];e.dataTransfer.setData('text/plain',v)};
+   li.ondragend=()=>drag=null;
+   for(const [title,d] of [['↑',-1],['↓',1],['×',0]]){
+    const b=document.createElement('button');b.textContent=title;b.disabled=d!==0&&!plan[key][i+d];
+    b.onclick=()=>{plan[key].splice(i,1);if(d)plan[key].splice(i+d,0,v);render()};li.append(b)
+   }
+   list.append(li)
+  })
+ }
+}
+function fields(write){
+ for(const k of Object.keys(plan)){
+  const input=$(k);if(!input||lanes.includes(k)||k==='target')continue;
+  const prop=input.type==='checkbox'?'checked':'value';
+  if(write)input[prop]=plan[k];else plan[k]=input.type==='number'?Number(input.value):input[prop]
+ }
+}
+async function send(action){
+ fields(false);msg('Đang xử lý…');$('matches').replaceChildren();
+ const buttons=document.querySelectorAll('#flow [data-action],#interpret');buttons.forEach(b=>b.disabled=true);
+ try{
+  const r=await fetch('/newsroom/flow/'+(action==='plan'?'plan':'run'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan,action,command:$('command').value,local:$('local').checked})});
+  const data=await r.json();if(!r.ok)throw Error(data.detail||'Kiểm tra lại cấu hình.');
+  if(action==='plan'){changed=true;plan=data;fields(true);render();msg('Đã lập quy trình. Kiểm tra bộ lọc và hai nhánh trước khi chạy.');return}
+  if(data.key){location.assign('/newsroom/flow?target='+plan.target+'&run='+data.key+'#flow-jobs');return}
+  msg(data.message||('Tìm thấy '+data.items.length+' tin'));
+  for(const i of data.items||[]){const a=document.createElement('a');a.href='/posts/'+i.id;a.textContent=i.score+' điểm · '+i.sources+' nguồn · '+i.title;$('matches').append(a)}
+ }catch(e){msg(e.message)}finally{buttons.forEach(b=>b.disabled=false)}
+}
+fields(true);render();$('interpret').onclick=()=>send('plan');
+document.querySelectorAll('#flow [data-action]').forEach(b=>b.onclick=()=>send(b.dataset.action))
+})();
+</script>
+{% endblock %}

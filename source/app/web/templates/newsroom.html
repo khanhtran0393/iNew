@@ -1,0 +1,171 @@
+{% extends "layout.html" %}
+{% block title %}Tòa soạn · iNew{% endblock %}
+{% block content %}
+<style>
+#nr{display:grid;gap:14px;font-size:14px;min-width:0;overflow-wrap:anywhere}
+#nr article,#nr section{background:var(--ios-card);padding:18px;border-radius:16px;border:1px solid var(--ios-sep);min-width:0}
+#nr h1{font-size:26px;font-weight:760;letter-spacing:-.6px} #nr h2{font-size:17px;font-weight:670;line-height:1.45}
+#nr .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#nr .stack{display:grid;gap:12px;min-width:0}
+#nr :is(input,select,textarea,button,.btn){font:inherit;color:inherit;border:1px solid var(--ios-sep);background:var(--ios-bg);padding:8px 11px;border-radius:10px;max-width:100%;min-width:0}
+#nr :is(button,.btn,summary){cursor:pointer}
+#nr .primary{background:#086a60;color:white;border-color:transparent}
+#nr .sub{font-size:13px;opacity:.77} #nr .tag{background:#d7f7ed;color:#075948;border-radius:10px;padding:7px 10px;font-weight:680}
+#nr .warn{color:#aa5107;background:#fff2da;padding:5px 9px;border-radius:8px}
+#nr a:hover,#nr button:hover{text-decoration:underline}
+#nr .grid2{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));align-items:start}
+#nr textarea{width:100%;min-height:220px;line-height:1.6}
+#nr .grow{flex:1 1 230px}
+#nr details>summary{font-weight:600}
+#nr .story{padding:12px 0;border-top:1px solid var(--ios-sep)}
+</style>
+<div id="nr">
+<div class="row"><h1 class="grow">Tòa soạn</h1>
+{% if current_user.is_lead %}<a class="btn" href="/newsroom/metrics">Lịch và chi phí ↗</a>{% endif %}
+{% if current_user.is_editor %}<a class="btn primary" href="/newsroom/flow?target={{target}}">Trợ lý & quy trình</a>
+<a class="btn" href="/newsroom/video-digest?target={{target}}">Video bản tin</a>{% endif %}
+{% if current_user.is_lead %}<a class="btn" href="/newsroom/insights?target={{target}}">Đối thủ & tương tác</a>{% endif %}
+<a class="btn" href="/jobs">Tác vụ</a></div>
+<nav class="row">
+{% for slug,label in [('top','Đề xuất'),('hot','Radar tin nóng'),('forecast','Dự báo'),('video','Có tư liệu'),('watch','Theo dõi'),('channel','Theo kênh'),('digest','Bản tin'),('recovery','Phục hồi video')] %}
+<a class="btn {{'primary' if mode==slug}}" href="/newsroom?target={{target}}&mode={{slug}}&hours={{2160 if slug=='watch' else hours}}">{{label}}</a>
+{% endfor %}
+</nav>
+{% if mode=='recovery' %}
+<section class="stack"><h2>Phục hồi tại máy</h2>
+<p>Chỉ hiện lượt dừng của bạn còn MP3 và SRT. Xuất video thẻ chữ kèm phụ đề, giọng gốc và báo cáo chất lượng vào ZIP riêng. Không gọi AI, không sửa lịch sử, không đăng bài.</p>
+{% for r in recoveries %}<form class="row story" action="/newsroom/restore/{{r.id}}" method="post">
+<span class="grow">Tin #{{r.post}} · {{r.stamp}} UTC</span><button class="primary">Dựng lại và tải ZIP</button></form>
+{% else %}<p>Không tìm thấy lượt có đủ hai tệp.</p>{% endfor %}</section>
+{% elif mode=='event' %}
+<section class="stack">
+<h2>{{event.title}}</h2>
+<div class="row"><span class="tag">{{event.score}} / 100</span>{{event.sources}} nguồn • {{event.rows|length}} tin
+<a id="nr-produce" class="btn primary" href="/posts/{{event.id}}#production-bundle">Sản xuất nội dung →</a></div>
+</section>
+{% if changes %}<section class="stack"><h2>Từ mới xuất hiện trong tiêu đề</h2>
+<p class="sub">So sánh với các tiêu đề trước đó trong cùng nhóm. Cần đọc nguồn để xác nhận diễn biến.</p>
+{% for id,diff in changes %}<a href="/posts/{{id}}">#{{id}} · {{diff}}</a>{% endfor %}</section>{% endif %}
+<section class="stack"><h2>Nguồn và tư liệu cần đối chiếu</h2>
+<div>{{provenance.domains}} tên miền · {{provenance.media|length}} ảnh được rà soát. Tên miền khác nhau có thể đăng lại cùng một tin.</div>
+{% for pid,domain in provenance.sources.items() %}<span>#{{pid}} · {{domain or 'Không rõ tên miền'}}</span>{% endfor %}
+{% for copy in provenance.copies %}<p class="warn">Trùng đoạn mở đầu ở các tin {{copy|join(', ')}}</p>{% endfor %}
+{% for unit,values in provenance.differences.items() %}<p class="warn">Cần xem lại ngữ cảnh và thời điểm · {% for v,pids in values.items() %}{{v}} {{unit}} (#{{pids|join(', #')}}) {% endfor %}</p>{% endfor %}
+{% if provenance.media %}<details><summary>Xuất xứ ảnh và dấu hiệu dùng lại</summary>
+{% for m in provenance.media %}<p class="story">Tin #{{m.pid}} · {{m.host or 'Nguồn cục bộ'}} · {{m.status}}{% if m.related %} · Cùng URL hoặc mã tệp ở {% for pid in m.related %}<a href="/posts/{{pid}}">#{{pid}} </a>{% endfor %}{% endif %}</p>{% endfor %}
+<p>Kiểm tra riêng bối cảnh hình ảnh và quyền sử dụng trước khi đăng.</p></details>{% endif %}</section>
+<div class="grid2">
+<section class="stack"><h2>Diễn biến theo giờ nhận · UTC</h2>
+
+{% for i in event.rows %}
+<div class="story stack">
+<div class="sub">{{i.fetched_at.strftime('%d/%m %H:%M')}} · {{i.channel or 'Thiếu nguồn'}} {% if i.published_at_source %} · Nguồn đăng {{i.published_at_source.strftime('%d/%m %H:%M')}}{% endif %}</div>
+<a href="/posts/{{i.id}}">#{{i.id}} · {{i.title}} ↗</a>
+
+{% for m in members if m.id==i.id %}<details><summary>Đọc tư liệu</summary>{{m.text[:2500]}}</details>{% endfor %}
+</div>{% endfor %}
+</section>
+<section class="stack"><h2>Đối chiếu bản nháp</h2>
+<p class="sub">Đối chiếu tối đa 80 câu với 30 tin mới nhất bằng từ khóa, số liệu và trích dẫn. Cần đọc lại nguồn trước khi đăng.</p>
+<form method="post" class="stack"><textarea id="nr-draft" maxlength="12000" name="draft">{{draft}}</textarea>
+{% if current_user.is_editor %}<div class="row"><button class="primary">Lưu nháp riêng và kiểm tra</button>
+<button name="action" value="extract" onclick="return confirm('Tổng hợp câu nguyên văn từ các nguồn để thay bản nháp riêng?')">Tóm tắt tại máy</button>
+<button name="action" value="style" onclick="return confirm('Thay bản nháp bằng trích đoạn theo độ dài và bố cục đã học?')">Theo phong cách kênh</button>
+<button name="action" value="local" title="Ollama llama3.2 tại 127.0.0.1:11434">Ollama tại máy</button>
+<button name="action" value="ai" onclick="return confirm('Gửi nội dung nguồn tới nhà cung cấp AI đã cấu hình? Có thể tính phí và thay thế bản nháp.')">Tổng hợp AI ↗</button></div>{% endif %}</form>
+{% for c in checks %}<div class="story stack">{{c.line}}
+<span class="{{'warn' if c.issues else 'tag'}}">{{c.issues|join(' · ') if c.issues else 'Trùng nguyên văn'}}</span>
+{% if c.support %}<span class="sub">Trùng nguyên văn tại #{{c.support|join(', #')}}</span>{% endif %}
+<a class="sub" href="/posts/{{c.source}}">#{{c.source}} · {{c.excerpt}}</a></div>{% endfor %}
+</section></div>
+{% else %}
+<section class="stack">
+<form class="row"><input type="hidden" name="mode" value="{{mode}}">
+<select name="target" aria-label="Kênh"><option value="0">Tất cả kênh</option>{% for i,name in channels %}<option value="{{i}}" {{'selected' if target==i}}>{{name}}</option>{% endfor %}</select>
+<input name="q" class="grow" maxlength="200" value="{{q}}" placeholder="Tìm 10 tin công nghệ trong 24 giờ qua, chưa đăng">
+<label>Trong <input style="width:78px" type="number" name="hours" min="1" max="2160" value="{{hours}}"> giờ</label>
+<label>Ít nhất <input style="width:62px" type="number" name="minimum" min="1" value="{{minimum}}"> nguồn</label>
+<label>Nhịp <select name="window">{% for w in [5,15,30,60] %}<option {{'selected' if w==window}}>{{w}}</option>{% endfor %}</select> phút</label>
+<label><input type="checkbox" name="media" {{'checked' if media}}> Có tư liệu</label>
+<label><input type="checkbox" name="gap" {{'checked' if gap}}> Chưa đăng</label>
+<button class="primary">Áp dụng</button></form>
+<p class="sub">Đã xét {{scanned}} tin (dùng giờ tạo khi thiếu giờ nhận) trong {{hours}} giờ · {{total}} nhóm phù hợp · Hiển thị tối đa {{limit}}. Nhóm theo độ giống tiêu đề và dấu trùng. Số nguồn là số kênh thu thập, chưa xác minh tính độc lập.</p>
+</section>
+{% if current_user.is_editor and events %}
+<details><summary>Trợ lý sản xuất · Đóng gói {{[10,events|length]|min}} đề xuất đầu tiên</summary>
+<form action="/newsroom/package" method="post" class="stack">
+{% for k,v in [('q',q),('target',target),('mode',mode),('hours',hours),('minimum',minimum),('media',media),('gap',gap),('window',window)] %}<input type="hidden" name="{{k}}" value="{{v}}">{% endfor %}
+<p class="sub">Lọc bằng câu như “Tìm 5 tin trong 24 giờ qua, chưa đăng” rồi bấm Áp dụng. Tệp ZIP chứa trích đoạn nguồn và bản nháp tại máy, lấy theo xếp hạng khi tải.</p>
+<div class="row">{% for key,label in [('facebook','Facebook'),('telegram','Telegram'),('tiktok','TikTok'),('web','Web'),('script','Lời dẫn'),('cards','Thẻ tin dọc, ngang, vuông')] %}<label><input type="checkbox" name="formats" value="{{key}}" {{'checked' if key!='cards'}}> {{label}}</label>{% endfor %}<button class="primary">Tải ZIP bản nháp</button></div>
+</form></details>{% endif %}
+{% if mode in ['channel','digest'] %}
+<section class="stack"><h2>Quy tắc kênh và lịch tạo bản nháp</h2>
+{% if target %}<p>Đã tìm thấy {{style.samples}} bài biên tập từng đăng thành công. {% if style.edits %}Thay đổi trung vị qua {{style.edits}} lượt sửa là {{style.delta}} từ.{% endif %} {% if style.samples %}Trung vị {{style.words}} từ · {{(style.hashtags*100)|round|int}}% có hashtag.{% endif %}</p>{% endif %}
+{% if current_user.is_admin %}
+{% if mode=='channel' %}<details class="stack"><summary>Học phong cách · {{learned.count}} bài đủ dài</summary>
+<p>{{learned.instruction or 'Chưa có mẫu đủ 10 từ. Thêm mã bài đã biên tập bên dưới.'}} {% if learned.opening %}Cụm mở đầu thường gặp “{{learned.opening}}”{% endif %}</p>
+<form class="row" action="/newsroom/style" method="post"><input type="hidden" name="target" value="{{target}}">
+<input name="ids" placeholder="Mã bài mẫu, cách nhau bằng dấu phẩy" value="{{learned.ids|join(', ')}}" class="grow">
+<label><input type="checkbox" name="enabled" {{'checked' if learned.enabled}}> Áp dụng khi tổng hợp AI</label><button>Lưu và học lại</button></form>
+<p class="sub">Tự phân tích bài từng đăng và các mẫu bổ sung. Xóa các mã rồi lưu để bỏ mẫu. Chỉ dùng thống kê độ dài và cách viết trong lời nhắc.</p></details>{% endif %}
+<form class="stack" method="post" action="/newsroom/profile">
+<input type="hidden" name="target" value="{{target}}">
+<div class="row"><input class="grow" name="topics" value="{{config.topics or ''}}" placeholder="Chủ đề cách nhau bởi dấu phẩy">
+<input name="tone" value="{{config.tone or 'Trung lập'}}" aria-label="Giọng văn AI"><input name="intro" placeholder="Lời mở bản tin" value="{{config.intro or ''}}"></div>
+<div class="row">
+{% for key,label,default,low,high in [('threshold','Điểm tối thiểu',0,0,100),('count','Số tin',10,1,30),('words','Từ mỗi tin',60,10,500),('hours','Giờ lấy tin',24,1,168),('daily','Lượt đăng/ngày',5,1,500)] %}
+<label>{{label}} <input name="{{key}}" required type="number" style="width:80px" min="{{low}}" max="{{high}}" value="{{config.get(key,default)}}"></label>
+{% endfor %}
+{% if style and style.samples and style.words>=10 %}<button type="button" onclick="this.form.elements.words.value=Math.min(500,{{style.words}})">Dùng độ dài đã học</button>{% endif %}</div>
+<div class="row"><label>Giờ Việt Nam <input name="slots" placeholder="06:00, 11:30, 20:00" value="{{config.get('slots',[])|join(', ')}}"></label>
+<select name="policy" aria-label="Đăng tự động" {{'hidden' if not target}}>
+{% for v,name in [('inherit','Giữ quy tắc đăng hiện có'),('review','Dừng tự đăng cho kênh này'),('filter','Lọc thêm trước khi tự đăng')] %}<option value="{{v}}" {{'selected' if config.policy==v}}>{{name}}</option>{% endfor %}</select>
+<select aria-label="Cảnh báo Telegram" name="alert_group"><option value="0">Tắt cảnh báo Telegram</option>{% for gid,label in groups %}<option value="{{gid}}" {{'selected' if config.alert_group==gid}}>Gửi Radar tới {{label}}</option>{% endfor %}</select>
+<button class="primary">Lưu cấu hình</button></div>
+<p class="sub">Cảnh báo Telegram khi bật sẽ gửi thật tối đa một lần mỗi 15 phút cho mỗi cấu hình, với tin tăng tốc từ hai nguồn trở lên. Để trống giờ để tắt lịch. Khi app chạy, lịch chỉ tạo bản nháp. Bộ lọc bổ sung áp dụng riêng cho kênh đã chọn khi tự đăng đang bật, kiểm tra điểm, chủ đề, hạn mức, trùng sự kiện và lời đọc nguyên văn.</p>
+</form>{% endif %}
+{% if current_user.is_editor %}<form method="post" action="/newsroom/digest?target={{target}}"><button>Tạo bản tin từ cấu hình đã lưu</button></form>{% endif %}
+{% for d in drafts %}<details><summary>{{d.created[:16]}} UTC · {{d.ids|length}} tin</summary>
+<textarea readonly>{{d.text}}</textarea><div class="row">{% for id in d.ids %}<a class="btn" href="/posts/{{id}}#production-bundle">#{{id}}</a>{% endfor %}</div></details>{% endfor %}
+</section>
+{% endif %}
+{% if mode=='forecast' %}<section class="stack"><h2>Khả năng có thêm nguồn trong 6 giờ kể từ tin đầu</h2>
+<p>Hồi quy logistic tại máy dựa trên tiêu đề đầu tiên, nguồn và tư liệu. Mô hình ước tính việc xuất hiện trên kênh khác trong kho, không dự đoán lượt xem.</p>
+{% if forecast %}<p>{{forecast.trained}} UTC · {{forecast.total}} nhóm lịch sử · {{forecast.positive}} nhóm lan sang nguồn khác. Kiểm tra theo thứ tự thời gian trên {{forecast.test}} nhóm mới nhất. Tỷ lệ thực tế trong nhóm 10% đứng đầu {{forecast.top}}%, toàn tập kiểm tra {{forecast.mean}}%. Điểm Brier {{forecast.brier}} (mốc trung bình {{forecast.baseline}}, thấp hơn tốt hơn).</p>{% endif %}
+{% if forecast and forecast.brier >= forecast.baseline %}<p role="status">Xác suất dự báo chưa chính xác hơn mức trung bình trên tập kiểm tra. Chỉ dùng thứ hạng để chọn tin cần đọc thêm.</p>{% endif %}
+{% if current_user.is_admin %}<form method="post" action="/newsroom/train?target={{target}}"><button class="primary">Huấn luyện lại từ 90 ngày gần nhất</button></form>{% endif %}</section>{% endif %}
+{% if mode=='hot' %}<div class="row">So sánh hai khoảng {{window}} phút liên tiếp theo giờ nhận. <label><input id="refresh" type="checkbox"> Làm mới mỗi phút</label></div>{% endif %}
+{% for e in events %}
+<article class="stack">
+{% if e.forecast is defined %}<div>Dự báo lúc xuất hiện · {{e.forecast}}%</div>{% endif %}
+<div class="row"><span class="tag">{{e.score}} / 100</span><h2 class="grow"><a href="/newsroom/event/{{e.id}}?hours={{hours}}&target={{target}}">{{e.title}}</a></h2></div>
+<div class="row sub">{{e.rows[0].fetched_at.strftime('%d/%m %H:%M')}} UTC · {{e.sources}} nguồn · {{e.rows|length}} tin · Nhịp {{e.before}} → {{e.recent}} · {{'Có tư liệu' if e.media else 'Văn bản'}} · {{'Đã đăng' if e.posted else 'Chưa thấy lượt đăng thành công'}}
+{% if e.updated %}<span class="tag">Có tin mới</span>{% endif %}</div>
+<details><summary>Vì sao có điểm này?</summary>{% for k,v in e.scores.items() %}{{k}} +{{v}}{% if not loop.last %} · {% endif %}{% endfor %}<p class="sub">Xếp hạng bằng quy tắc cục bộ, không phải điểm xác thực.</p></details>
+<div class="row"><a class="btn primary" href="/newsroom/event/{{e.id}}?hours={{hours}}&target={{target}}">Đối chiếu nguồn</a>
+<a class="btn" href="/posts/{{e.id}}#production-bundle">Sản xuất →</a>
+<button data-watch="{{e.follow or e.id}}">{{'Bỏ theo dõi' if e.follow else 'Theo dõi'}}</button></div>
+</article>
+{% else %}<section>Không có sự kiện phù hợp. Hãy tăng khoảng thời gian hoặc giảm số nguồn tối thiểu.</section>{% endfor %}
+{% endif %}
+</div>
+<script>
+document.querySelectorAll('#nr [data-watch]').forEach(b => b.onclick=async()=>{
+ b.disabled=true;
+ try{const r=await fetch('/newsroom/watch/'+b.dataset.watch,{method:'POST',headers:{Accept:'application/json'}});
+ if(!r.ok)throw Error();b.textContent=(await r.json()).following?'Bỏ theo dõi':'Theo dõi'}
+ catch{b.textContent='Thử lại'}finally{b.disabled=false}
+});
+{% if mode=='event' and current_user.is_editor %}
+document.getElementById('nr-produce').addEventListener('click',()=>{
+ try{sessionStorage.setItem('inew.transfer.{{current_user.id}}.{{event.id}}',document.getElementById('nr-draft').value)}catch{}
+});
+{% endif %}
+const nrRefresh=document.querySelector('#nr #refresh');
+if(nrRefresh){
+ nrRefresh.checked=sessionStorage.getItem('nrRefresh')==='1';
+ nrRefresh.onchange=()=>sessionStorage.setItem('nrRefresh',nrRefresh.checked?'1':'0');
+ setInterval(()=>{if(nrRefresh.checked&&!document.hidden&&!document.activeElement.matches('input,select,textarea'))location.reload()},60000)
+}
+</script>
+{% endblock %}

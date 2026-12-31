@@ -29,6 +29,7 @@ from app.services.llm_providers import (
 from app.services.media_fetcher import MAX_REDIRECTS, is_public_http_url
 from app.services.security_crypto import decrypt_secret
 from app.services.tasks import spawn
+from app.services.news_budget import BudgetExceeded, charge_media
 from app.services.telegram_web_collector import UA
 
 logger = logging.getLogger("ak_news.ai_media")
@@ -421,6 +422,8 @@ async def generate(
                 max_tokens=settings.AI_MEDIA_MAX_OUTPUT_TOKENS,
             ),
         }
+        if idx:
+            await charge_media("video")
         res = await post_gemini(client, api_key, attempt_model, body)
         last_res = res
         if res.status_code == 200:
@@ -628,6 +631,7 @@ async def _execute(job_id: int) -> Tuple[str, Dict[str, Any]]:
                 for cand in attempts:
                     uploaded: Optional[Dict[str, Any]] = None
                     try:
+                        await charge_media("video")
                         uploaded = await upload_video(client, cand["api_key"], path, mime)
                         parts = [
                             {"file_data": {"mime_type": mime, "file_uri": uploaded["uri"]}},
@@ -649,6 +653,8 @@ async def _execute(job_id: int) -> Tuple[str, Dict[str, Any]]:
                             "input_chars": len(prompt),
                         }
                         break
+                    except BudgetExceeded:
+                        raise
                     except Exception as e:
                         last_err = e
                         if cand.get("key_id"):

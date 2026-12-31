@@ -316,6 +316,13 @@ async def dispatch_video_to_targets(
                 results.append({"target_id": target_id, "ok": False, "status": "failed", "message": "Kênh không tồn tại hoặc đang tắt."})
                 continue
             platform = (target.platform or "").strip().lower()
+            from app.services.social_oauth import refresh_if_needed, ConnectError
+            try:
+                await refresh_if_needed(db, target)
+            except (ConnectError, ValueError, httpx.HTTPError, TypeError, AttributeError):
+                results.append({"target_id": target_id, "ok": False, "status": "failed",
+                                "message": "Không gia hạn được quyền. Hãy kết nối lại tài khoản."})
+                continue
             lock_acquired = False
             api_logged = False
             locally_blocked = False

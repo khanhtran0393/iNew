@@ -44,7 +44,7 @@
       const actions = element('div', '', 'flex flex-wrap gap-3 mt-3 text-sm');
       const open = element('a', job.kind === 'one_click' ? 'Mở Studio' : 'Xem tại trang gốc', 'text-blue-600 font-medium');
       open.href = job.detail_url; actions.append(open);
-      for (const [enabled, verb, title] of [[job.can_cancel, 'cancel', 'Dừng'], [job.can_resume, 'resume', 'Tiếp tục từ checkpoint']]) {
+      for (const [enabled, verb, title] of [[job.can_cancel, 'cancel', 'Dừng'], [job.can_resume, 'resume', job.kind==='voice'?'Dựng lại bằng VieNeu':'Tiếp tục từ checkpoint']]) {
         if (!enabled) continue;
         const button = element('button', title, 'text-blue-600 font-medium'); button.type = 'button';
         button.addEventListener('click', () => action(job, verb, button)); actions.append(button);

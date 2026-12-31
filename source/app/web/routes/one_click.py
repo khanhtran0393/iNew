@@ -259,6 +259,10 @@ def preflight(req: PreflightRequest, user: User = Depends(require_editor), db: S
 
 @router.post("/start")
 async def start(req: StartRequest, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    return await start_run(req, user, db)
+
+
+async def start_run(req, user, db, *, automatic=False):
     try:
         post, config, saved, image_source = _one_click_inputs(
             req.post_id, req.options, req.image_source, user, db)
@@ -273,6 +277,8 @@ async def start(req: StartRequest, user: User = Depends(require_editor), db: Ses
     # A double click or second tab must not start a second paid generation.
     store = flow.RunStore()
     run = store.find_active(req.post_id, user.id)
+    if run and automatic:
+        raise HTTPException(409, "Bài đã có lượt chạy")
     if run:
         if (run.get("config") != config or run.get("settings", {}).get("allow_fallbacks", True)
                 or not same_run_settings(run, saved, image_source)):
@@ -282,6 +288,8 @@ async def start(req: StartRequest, user: User = Depends(require_editor), db: Ses
     try:
         run = store.create(req.post_id, user.id, config)
     except job_registry.JobConflict as exc:
+        if automatic:
+            raise HTTPException(409, str(exc)) from exc
         # Another tab or process may reserve the post after the first lookup.
         # Re-read its manifest and open the existing run when its settings match.
         winner = store.find_active(req.post_id, user.id)
@@ -294,6 +302,7 @@ async def start(req: StartRequest, user: User = Depends(require_editor), db: Ses
         return {"success": True, "run_id": run_id,
                 "studio_url": f"/editor/video?post_id={req.post_id}&run={run_id}"}
     run["settings"] = saved
+    run["automatic"] = automatic
     if image_source == "source_photo":
         run["settings"]["image_override"] = {
             "engine": "source_photo", "model": None,
@@ -475,6 +484,22 @@ async def execute_render(run, user, db, req=None):
             url = "/media/download?path=" + quote(str(path))
             result = {"success": True, "ok": True, "file_path": str(path), "video_url": url,
                       "download_url": url, "duration": duration, "render_mode": "simple", "video_id": None}
+        from app.services.video_editor_service import FRAME_SIZES
+        from app.services.video_quality import inspect_video
+        design = (run.get("render_design") or {}) if result.get("render_mode") == "studio" else {}
+        store.stage(run, "render", "running", message="Đang kiểm tra hình, âm thanh và mốc phụ đề")
+        try:
+            result["quality"] = await run_blocking(
+                inspect_video, result["file_path"],
+                FRAME_SIZES.get(design.get("aspect") or prepared.get("aspect_ratio")),
+                design.get("subtitle_cues", prepared.get("subtitle_cues")),
+            )
+        except ValueError:
+            # A damaged export must not be selected again on retry.
+            run.pop("render_candidate", None)
+            raise
+        for warning in result["quality"]["warnings"]:
+            store.notice(run, "render", warning)
         run["render_candidate"] = result
         store.stage(run, "render", "running", {"video": result["file_path"]}, "Video đã xuất; đang xác nhận lưu Kho video")
         async def save_library():
@@ -484,6 +509,10 @@ async def execute_render(run, user, db, req=None):
                     record = GeneratedVideo(raw_post_id=run["post_id"], status="ready", video_type="custom_editor",
                                             file_path=result["file_path"], hook_title=prepared["headline"])
                     db.add(record)
+                record.mode = "one_click_auto" if run.get("automatic") else "one_click"
+                record.script_json = json.dumps({"hook_title": prepared["headline"],
+                                                 "voiceover": prepared.get("voiceover", ""),
+                                                 "quality_warnings": result["quality"]["warnings"]}, ensure_ascii=False)
                 record.duration_seconds = float(result["duration"])
                 record.voice_used = prepared.get("voice_key")
                 db.commit()

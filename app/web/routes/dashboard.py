@@ -27,7 +27,7 @@ def toggle_auto_video(
 ):
     from app.services.auto_video_service import set_auto_video_enabled
 
-    set_auto_video_enabled(db, payload.enabled)
+    set_auto_video_enabled(db, payload.enabled, user_id=user.id)
     return {
         "ok": True,
         "enabled": payload.enabled,
@@ -41,6 +41,15 @@ def toggle_auto_publish(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    from app.services.auto_video_service import set_auto_video_enabled
+    set_auto_video_enabled(db, payload.enabled, user_id=user.id, publish=True)
+    return {"ok": True, "enabled": payload.enabled,
+            "message": "Đã bật 1-Click cho Kho tin." if payload.enabled else "Đã tắt chế độ xuất bản."}
+
+
+@router.post("/dashboard/automation/auto-post")
+def toggle_auto_post(payload: AutomationToggleRequest, user: User = Depends(require_admin),
+                     db: Session = Depends(get_db)):
     from app.services.auto_publish_service import set_auto_publish_enabled
 
     set_auto_publish_enabled(db, payload.enabled)
@@ -165,9 +174,11 @@ def dashboard_view(
 
     try:
         from app.services.auto_publish_service import get_auto_publish_config
-        auto_publish_enabled = bool(get_auto_publish_config(db).get("enabled", False))
+        auto_post_enabled = get_auto_publish_config(db)["enabled"]
+        from app.services.auto_video_service import _get
+        auto_publish_enabled = _get(db, "auto_publish_enabled").lower() == "true"
     except Exception:
-        auto_publish_enabled = False
+        auto_publish_enabled = auto_post_enabled = False
 
     telegram_web_run = None
     if telegram_sources > 0:
@@ -182,12 +193,20 @@ def dashboard_view(
         except Exception:
             telegram_web_run = None
 
+    from app.models import PublishTarget
+    from app.services.publish_platforms import automatic_post_issues, target_options
+    active_targets = db.query(PublishTarget).filter(PublishTarget.is_active.is_(True)).all()
+    checks = [(t.id, t.platform, automatic_post_issues(t)) for t in active_targets if not target_options(t).get("archived")]
     health = {
+        "automatic_targets": sum(not issues for _, _, issues in checks),
+        "channel_checks": checks,
         "telegram": _telegram_health_state(),
         "bot_running": bot_running,
         "bot_configured": bool(settings.TELEGRAM_BOT_TOKEN),
         "auto_video": auto_video_enabled,
         "auto_publish": auto_publish_enabled,
+        "auto_post": auto_post_enabled,
+        "automation_error": db.query(AppSetting.value).filter_by(key="auto_video_last_error").scalar(),
         "outbox_pending": outbox_pending,
         "outbox_failed": outbox_failed,
         "linked_sources": linked_tg_sources,

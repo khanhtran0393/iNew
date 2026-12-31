@@ -369,6 +369,12 @@ async def complete(
     if not api_key and prov not in ("ollama", "pollinations"):
         raise LLMError(f"Chưa cấu hình API Key AI cho nhà cung cấp {prov}. Vui lòng vào Cài đặt AI để thêm key.")
 
+    from app.services.news_budget import reserve
+    is_local = (prov in ("local", "ollama") and (base_url or prov == "ollama")
+                and urlsplit(base_url or "http://localhost").hostname in ("localhost", "127.0.0.1", "::1"))
+    if not is_local and not await asyncio.to_thread(reserve):
+        raise LLMError("Đã hết ngân sách quy ước cho yêu cầu văn bản hôm nay.")
+
     if prov == "gemini":
         g_model = model.removeprefix("models/")
         root = _gemini_root_url(base_url)

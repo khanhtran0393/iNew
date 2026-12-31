@@ -309,6 +309,8 @@
                 {% endif %}
             </div>
 
+            {% if can_edit %}{% include 'production_bundle.html' %}{% endif %}
+
             <!-- AI Copilot Panel (On-Demand Assistant) -->
             <div class="glass-panel p-5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-950/30 to-[#F2F2F7]">
                 <div class="flex items-center justify-between mb-2">

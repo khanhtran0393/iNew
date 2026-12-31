@@ -157,6 +157,13 @@ def serve() -> int:
     if desktop_ui and os.name == "nt":
         threading.Thread(target=_make_tray, args=(stop_event,), daemon=True).start()
 
+    class RedactOAuthCallback(logging.Filter):
+        def filter(self, record):
+            args = record.args
+            if isinstance(args, tuple) and len(args) == 5 and "/settings/oauth/" in str(args[2]):
+                record.args = (*args[:2], str(args[2]).split("?")[0], *args[3:])
+            return True
+
     config = uvicorn.Config(
         fastapi_app,
         host=host,
@@ -165,6 +172,7 @@ def serve() -> int:
         reload=False,
         lifespan=os.environ.get("INEW_LAUNCHER_LIFESPAN", "auto"),
     )
+    logging.getLogger("uvicorn.access").addFilter(RedactOAuthCallback())
     _server_instance = uvicorn.Server(config)
     watcher = threading.Thread(target=_watch_restart, args=(_server_instance, stop_event, restart_event), daemon=True)
     watcher.start()

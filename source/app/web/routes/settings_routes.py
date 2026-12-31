@@ -16,15 +16,18 @@ from app.config import settings
 from app.database import get_db
 from app.models import User, AiApiKey, SourceChannel, PublishTarget, AppSetting, AiTaskRoute, Topic
 from app.web.templating import templates
+from app.web.routes import social_oauth
 from app.web.auth import get_current_user, get_current_user_optional, user_is_admin, require_admin
 from app.services.llm_providers import PROVIDERS, complete
 from app.services.auto_video_service import get_auto_video_config, set_auto_video_config
 from app.services.desktop import currently_lan, set_allow_lan, lan_addresses, request_restart
 from app.services.updates import check_for_updates, get_cached_update_info
-from app.services.publish_platforms import PUBLISH_PLATFORMS, get_publish_target_metadata, validate_target_fields
+from app.services.publish_platforms import automatic_post_issues, PUBLISH_PLATFORMS, get_publish_target_metadata, validate_target_fields
 from app.telegram_login import send_code_request, verify_login_code
 
 router = APIRouter(prefix="", tags=["settings"])
+
+router.include_router(social_oauth.router)
 
 DEFAULT_PURPOSES: List[Dict[str, Any]] = [
     {"code": "rewrite", "name": "Biên tập lại tin tức", "label": "Biên tập lại tin tức", "icon": "✍️", "desc": "Viết lại tiêu đề và nội dung ngắn gọn, chuẩn phong cách báo chí", "suggested_instruction": "Bạn là biên tập viên tin tức hàng đầu. Hãy viết lại nội dung ngắn gọn, hấp dẫn, chuẩn phong cách báo chí."},
@@ -216,7 +219,9 @@ def ai_config_page(
         "ai_usage": [],
         "auto_video_config": auto_video_cfg,
         "publish_targets": publish_targets,
+        "oauth_cards": social_oauth.cards(db, request),
         "publish_platforms": PUBLISH_PLATFORMS,
+        "publish_issues": {t.id: automatic_post_issues(t) for t in publish_targets},
         "publish_metadata": {t.id: get_publish_target_metadata(t) for t in publish_targets},
         "publish_notice": request.query_params.get("publish_notice", ""),
         "publish_error": request.query_params.get("publish_error", ""),
@@ -714,7 +719,7 @@ def auto_video_save(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    set_auto_video_config(db, enabled, only_with_media, max_per_hour)
+    set_auto_video_config(db, enabled, only_with_media, max_per_hour, user_id=user.id)
     return RedirectResponse(url="/settings/ai", status_code=303)
 
 

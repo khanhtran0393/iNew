@@ -503,7 +503,7 @@
                         Kết nối kênh xuất bản: Telegram, YouTube, Facebook, TikTok, Douyin, Zalo
                     </h2>
                     <p class="text-xs text-[#8A8A8E]">
-                        Chọn đăng qua API hoặc tải gói để đăng thủ công. Đăng tự động cần tài khoản cấp quyền hợp lệ; TikTok cần xác nhận cho từng video.
+                        Chọn đăng qua API hoặc tải gói để đăng thủ công. Đăng tự động cần tài khoản cấp quyền hợp lệ; TikTok và Douyin cần xác nhận cho từng video.
                     </p>
                 </div>
             </div>
@@ -512,6 +512,24 @@
             </span>
         </div>
 
+        <details id="oauth-setup" class="p-4 rounded-xl border border-indigo-200 bg-white text-sm" {% if not oauth_cards.values()|selectattr('ready')|list %}open{% endif %}>
+            <summary class="font-semibold cursor-pointer text-indigo-800">Thiết lập OAuth một lần · dành cho quản trị viên</summary>
+            <p class="my-2 text-xs">Đăng ký ứng dụng web tại cổng nhà phát triển. Lưu ID và khóa ứng dụng một lần cho mỗi nền tảng. Sau đó chọn Đăng nhập &amp; Kết nối tài khoản trên thẻ kênh. Chỉ dùng máy và tên miền bạn quản lý.</p>
+            {% for platform, card in oauth_cards.items() %}
+            <details id="oauth-{{ platform }}" class="border-t py-2">
+                <summary class="cursor-pointer">{{ publish_platforms[platform].display_name }} · {{ 'Đã lưu ứng dụng' if card.ready else 'Chưa thiết lập' }}</summary>
+                <form method="post" action="/settings/oauth/{{ platform }}/setup" class="grid gap-2 mt-2 text-xs">
+                    <a href="{{ card.console }}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline">1. Mở cổng nhà phát triển {{ platform }}</a>
+                    <p class="break-all">Quyền cần đăng ký · {{ card.scope or 'Quản lý và đăng nội dung Zalo OA' }}</p>
+                    <label>2. URL chuyển hướng đã đăng ký<input type="url" required name="redirect" value="{{ card.redirect }}" placeholder="https://…" class="block w-full border rounded p-2"></label>
+                    <p>Nếu nền tảng yêu cầu HTTPS, hãy <a class="underline text-indigo-700" href="/settings/oauth/{{ platform }}/relay">tải trang chuyển hướng</a>, đặt trên website HTTPS của bạn, không gắn mã theo dõi, rồi nhập URL trang đó ở trên và tại cổng nhà phát triển. Mở iNew bằng cùng địa chỉ và cổng khi kết nối.</p>
+                    <label>3. Client ID / Client Key / App ID<input name="client_id" required value="{{ card.client }}" class="block w-full border rounded p-2"></label>
+                    <label>Client Secret / App Secret<input name="client_secret" type="password" autocomplete="new-password" {{ '' if card.ready else 'required' }} placeholder="{{ 'Để trống để giữ khóa đã lưu' if card.ready else 'Khóa bí mật của ứng dụng' }}" class="block w-full border rounded p-2"></label>
+                    <button class="justify-self-start rounded-lg bg-indigo-700 text-white px-3 py-2">Lưu ứng dụng {{ platform }}</button>
+                </form>
+            </details>
+            {% endfor %}
+        </details>
         <!-- Targets List -->
         {% if publish_notice %}<div role="status" class="p-3 rounded-xl bg-emerald-50 text-emerald-700 text-xs">{{ publish_notice }}</div>{% endif %}
         {% if publish_error %}<div role="alert" class="p-3 rounded-xl bg-rose-50 text-rose-700 text-xs">{{ publish_error }}</div>{% endif %}
@@ -521,7 +539,7 @@
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {% for t in publish_targets %}
                 {% set meta = publish_metadata[t.id] %}
-                <div class="p-4 rounded-xl bg-[#F2F2F7] border transition {{ 'border-emerald-200 bg-emerald-50' if t.is_active else 'border-[#ECECEE] opacity-60' }} flex flex-col justify-between space-y-3">
+                <div id="publish-channel-{{ t.id }}" class="scroll-mt-24 p-4 rounded-xl bg-[#F2F2F7] border transition {{ 'border-emerald-200 bg-emerald-50' if t.is_active else 'border-[#ECECEE] opacity-60' }} flex flex-col justify-between space-y-3">
                     <div>
                         <div class="flex items-center justify-between">
                             <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ 'bg-blue-50 text-blue-700 border border-blue-700/60' if t.platform == 'telegram' else ('bg-rose-50 text-rose-700 border border-rose-700/60' if t.platform == 'youtube' else 'bg-indigo-50 text-indigo-700 border border-indigo-700/60') }}">
@@ -532,7 +550,27 @@
                             </span>
                         </div>
                         <h4 class="text-sm font-bold text-[#1C1C1E] mt-2 truncate">{{ t.name }}</h4>
-                        <p class="text-[11px] text-[#8A8A8E] mt-1">{{ 'Tải thủ công · Chưa đăng lên nền tảng' if meta.publish_mode == 'manual' else 'Qua API · Chưa xác minh quyền đăng' }}</p>
+                        {% for issue in publish_issues[t.id] %}
+                        <p class="text-xs text-amber-800 mt-1">{{ issue }}</p>
+                        {% else %}
+                        <p class="text-xs text-emerald-700 mt-1">Đủ cấu hình tự động · Quyền thực tế sẽ được kiểm tra khi gửi.</p>
+                        {% endfor %}
+                        {% if t.platform == 'youtube' %}
+                        <p class="text-xs mt-1">YouTube mặc định đăng riêng tư. Để công khai, đặt privacy_status là public trong JSON cấp quyền.</p>
+                        {% if t.target_id and (t.target_id|length != 24 or not t.target_id.startswith('UC')) %}
+                        <details class="text-xs mt-2">
+                            <summary class="cursor-pointer text-indigo-700">Tạo kênh YouTube với ID đúng, giữ lịch sử cũ</summary>
+                            <form action="/settings/publish-targets/create" method="POST" class="space-y-2 pt-2">
+                                <input type="hidden" name="platform" value="youtube">
+                                <input type="hidden" name="publish_mode" value="automatic">
+                                <label class="block">Tên mới<input required name="name" maxlength="150" class="w-full p-2 rounded-lg"></label>
+                                <label class="block">Channel ID<input required name="target_id" pattern="UC[A-Za-z0-9_\-]{22}" placeholder="UC…" class="w-full p-2 rounded-lg"></label>
+                                <label class="block">OAuth Token / JSON<input required name="access_token" type="password" autocomplete="new-password" class="w-full p-2 rounded-lg"></label>
+                                <button class="bg-indigo-600 text-white rounded-lg p-2">Thêm kênh YouTube</button>
+                            </form>
+                        </details>
+                        {% endif %}
+                        {% endif %}
                         <div class="text-xs text-[#8A8A8E] font-mono mt-0.5 truncate">
                             ID: <span class="text-[#3C3C43]">{{ t.target_id }}</span>
                         </div>
@@ -542,6 +580,19 @@
                         </div>
                     </div>
 
+                    {% if t.platform in oauth_cards %}
+                    {% set card = oauth_cards[t.platform] %}
+                    <form method="post" action="/settings/oauth/{{ t.platform }}/connect" class="grid gap-2 text-xs">
+                        <input type="hidden" name="channel" value="{{ t.id }}">
+                        {% if card.ready and t.platform == 'zalo' %}
+                        <label>Ảnh đại diện bài viết<input type="url" name="avatar" required placeholder="https://…" class="block w-full border rounded p-2"></label>
+                        {% elif card.ready and t.platform == 'youtube' %}
+                        <label>Chế độ video <select name="privacy" class="rounded p-2"><option value="private">Riêng tư</option><option value="unlisted">Không công khai</option><option value="public">Công khai</option></select></label>
+                        {% endif %}
+                        <button class="rounded-lg bg-indigo-700 text-white font-semibold px-3 py-2" {% if not card.ready %}type="button" onclick="document.getElementById('oauth-setup').open=true;const panel=document.getElementById('oauth-{{ t.platform }}');panel.open=true;panel.scrollIntoView({block:'center'})"{% endif %}>Đăng nhập &amp; Kết nối tài khoản</button>
+                        <span>{{ 'Cấp quyền sẽ chuyển kênh sang chế độ API.' if card.ready else 'Cần thiết lập ứng dụng OAuth một lần.' }}</span>
+                    </form>
+                    {% endif %}
                     <details class="text-xs text-[#3C3C43]">
                         <summary class="cursor-pointer text-indigo-700">Sửa cấu hình / cấp quyền</summary>
                         <form action="/settings/publish-targets/{{ t.id }}/update" method="POST" class="space-y-2 pt-2">
